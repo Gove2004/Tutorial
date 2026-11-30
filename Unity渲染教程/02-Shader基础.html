@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Shader 基础 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="01-渲染管线与空间变换.html">← 上一章</a>
+        <a href="03-纹理与材质合成.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>Shader 基础</h1>
+
+        <p>Unity 的 Shader 文件由两种语言组成：<strong>ShaderLab</strong> 负责"包装"——暴露材质属性、声明渲染状态、组织 Pass；<strong>HLSL</strong>（历史上是 CG）负责真正的 GPU 计算。本章从零写一个顶点/片元 Shader，把这套结构每一层的职责讲清楚。之后所有光照章节都在这个骨架上生长。</p>
+
+        <h2>ShaderLab 的三层结构</h2>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    S["Shader 块（名字决定材质面板下拉路径）"] --> P["Properties（暴露给材质 Inspector 的参数）"]
+    S --> SS["SubShader（一套渲染方案，可多个做硬件分级）"]
+    SS --> T["Tags（Queue / RenderType / RenderPipeline）"]
+    SS --> PA["Pass（一次绘制：渲染状态 + HLSL 程序）"]
+    PA --> ST["状态：Cull / ZTest / ZWrite / Blend"]
+    PA --> H["HLSLPROGRAM：#pragma vertex / fragment"]
+    S --> F["Fallback（全部 SubShader 不可用时的兜底）"]
+</pre>
+            <figcaption>ShaderLab 层级：Properties 管参数，SubShader 管方案，Pass 管一次具体绘制</figcaption>
+        </figure>
+
+        <p>一个最小但完整的 Shader：</p>
+
+<pre><code class="language-hlsl">Shader "Custom/MyFirstShader" {
+    Properties {
+        _Tint ("Tint", Color) = (1, 1, 1, 1)
+    }
+    SubShader {
+        Pass {
+            HLSLPROGRAM
+            #pragma vertex MyVertexProgram
+            #pragma fragment MyFragmentProgram
+            #include "UnityCG.cginc"
+
+            float4 _Tint;
+
+            struct VertexData {
+                float4 position : POSITION;   // 模型空间顶点
+            };
+            struct Interpolators {
+                float4 position : SV_POSITION; // 裁剪空间顶点
+            };
+
+            Interpolators MyVertexProgram (VertexData v) {
+                Interpolators i;
+                i.position = UnityObjectToClipPos(v.position);
+                return i;
+            }
+            float4 MyFragmentProgram (Interpolators i) : SV_TARGET {
+                return _Tint;
+            }
+            ENDHLSL
+        }
+    }
+}</code></pre>
+
+        <p>逐层拆解容易忽略的点：</p>
+
+        <ul>
+            <li><strong>Properties 只是声明，不是定义</strong>。<code>_Tint</code> 要在 HLSL 里再声明一次同名变量才能用。两边类型要匹配：Color/Vector → float4，Float/Range → float，2D → sampler2D（或 Texture2D + SamplerState）。</li>
+            <li><strong>语义（Semantic）是数据的接线协议</strong>。<code>POSITION</code> 告诉 GPU 从网格顶点流里取位置；<code>SV_POSITION</code> 告诉 GPU 这是裁剪空间输出，要走光栅化；<code>SV_TARGET</code> 是片元输出到渲染目标。语义接错线，编译能过但画面全错。</li>
+            <li><strong>SubShader 从上到下选第一个能跑的</strong>，配合 <code>#pragma target</code> 可以做硬件分级；全都不行才走 Fallback。Fallback 还影响阴影：投影 Pass 常常直接借用 Fallback 里的 ShadowCaster。</li>
+        </ul>
+
+        <div class="callout callout-warning">
+            <strong>CGPROGRAM 还是 HLSLPROGRAM？</strong>老教程用 <code>CGPROGRAM/ENDCG</code> + <code>UnityCG.cginc</code>（Built-in 管线），URP/SRP 用 <code>HLSLPROGRAM/ENDHLSL</code> + SRP Core 库。两者语法同源，但 include 体系和内置变量不同，<strong>不能混用</strong>。本教程第 2–13 章基于 Built-in 管线（概念通用），第 14 章起转向 SRP/URP 时会明确切换。
+        </div>
+
+        <h2>把数据从顶点传到片元</h2>
+
+        <p>顶点与片元之间唯一的通信渠道是插值器结构体。先用最直观的方式可视化 UV——把 UV 当颜色输出，这是 Shader 调试的第一招：</p>
+
+<pre><code class="language-hlsl">struct VertexData {
+    float4 position : POSITION;
+    float2 uv : TEXCOORD0;
+};
+struct Interpolators {
+    float4 position : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+Interpolators MyVertexProgram (VertexData v) {
+    Interpolators i;
+    i.position = UnityObjectToClipPos(v.position);
+    i.uv = v.uv;
+    return i;
+}
+float4 MyFragmentProgram (Interpolators i) : SV_TARGET {
+    // UV 当颜色：左下黑、右下红、左上绿、右上黄
+    return float4(i.uv, 0, 1);
+}</code></pre>
+
+        <p>球体的 UV 可视化会暴露两个经典现象，都值得理解而不是当 bug 修：</p>
+
+        <ul>
+            <li><strong>接缝处颜色突变</strong>：UV 从 1跳回 0，是展开图的必然。纹理采样时接缝两侧采样相邻纹素所以看不出，但直接输出 UV 或用 UV 做数学运算（如噪声）时接缝就显形。</li>
+            <li><strong>极点处纹理扭曲</strong>：经纬展开在极点把一整行纹素压到一个点上。这不是 Shader 能修的，要换展开方式或用三平面映射（第 12 章）。</li>
+        </ul>
+
+        <div class="sidebar-note">
+            <strong>插值器数量是硬预算</strong>：TEXCOORD 语义的插值器在多数平台最多 16 个（DX11 是 16 个 float4）。一个世界空间位置 + 法线 + 切线 + 两套 UV + 阴影坐标很快用掉一半。打包数据（比如把两套 UV 塞进一个 float4）是移动端 Shader 的常规操作。
+        </div>
+
+        <h2>用纹理与属性做第一个"像样"的材质</h2>
+
+        <p>加上纹理采样与 Tiling/Offset 支持，就得到了一个生产可用的 Unlit Shader 雏形：</p>
+
+<pre><code class="language-hlsl">Shader "Custom/TexturedTint" {
+    Properties {
+        _Tint ("Tint", Color) = (1, 1, 1, 1)
+        _MainTex ("Albedo", 2D) = "white" {}
+    }
+    SubShader {
+        Pass {
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+
+            float4 _Tint;
+            sampler2D _MainTex;
+            float4 _MainTex_ST;   // xy = Tiling, zw = Offset，命名约定：纹理名 + _ST
+
+            struct v2f {
+                float4 position : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            v2f vert (appdata_full v) {
+                v2f i;
+                i.position = UnityObjectToClipPos(v.vertex);
+                i.uv = TRANSFORM_TEX(v.texcoord, _MainTex); // uv * ST.xy + ST.zw
+                return i;
+            }
+            float4 frag (v2f i) : SV_TARGET {
+                float4 albedo = tex2D(_MainTex, i.uv);
+                return albedo * _Tint;
+            }
+            ENDHLSL
+        }
+    }
+    Fallback "Unlit/Texture"
+}</code></pre>
+
+        <ul>
+            <li><code>_MainTex_ST</code> 是 Unity 的命名约定，材质面板的 Tiling/Offset 自动填进这个变量；<code>TRANSFORM_TEX</code> 宏执行 <code>uv * _MainTex_ST.xy + _MainTex_ST.zw</code>。忘了声明 ST 变量，Tiling 改了没反应是新手最高频问题之一。</li>
+            <li><code>appdata_full</code> 是 UnityCG.cginc 预定义的全量顶点结构（位置/法线/切线/UV0-3），原型阶段直接用，正式代码建议自定义只含所需字段的结构，语义清晰且省带宽。</li>
+        </ul>
+
+        <h2>渲染状态：Pass 里 HLSL 之外的部分</h2>
+
+        <table>
+            <thead><tr><th>状态</th><th>默认</th><th>控制什么</th><th>典型改法</th></tr></thead>
+            <tbody>
+                <tr><td><code>Cull</code></td><td>Back</td><td>剔除哪一面</td><td>双面布料/树叶用 <code>Cull Off</code></td></tr>
+                <tr><td><code>ZTest</code></td><td>LEqual</td><td>深度比较函数</td><td>穿墙描边用 <code>ZTest Greater</code></td></tr>
+                <tr><td><code>ZWrite</code></td><td>On</td><td>是否写深度</td><td>透明物体 <code>ZWrite Off</code></td></tr>
+                <tr><td><code>Blend</code></td><td>Off</td><td>与帧缓冲的混合方式</td><td>传统透明 <code>Blend SrcAlpha OneMinusSrcAlpha</code></td></tr>
+                <tr><td><code>Tags{"Queue"}</code></td><td>Geometry(2000)</td><td>绘制时机</td><td>透明用 Transparent(3000)，详见第 9 章</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-danger">
+            <strong>陷阱：洋红色（Magenta）不是一种错误，是三类错误的统一表现</strong>。①编译失败——看 Inspector 的 Compile and show code / 报错行；②当前管线不支持——Built-in Shader 放进 URP 项目，缺 <code>UniversalForward</code> Pass；③Fallback 也失效。排查顺序：先看 Console 有没有编译错，再看项目用的渲染管线，最后查 SubShader 的 Tags。
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>ShaderLab 管包装（Properties/SubShader/Pass/状态），HLSL 管计算，属性要两边同名声明</li>
+            <li>语义是接线协议：POSITION 进、SV_POSITION 出、SV_TARGET 是颜色输出</li>
+            <li>顶点到片元只能靠插值器传数据，数量有硬预算</li>
+            <li>Tiling/Offset 依赖 <code>_纹理名_ST</code> + <code>TRANSFORM_TEX</code></li>
+            <li>UV 当颜色输出是第一调试手段；洋红先查编译错，再查管线匹配</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-2/" target="_blank">Catlike Coding: Rendering 2 - Shader Fundamentals</a></li>
+                <li><a href="https://docs.unity3d.com/Manual/SL-Reference.html" target="_blank">Unity 官方 ShaderLab 参考</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="01-渲染管线与空间变换.html">← 上一章：渲染管线与空间变换</a>
+            <a href="03-纹理与材质合成.html">下一章：纹理与材质合成 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

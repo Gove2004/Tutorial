@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+ <meta charset="UTF-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ <meta name="color-scheme" content="light dark">
+ <title>前向与逆向运动学 - AI4Animation 深度学习角色动画教程</title>
+ <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+ <link rel="stylesheet" href="assets/style.css">
+ <link rel="stylesheet" href="assets/theme-tech.css">
+ <script>
+ (function () {
+ try {
+ var saved = localStorage.getItem('tutorial-theme');
+ var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+ document.documentElement.setAttribute('data-theme', theme);
+ } catch (e) {
+ document.documentElement.setAttribute('data-theme', 'light');
+ }
+ })();
+ </script>
+</head>
+<body>
+ <nav class="chapter-nav">
+ <a href="index.html">目录</a>
+ <a href="04-场景与运行时实体组件与绘制.html">← 上一章</a>
+ <a href="06-PFNN相位函数神经网络.html">下一章 →</a>
+ <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+ </nav>
+
+ <main>
+ <h1>前向与逆向运动学：从关节角到末端位置，再倒回去</h1>
+
+ <p class="intro">这一章只讲一句话：<strong>前向运动学（FK）是确定的、便宜的、可批量的；逆向运动学（IK）是多解的、迭代的、只能近似的。</strong>
+ 上一章我们看到角色在场景里就是一堆 4×4 矩阵的行；本章要把这些矩阵<em>串起来</em>。这句话在第 14 章（可微 FK 当损失）和第 15 章（控制器最后三道修正）会各撞见一次。</p>
+
+ <h2>先把两个词的分工钉死</h2>
+
+ <p>两个箭头<em>不是</em>同一条路上的往返：FK 的箭头从各骨的<em>局部</em>矩阵出发，沿父骨连乘，单向流到末端世界位置，解唯一； IK 的箭头从末端的
+ <em>世界</em>目标出发倒推整条链的局部旋转，途中必然撞上两堵墙——同一个末端位置「肘可以朝外也可以朝内」（两个合法解，必须靠 pole 或上一帧姿态挑一个），以及「目标跑得太远就谁都够不着」（可达性没有可用的闭式判据）。本仓库的选择是 FABRIK：只在关节位置上迭代，不碰旋转矩阵、不求逆。</p>
+
+ <table class="comparison">
+ <thead><tr><th>前向运动学 FK</th><th>逆向运动学 IK</th></tr></thead>
+ <tbody><tr>
+ <td class="good">输入：每骨<em>局部</em>变换 + 根变换 → 输出：每骨<em>世界</em>变换<br>解唯一；<code>J</code> 次 4×4 乘法，批量维一次广播<br>可微、可训练（第 14 章直接当损失层）</td>
+ <td class="bad">输入：某几根骨想要的<em>世界</em>位置 → 输出：整条链的局部旋转<br>通常 2 组甚至无穷多组解；只能迭代逼近<br>不求逆、不进训练，只在运行时后处理出现</td>
+ </tr></tbody>
+ </table>
+
+ <div class="definition">
+ <h4>局部空间（local / bind space）</h4>
+ <p>一根骨相对<em>它父骨</em>的变换。<code>Skeleton.ZeroTransforms</code>存的是<em>静止姿态下</em>的它；网络输出的也是这一层的东西。判据：这个矩阵要左乘父骨世界矩阵才有意义，它就是局部的。</p>
+ </div>
+ <div class="definition">
+ <h4>世界空间（world / global space）与根空间（root space）</h4>
+ <p>世界空间是相对场景原点：<code>Skeleton.Transforms</code>、<code>Motion.Frames</code>、<code>Scene.Transforms</code>存的都是它——第 04 章「场景数组每行一个世界矩阵」的约定与这里一致，所以<code>SyncToScene</code>只是逐行搬运。根空间则是相对某个<em>指定的参考变换</em>（通常是 hips 或根骨），训练侧的默认工作空间：剥掉世界坐标，网络才可能学出与绝对位置无关的步态。第 03 章那两个换算就是它的实现（<code>Math/Transform.py</code>第 216-221 行）：<code>TransformationTo(t, space) = inv(space) · t</code>出去，<code>TransformationFrom(t, space) = space · t</code>回来；位置版本在<code>Math/Vector3.py</code>第 127-133 行，成对出现。</p>
+ </div>
+
+ <div class="callout callout-tip">
+ <strong>读这套代码的判据</strong>：看到<code>*To(...)</code>就问「到<em>谁</em>的空间」，看到<code>*From(...)</code>就问「从<em>谁</em>
+ 的空间出来」。<code>IK/FABRIK.py</code>一进来就<code>PositionTo(..., self.Root)</code>、出去时<code>PositionFrom(..., self.Root)</code>
+，一对招呼，中间整个迭代都待在一个局部空间里——这不是风格，是数值稳定性的来源。
+ </div>
+
+ <h2>三条链的分工：Hierarchy、Skeleton、Motion</h2>
+
+ <p>骨架这件事被拆成三个类，混用是绝大多数 bug 的起点：<code>Hierarchy</code>只管<em>拓扑</em>（谁是谁的爸，一个数字都不带）；<code>Skeleton</code>管<em>一副姿态</em>（当前世界矩阵 + 静止局部矩阵 + 速度）；<code>Motion</code>管<em>一段数据</em>（逐帧世界矩阵的批量数组）。</p>
+
+ <p><code>Hierarchy</code>的构造函数只干一件事（第 7-20 行）：把<code>bone_names</code> / <code>parent_names</code>两套名字换成<code>self.ParentIndices</code>——一个「每骨的父骨行号」数组，根骨位置填<code>None</code>。这份数组是这套骨架唯一的真相，基于它的<code>GetParentIndices</code>（第 42-64 行）对根骨返回<em>它自己</em>；给<code>candidates</code>时沿祖先链向上找第一个命中的祖先（第 56-60 行），<code>Actor</code>把选中的骨单独建成一副骨架时就靠它重建父子关系：<code>Demos/Actor/Program.py</code>第 20 行传入<code>Definitions.FULL_BODY_NAMES</code>（27 个名字），<code>Actor.py</code>第 67 行的<code>hierarchy.FindParentNames(selected, selected)</code>把候选集设成选中集本身（按名版本在<code>Hierarchy.py</code>第 83-97 行）。「根返回自己」不是偷懒，它让<em>所有</em>长度类计算不用特判根骨：<code>GetCurrentBoneLengths</code>（<code>Skeleton.py</code>第 258-263 行）对每骨取<code>Distance(parent, self)</code>，根骨的父映射成它自己，于是它骨长为 0，既不报错也不把链拽飞。这条重建也直接决定 IK 链的长度：跳过的中间骨（如脚跟）会让链变短。</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Hierarchy.py（第 66-81 行）
+def GetChainIndices(self, source, target):
+    if not isinstance(source, (int, str)) or not isinstance(target, (int, str)):
+        raise TypeError("IK chains must use scalar bone names or indices")
+    source_index = self.GetBoneIndices(source)
+    target_index = self.GetBoneIndices(target)
+
+    chain = [target_index]
+    pivot = target_index
+    while pivot != source_index:
+        pivot = self.ParentIndices[pivot]
+        if pivot is None:
+            raise ValueError(f"Bone '{target}' is not a descendant of '{source}'")
+        chain.append(pivot)
+    chain.reverse()          # ★ 一定是「链根在前、末端在后」
+    return chain</code></pre>
+
+ <div class="callout callout-warning">
+ <strong>三个真实语义</strong>：链是<em>闭区间</em>（<code>source</code>与<code>target</code>都在返回列表里，<code>Hip → Ankle</code>的腿链含髋、膝、踝三行）；顺序<em>根优先</em>（最后一行<code>reverse()</code>），FABRIK 的两趟扫描完全依赖它，喂进去的顺序反了会静默算错；这份实现<em>没有</em> <code>include</code>开关，也没有<code>include_end_effector_rotation</code>之类的参数——网上很多 FABRIK 版本有，别把它们的记忆套到这里。此外<code>source == target</code>时返回单元素链，解算器什么都不会动。
+ </div>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Skeleton.py（第 43-53 行）
+parent_indices = np.array(hierarchy.GetParentIndices(), dtype=np.int64)
+sources = self.Transforms.copy()
+parents = self.Transforms[parent_indices].copy()
+root_mask = np.array([parent_index is None for parent_index in hierarchy.ParentIndices])
+singular_mask = np.linalg.matrix_rank(parents) &lt; 4
+fallback_mask = root_mask | singular_mask
+sources[fallback_mask] = Transform.Identity()
+parents[fallback_mask] = Transform.Identity()
+self.ZeroTransforms = Transform.TransformationTo(sources, parents)</code></pre>
+
+ <p>这十行是整个骨架里信息密度最高的一段，翻译成人话：<strong>把构造<code>Skeleton</code>那一刻的姿态当作静止姿态，逐骨算出「相对父骨」的矩阵，永久存下来。</strong>于是同一个对象里并存两种空间约定：<code>ZeroTransforms</code>是<code>[J,4,4]</code>的<em>局部</em>矩阵，<code>Transforms</code>是<code>[J,4,4]</code>的<em>世界</em>矩阵，<code>Root</code>单独存 Actor 实体的世界变换（第 34-39 行全是<code>.copy()</code>，所以<code>Skeleton</code>拿到的是快照，不是场景数组的视图）。区分这两份数据是本章第一道门槛。<code>Motion</code>再把同一套世界矩阵沿时间堆成第三维，注释直接写在源码第 16 行：<code>self.Frames = frames # [num_frames, num_joints, 4, 4]</code>。注意里面存的是<em>世界</em>矩阵—— GLB 导入器在生成<code>Motion</code>之前已经跑过一遍 FK（<code>Import/GLBImporter.py</code>第 553-562 行做<code>global[:,node] =
+ global[:, node.Parent] @ local[:, node]</code>，<code>LoadMotion</code>取<code>anim.GlobalTransformations</code>，第 583、596 行）。<strong>文件里存的是旋转曲线，落到<code>Motion</code>里已经全是世界矩阵。</strong></p>
+
+ <h2>ComputeFK：一次递归，把批量维广播干净</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Skeleton.py（第 85-97、99-122 行，节选）
+batch_shape = Tensor.BroadcastShapes(root.shape[:-2], local_transforms.shape[:-3])
+...                # root 与 local_transforms 各自 BroadcastTo 到 batch_shape + (...)
+def ComputeTransform(index):
+    transform = global_transforms[index]
+    if transform is not None:
+        return transform                                 # ★ 记忆化：父骨只算一次
+    if index in visiting:
+        raise ValueError(f"Hierarchy contains a cycle at bone index {index}")
+    ...
+    parent = root if parent_index is None else ComputeTransform(parent_index)
+    transform = Transform.TransformationFrom(
+        local_transforms[..., index, :, :], parent)      # ★ 父左乘子
+...
+return Tensor.Stack(global_transforms, axis=-3, backend=backend)</code></pre>
+
+ <p>三个设计决定，一个比一个重要：</p>
+
+ <ul>
+ <li><strong>递归 + 记忆化，而不是按骨号扫。</strong>代价仍是每骨一次矩阵乘（共<code>J</code>次），换来的是<em>不要求输入按拓扑序排列</em>。对比导入器那版 FK，它必须在节点顺序上满足「父在子前」，否则读到还没填的行（<code>Import/GLBImporter.py</code>第 553-562 行）；而<code>Actor</code>用<code>FULL_BODY_NAMES</code>这种人工列表建骨架时并不保证这件事。函数开头还有一段<code>shape</code>校验（第 75-83 行），root 不是<code>(..., 4, 4)</code>立刻抛<code>ValueError</code>。</li>
+ <li><strong>父骨为<code>None</code>时用<code>root</code>实参</strong>，不是单位阵——这决定了 FK 的锚点：链根骨的世界变换 = <code>root · local[root_bone]</code>。</li>
+ <li><strong>批量维全在最前面，骨骼维钉死在倒数第三轴。</strong>切片是<code>local_transforms[..., index, :, :]</code>，收尾是<code>Stack(..., axis=-3)</code>：传
+ <code>[32, 30, J, 4, 4]</code>进去就出<code>[32, 30, J, 4, 4]</code>，根矩阵给<code>[4,4]</code>或<code>[32,1,4,4]</code>都行，由<code>BroadcastShapes</code>对齐；一副姿态（<code>[J,4,4]</code> + <code>[4,4]</code>）则<em>不</em>冒出新批量维。整个函数只探一次后端（<code>Tensor.GetBackend</code>就是<code>isinstance</code>
+ 判 numpy / torch），所以同一份 FK 在推理路径和 PyTorch 训练路径都能跑，梯度不断。</li>
+ </ul>
+
+ <div class="callout callout-danger">
+ <strong>形状约定只在 FK 这一层免费。</strong>输入<code>[J,4,4]</code>出<code>[J,4,4]</code>，可以直接进<code>SetTransforms</code>；一旦为了批量把局部矩阵排成<code>[F,J,4,4]</code>，出来的也是<code>[F,J,4,4]</code>，而<code>Skeleton.SetTransforms</code>只认单副姿态：忘脱这一层，<code>Transform.SetTransform</code>里那句<code>tensor[index, :4, :4] = value</code>会直接抛<code>ValueError: could not broadcast
+ input array</code>（好事）。真正阴的是反向：<code>pose[0]</code>或<code>Squeeze</code>在<code>F &gt; 1</code>时只剩第 0 帧，<em>不报错、形状漂亮、动画只播第一帧</em>。还有一处作者自己承认的坑写在<code>Motion.py</code>第 91-94 行的注释里：单个 float 时间戳会让<code>GetFrameIndices</code>返回标量，后面的形状就不一致了——要单帧请传<code>[t]</code>。
+ </div>
+
+ <h2>FK 走读：Demos/ForwardKinematics 把滑杆变成姿态</h2>
+
+ <p><code>Start</code>里先取三份快照（第 24-28 行）：<code>self.Root = Skeleton.GetTransforms(root_index).copy()</code>、<code>self.BindLocalTransforms = Skeleton.ZeroTransforms.copy()</code>和一个<code>[J, 3]</code>的<code>JointAngles</code>零数组；<code>root_index</code>是<code>ParentIndices.index(None)</code>找的，又一次印证「<code>None</code>是根骨的唯一标记」。滑杆是每个关节三根、初值 0
+、范围 −180…180 （第 43-61 行建控件，第 101 行<code>self.JointAngles[joint_index, axis_index] = slider.GUI()</code>把值读回那个数组）。每帧真正的计算只有八行：</p>
+
+<pre><code class="language-python"># 文件：Demos/ForwardKinematics/Program.py（第 74-82 行）
+def Update(self):
+    local_transforms = self.BindLocalTransforms.copy()          # ★ 每帧从静止姿态重起
+    delta_rotations = Rotation.Euler(self.JointAngles)
+    local_rotations = Rotation.RotationFrom(delta_rotations, local_transforms)
+    Transform.SetRotation(local_transforms, local_rotations)
+
+    pose = self.Actor.Skeleton.ComputeFK(local_transforms, root=self.Root)
+    self.Actor.Skeleton.SetTransforms(pose)
+    self.Actor.SyncToScene()</code></pre>
+
+ <p>四行细节：①<code>Rotation.RotationFrom(delta, local_transforms)</code>就是<code>R_local · R_delta</code>（<code>Math/Rotation.py</code>第
+ 153-154 行），<em>后乘</em>——滑杆的 X/Y/Z 作用在该骨自己的坐标轴上，不是世界轴，所以同一根滑杆在髋骨和手腕上看起来是两回事。 ②角度是度，而且合成顺序不是 X-Y-Z：<code>Rotation.Euler</code>的文档行写着<code>"Create Y-X-Z rotation matrices from Euler angles in degrees."</code>（第 22-23
+ 行），参数列却按 (X, Y, Z) 排。 ③只<code>SetRotation</code>、不动位移块，所以骨长永远不变，末端位置<em>只能</em>靠旋转链出来——这就是 FK 的定义。 ④<code>SetTransforms(pose)</code>不传<code>FK=True</code>：<code>pose</code>已经是全骨架的世界矩阵，不需要再保护子树。</p>
+
+ <div class="callout callout-warning">
+ <strong>两处<code>.copy()</code>都省不得。</strong>如果<code>Update</code>里写成<code>local_transforms = self.BindLocalTransforms</code>，<code>Transform.SetRotation</code>就是就地改写，静止姿态被滑杆逐帧累加污染，表现是「转几下之后归零也回不去」。同理<code>BindLocalTransforms = ZeroTransforms.copy()</code>那一层也不能省——否则<code>Skeleton.ZeroTransforms</code>本体被改，而它是<code>RestoreBoneLengths</code>、<code>RestoreBoneAlignments</code>和 FABRIK <code>_assign</code>共同依赖的基准。
+ </div>
+
+ <h2>场景接口：SetTransforms 与 SyncToScene / SyncFromScene</h2>
+
+ <p>两条通道都在<code>Actor</code>上（不在<code>Skeleton</code>上）：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Components/Actor.py（第 132-150 行）
+def SyncToScene(self, bones=None, root=True):
+    if root:
+        self.Entity.SetTransform(self.Skeleton.Root)
+    for index in self.Skeleton.Hierarchy.GetBoneIndices(bones):
+        ...                                     # IsValidBoneIndex 过滤，再按骨名查 NameToEntity
+        entity.SetTransform(self.Skeleton.GetTransforms(index))
+
+def SyncFromScene(self, bones=None, root=True):
+    if root:
+        self.Skeleton.SetRoot(self.Entity.GetTransform())
+    for index in self.Skeleton.Hierarchy.GetBoneIndices(bones):
+        ...                                     # 同一套过滤与查表
+        self.Skeleton.SetTransforms(entity.GetTransform(), index)</code></pre>
+
+ <p><code>bones=None</code>时<code>GetBoneIndices(None)</code>返回<code>range(J)</code>，同步全部被选骨骼； IK demo 传<code>self.IK.BoneIndices</code>只同步被改到的那条链（第 46 行），省掉二十多次写入。两个方向都是「逐骨一次<code>SetTransform</code>」，而<code>SetTransform</code>自己会拖子树（第 04 章的<code>Successors</code>广播，实现见<code>Entity.py</code>第 43-53 行）。<code>Actor</code>里对场景数组的直接读写是同一件事的低层版本（第 110-124 行<code>Scene.Transforms[indices]= values</code>），构造<code>Skeleton</code>时就是用它取初值的（第 66-70 行）。</p>
+
+ <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    Z["ZeroTransforms [J,4,4]<br>静止姿态的局部矩阵"] --> L["局部变换 [..., J, 4, 4]<br>滑杆角度 / 网络输出"]
+    RT["Skeleton.Root [4,4]<br>Actor 实体的世界变换"] --> FK
+    L --> FK["Skeleton.ComputeFK<br>父算完再算子，批量维广播"]
+    FK --> G["世界矩阵 [..., J, 4, 4]"]
+    G --> S["Skeleton.Transforms [J,4,4]"]
+    G --> M["Motion.Frames [F, J, 4, 4]"]
+    S -- "Actor.SyncToScene()" --> SC["Scene.Transforms [N,4,4]<br>每实体一行世界矩阵"]
+    M -- "GetBoneTransformations(时间戳)" --> S
+    SC --> D["SkinnedMesh / Draw<br>蒙皮与骨架"]
+    SC -. "SyncFromScene()：拖 gizmo 时反向" .-> S
+</pre>
+ <figcaption>全程只有一次方向变化：局部 → 世界由 ComputeFK 完成；此后 Skeleton、Motion、Scene 三个数组都是世界矩阵，唯一的反向通道是 SyncFromScene</figcaption>
+ </figure>
+
+ <div class="callout callout-info">
+ <strong>于是<code>SyncToScene</code>的顺序是有要求的。</strong>每写一行都会把该实体的<em>全部后代</em>按旧偏移搬一次，正确性靠「后写的骨把自己的行覆盖回去」——前提是列表顺序<strong>父在子前</strong>。<code>FULL_BODY_NAMES</code>满足，<code>GetChainIndices</code>反序后的链也满足；手工传一个乱序或末端优先的名字列表，父骨最后一次搬运会把已写好的子骨拖偏，画面上就是几根指头飘在身体另一侧。
+ </div>
+
+ <h2>IK 为什么没有闭式解</h2>
+
+ <p>FK 是连乘，反过来的「开方」就是解一组三角方程。三件事让它没有通用解析解：</p>
+
+ <ul>
+ <li><strong>多解。</strong>两连杆手臂对同一腕位有「肘朝外 / 肘朝内」两个解；加上手腕三轴，一条手臂对一个末端<em>位姿</em>常有 8 组解。</li>
+ <li><strong>冗余。</strong>自由度多于目标维度时，解不是一个点而是一条流形，必须靠额外先验（pole 方向、上一帧的解、关节限位）从里面挑。</li>
+ <li><strong>可达性会变。</strong>目标与链根的距离和链长总和的比较，在链上任何一节都可能从够得着变成够不着，解析分支跟着切，实现极脆。</li>
+ </ul>
+
+ <p>教科书答案是雅可比迭代。研究线的 Unity 代码里就有这么一份，而且它用<em>数值差分</em>凑雅可比——代价很直白：</p>
+
+<pre><code class="language-csharp">// 文件：AI4Animation/SIGGRAPH_2024/Unity/Assets/Scripts/Tools/CustomIK/JacobianIK.cs（第 101-113 行，节选）
+//Jacobian
+for (int j = 0; j &lt; DoF; j++) {
+    variables[j] += Differential;
+    FK(posture, variables);                 // ★ 每个自由度摄动都跑一遍 FK
+    variables[j] -= Differential;
+    index = 0;
+    for (int i = 0; i &lt; Objectives.Length; i++) {
+        Vector3 deltaPosition = (Objectives[i].Tip.position - tipPositions[i]) / Differential;
+        Jacobian[index][j] = deltaPosition.x; index += 1;
+        Jacobian[index][j] = deltaPosition.y; index += 1;
+        Jacobian[index][j] = deltaPosition.z; index += 1;
+    }
+}</code></pre>
+
+ <p><code>DoF = Bones.Length * 3</code>、外层<code>Iterations = 10</code>（第 13 行）：<strong>一根 5 骨的链，一帧要跑 10 × 15 = 150 次 FK</strong>；再往下第 127 行起用的是雅可比<em>转置</em>而不是伪逆（避开求逆的奇异性，也丢了收敛速度）。思路可用，但这个代价既不适合逐帧、更不适合批量。 Python 重写版选 FABRIK 的理由因此非常工程：<strong>不需求逆</strong>（不会在奇异处炸）、<strong>每一步都保骨长</strong>（只在位置上做重投影）、<strong>迭代可以停在任意趟而不产生非法姿态</strong>，中间量是<code>[N,3]</code>的位置数组，天然便宜。</p>
+
+ <h2>FABRIK 逐段拆解</h2>
+
+ <p>构造入口是<code>Skeleton.CreateIK(source_name, target_name)</code>（<code>Skeleton.py</code>第 326-331 行）：它只把<code>GetChainIndices</code>包成一个对象——<code>FABRIK</code>采用延迟导入，因为这个类反过来依赖<code>Skeleton</code>的按索引 API。</p>
+
+<pre><code class="language-python"># 文件：ai4animation/IK/FABRIK.py（第 12-19、21-29 行，节选）
+def __init__(self, skeleton: Skeleton, source_name: str, target_name: str):
+    self.Skeleton = skeleton
+    self.BoneIndices: List[int] = skeleton.Hierarchy.GetChainIndices(source_name, target_name)
+    self.Root = None
+    self.Positions = Tensor.Zeros(len(self.BoneIndices), 3)
+    self.Lengths = Tensor.Zeros(len(self.BoneIndices), 1)
+
+def Solve(self, position, rotation=None, max_iterations: int = 10,
+          threshold: float = 0.001, pole_target=None, pole_weight: float = 1.0):</code></pre>
+
+ <p>签名本身就是设计说明：<code>position</code>是<em>一个</em>向量，没有目标数组、没有权重数组——<strong>一个 FABRIK 对象只能解一个 target</strong>。要同时压两只手就建两个对象：<code>Demos/Locomotion/Biped/Program.py</code>第 121-138 行一共建了四条链，每腿两条（髋→踝、踝→掌骨），后者专门用来让脚掌贴地。这是「多约束」在这套 API 里的结构化表达方式。</p>
+
+ <h3>预处理：搬进链根的局部空间</h3>
+
+ <p><code>_prepare</code>（第 49-56 行，全文只有 6 行有效代码）做三件事：把<em>链首那根骨</em>的世界变换存成<code>self.Root</code>（带<code>.copy()</code>）；用<code>Vector3.PositionTo(Skeleton.GetPositions(self.BoneIndices), self.Root)</code>把当前各关节位置搬进这个坐标架；取
+ <code>GetCurrentBoneLengths(...).reshape(-1, 1)</code>作为骨长。</p>
+
+ <div class="callout callout-danger">
+ <strong>名字陷阱：<code>self.Root</code>不是<code>Skeleton.Root</code>。</strong>它是<em>链首那根骨</em>的世界变换（腿链就是髋骨）。整次解算都在这个坐标架里做，于是「链首不动」天然成立，迭代里的数值也都是米级小数。反过来说：传进<code>Solve</code>的<code>position</code>和
+ <code>pole_target</code> <em>必须</em>是世界坐标（第 31、35 行各自做一次<code>PositionTo</code>）；如果你自己先换算过一次，就是被换算了两遍，末端会稳定停在错误方向上——不报错、不收敛，看着像算法 bug，其实是坐标架错位。
+ </div>
+
+ <p>第二个要点：<code>Lengths</code>取的是<code>GetCurrentBoneLengths</code>，即<em>当前</em>骨长，不是<code>GetDefaultBoneLengths</code>（
+ <code>Skeleton.py</code>第 253-256 行）的静止骨长。<strong>FABRIK 的职责是「保持现有骨长地摆位姿」，它不会帮你把已经漂掉的骨长修回来</strong>——这就是后面<code>RestoreBoneLengths</code>必须排在 IK 之前的原因。</p>
+
+ <h3>两趟交替</h3>
+
+<pre><code class="language-python"># 文件：ai4animation/IK/FABRIK.py（第 58-73 行）
+def _backward_pass(self, target):
+    # Set end effector to target
+    for i in range(len(self.BoneIndices) - 1, 0, -1):
+        if i == len(self.BoneIndices) - 1:
+            self.Positions[i] = target
+        else:
+            self.Positions[i] = self.Positions[i + 1] + self.Lengths[i + 1] * Vector3.Normalize(
+                self.Positions[i] - self.Positions[i + 1])
+
+def _forward_pass(self):
+    # Keep root position fixed
+    for i in range(1, len(self.BoneIndices)):
+        self.Positions[i] = self.Positions[i - 1] + self.Lengths[i] * Vector3.Normalize(
+            self.Positions[i] - self.Positions[i - 1])</code></pre>
+
+ <p>两趟是同一段代码的镜像：把一端钉死，再从它出发，把每个关节沿「指向上一个已定关节」的方向推到恰好一根骨的长度。索引细节值得逐字核对：<code>Lengths[k]</code>是第<code>k</code>行那根骨到自己父骨（= 链里前一节）的长度，所以 backward 用<code>Lengths[i + 1]</code>、forward 用<code>Lengths[i]</code>，指的是同一段。两个循环都<em>不碰</em> <code>Positions[0]</code>（forward 从 1 起、backward 到 1 止），链首被硬钉住；<code>Lengths[0]</code>（链首骨<em>自己</em>到它父骨的长度）全程没被用到——它怎么挂到父骨上不属于这条链的事。</p>
+
+ <figure class="diagram">
+ <svg viewBox="0 0 880 316" role="img" aria-label="FABRIK 两趟扫描与 pole 约束：左侧 backward pass 从目标逐节反推到链根，链根位置暂时跑偏；右侧 forward pass 从钉住的链根逐节正推到末端，末端暂时离开目标；下方示意 pole 约束把中间关节绕链轴旋到期望朝向">
+ <text x="190" y="24" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">① backward：从目标反推</text>
+ <circle cx="330" cy="78" r="12" fill="none" stroke="var(--callout-danger-bar)" stroke-width="2"/><text x="330" y="60" text-anchor="middle" fill="var(--danger)" font-size="12">target</text>
+ <circle cx="262" cy="116" r="11" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/><circle cx="196" cy="150" r="11" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+ <circle cx="128" cy="188" r="13" fill="var(--primary)" fill-opacity="0.25" stroke="var(--primary)" stroke-width="2"/><text x="128" y="212" text-anchor="middle" fill="var(--text-muted)" font-size="12">链根（此趟不管）</text>
+ <line x1="330" y1="78" x2="262" y2="116" stroke="var(--primary)" stroke-width="2.5"/><line x1="262" y1="116" x2="196" y2="150" stroke="var(--primary)" stroke-width="2.5"/>
+ <line x1="196" y1="150" x2="128" y2="188" stroke="var(--text-muted)" stroke-width="2" stroke-dasharray="5 4"/>
+ <text x="286" y="164" fill="var(--primary)" font-size="12">末端 := target，其余每节</text>
+ <text x="286" y="182" fill="var(--text-muted)" font-size="12">沿前一节方向推开 Lengths[i+1]</text>
+ <line x1="420" y1="36" x2="420" y2="286" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="5 5"/>
+ <text x="650" y="24" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">② forward：从链根正推</text>
+ <circle cx="490" cy="188" r="13" fill="var(--primary)" fill-opacity="0.25" stroke="var(--primary)" stroke-width="2"/><text x="490" y="212" text-anchor="middle" fill="var(--text-muted)" font-size="12">链根 := 原位置（钉死）</text>
+ <circle cx="556" cy="150" r="11" fill="var(--bg-muted)" stroke="var(--callout-warning-bar)" stroke-width="2"/><circle cx="622" cy="116" r="11" fill="var(--bg-muted)" stroke="var(--callout-warning-bar)" stroke-width="2"/><circle cx="688" cy="90" r="11" fill="var(--bg-muted)" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+ <line x1="490" y1="188" x2="556" y2="150" stroke="var(--callout-warning-bar)" stroke-width="2.5"/><line x1="556" y1="150" x2="622" y2="116" stroke="var(--callout-warning-bar)" stroke-width="2.5"/><line x1="622" y1="116" x2="688" y2="90" stroke="var(--callout-warning-bar)" stroke-width="2.5"/>
+ <circle cx="724" cy="70" r="12" fill="none" stroke="var(--callout-danger-bar)" stroke-width="2" stroke-dasharray="3 3"/><line x1="688" y1="90" x2="724" y2="70" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="4 4"/><text x="742" y="60" fill="var(--danger)" font-size="12">target</text>
+ <text x="592" y="158" fill="var(--text-muted)" font-size="12">末端与目标的距离 = 下一趟迭代的判据</text>
+ <text x="430" y="240" fill="var(--text-strong)" font-size="14" font-weight="bold">③ pole：中间关节绕「链根 → 目标」这条轴转到期望朝向</text>
+ <line x1="120" y1="288" x2="420" y2="288" stroke="var(--text-muted)" stroke-width="2"/>
+ <circle cx="120" cy="288" r="10" fill="var(--primary)" fill-opacity="0.25" stroke="var(--primary)" stroke-width="2"/><circle cx="420" cy="288" r="10" fill="none" stroke="var(--callout-danger-bar)" stroke-width="2"/>
+ <circle cx="250" cy="244" r="10" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/><line x1="120" y1="288" x2="250" y2="244" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+ <circle cx="274" cy="254" r="10" fill="var(--callout-tip-bar)" fill-opacity="0.35" stroke="var(--callout-tip-bar)" stroke-width="2"/><line x1="120" y1="288" x2="274" y2="254" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+ <text x="226" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">当前关节（虚）</text><text x="300" y="240" fill="var(--badge-basic-fg)" font-size="12">pole 方向（实）</text>
+ <text x="500" y="272" fill="var(--text-muted)" font-size="12.5">只作用于 BoneIndices[1:-1]，即肘/膝这类中间关节；</text>
+ <text x="500" y="292" fill="var(--text-muted)" font-size="12.5">链根与末端不参与，末端位置不受 pole 影响。</text>
+ </svg>
+ <figcaption>backward 把末端钉到目标、让链根跑偏；forward 把链根钉回原位、让末端跑偏；交替若干趟后两端的偏差同时收敛，pole 负责在每趟之间挑对「肘朝哪」那个解</figcaption>
+ </figure>
+
+<pre><code class="language-python"># 文件：ai4animation/IK/FABRIK.py（第 30-47 行）
+self._prepare()
+target = Vector3.PositionTo(position, self.Root)
+pole_local = None
+if pole_target is not None:
+    pole_local = Vector3.PositionTo(pole_target, self.Root)
+
+for _iteration in range(max_iterations):
+    self._backward_pass(target)
+    self._forward_pass()
+    if pole_local is not None and pole_weight &gt; 0.0:
+        self._apply_pole_constraint(target, pole_local, pole_weight)
+    distance_sq = Vector3.Distance(self.Positions[-1], target) ** 2
+    if distance_sq &lt; (threshold * threshold):
+        break
+self._assign(rotation)</code></pre>
+
+ <p>每个参数各自控制什么，按源码说话：</p>
+
+ <ul>
+ <li><code>max_iterations</code>（默认 10）：两趟交替的<em>最多</em>轮数。运行时那份实际只用 1 趟——<code>Biped/Program.py</code>第 68 行<code>SolverIterations = 1</code>。</li>
+ <li><code>threshold</code>（默认 0.001 米）：唯一的提前退出条件，比的是<em>平方</em>距离（<code>distance_sq &lt; threshold²</code>），只有末端够得着时才会触发。</li>
+ <li><code>pole_weight</code>（默认 1.0）：不是开关，是旋转角的比例——<code>angle_rad = Deg2Rad(angle_deg * weight)</code>（第 102 行）。0.3 表示每趟只转三成，可以当软约束；≤ 0 时整段 pole 被跳过（第 40 行）。<code>rotation</code>则是末端骨的世界旋转，给<code>None</code>就保留它现在的旋转（第 116-117 行），也就是「只定位、不改朝向」。</li>
+ <li>散在代码里的<code>1e-6</code> / <code>1e-8</code>：退化保护（链长近 0、投影近 0 时<code>return</code> / <code>continue</code>）。<strong>这份实现没有<code>tolerance</code>、<code>epsilon</code>、<code>weights</code>这些参数</strong>，教程圈里常见的那套签名和这里对不上。</li>
+ </ul>
+
+ <figure class="diagram">
+<pre class="mermaid">
+stateDiagram-v2
+    [*] --> Prepare: Solve(position, ...)
+    Prepare --> Localize: _prepare 取链首世界变换当坐标架
+    Localize --> Backward: PositionTo 把当前位置与目标都搬进局部空间
+    Backward --> Forward: 末端 = target，逐节反推（保骨长）
+    Forward --> Pole: 链根钉回原位，逐节正推
+    Pole --> Distance: 有 pole_target 且 weight 大于 0 就摆正中间关节
+    Distance --> Backward: distance_sq 未达 threshold 且趟数未用尽
+    Distance --> Assign: 收敛，或跑满 max_iterations
+    Assign --> [*]: _assign 把位置写回全骨架（只执行一次）
+</pre>
+ <figcaption>迭代阶段只在 [N,3] 的位置数组上打转，一次矩阵运算都没有；唯一昂贵的写回 _assign 在循环之外</figcaption>
+ </figure>
+
+ <div class="callout callout-warning">
+ <strong>目标不可达时发生什么？</strong>经典 FABRIK 在迭代前做一次可达性检查：够不着就把目标沿「链根→目标」方向投影到可达球面上，然后一次到位。<em>这份实现没有那一步。</em><code>_backward_pass</code>第一行就把末端设成<code>target</code>，于是够不着时<code>distance_sq</code>
+ 永远降不到阈值以下，循环<em>跑满</em> <code>max_iterations</code>；好在 forward 一趟会把链重新拉直，几何上停在「链完全伸直、指向目标」的合法姿态。结论：<strong>不会崩，但白花迭代</strong>；真需要投影的场合放在调用方做——见下面<code>LegIK</code>。
+ </div>
+
+ <h3>_assign：位置怎么变回旋转</h3>
+
+<pre><code class="language-python"># 文件：ai4animation/IK/FABRIK.py（第 115-129 行，节选）
+def _assign(self, target_rotation):
+    if target_rotation is None:
+        target_rotation = self.Skeleton.GetRotations(self.LastBoneIndex())
+    for i, bone_index in enumerate(self.BoneIndices[:-1]):
+        child_index = self.BoneIndices[i + 1]
+        pos = Vector3.PositionFrom(self.Positions[i], self.Root)   # 局部 → 世界
+        rot = self.Skeleton.GetRotations(bone_index)
+        space = Transform.TR(pos, rot)
+        self.Skeleton.SetPositionsAndRotations(
+            pos,
+            Skeleton.ComputeAlignment(space, ...),   # 见下：把静止骨方向拧向下一个解算位置
+            bone_index,
+            FK=True,                                  # ★ 关键在 FK 这个开关
+        )</code></pre>
+
+ <p><code>ComputeAlignment</code>（<code>Skeleton.py</code>第 287-303 行）是<code>Quaternion.FromTo(from_dir, to_dir)</code>左乘<em>当前</em>
+ 旋转。两个向量的来源是关键：<code>from</code>来自<code>ZeroTransforms[child_index]</code>的位移块——<strong>「这根骨在静止姿态里朝哪个方向指它的子骨」是唯一的基准</strong>；<code>to</code>是<code>Positions[i + 1]</code>换回世界空间后刚算出来的那个位置。末端那根骨不参与对齐，直接吃<code>target_rotation</code>（第 139-144 行）。</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Skeleton.py（第 139-152 行）
+def SetTransforms(self, values, names_or_indices=None, FK=False):
+    self._RequireSingleBoneSelection(names_or_indices, FK)
+    index = self.Hierarchy.GetBoneIndices(names_or_indices)
+    successors = self.SuccessorIndices[index] if FK else []
+    if successors:
+        local_transforms = Transform.TransformationTo(
+            self.Transforms[successors], self.GetTransforms(index))
+    Transform.SetTransform(self.Transforms, values, index)
+    if successors:
+        self.Transforms[successors] = Transform.TransformationFrom(
+            local_transforms, self.GetTransforms(index))</code></pre>
+
+ <div class="callout callout-info">
+ <strong>把<code>FK=True</code>讲准确：它<em>不是</em>去调<code>ComputeFK</code></strong>——这个函数里根本没出现那个方法。它的语义是「把我自己当坐标系，重挂我的全部后代」：先把<code>SuccessorIndices[index]</code>（这一骨的所有后代，扁平索引表，构造时沿祖先链一路上报算好，见
+ <code>Skeleton.py</code>第 16-32 行）换算成相对旧变换的偏移，写完自己再把偏移套回去。所以<code>_assign</code>一次的真实代价是<strong>O(
+ Σ 链上每骨的后代数) 次矩阵乘法</strong>，而不是「一次全链 FK」——腿链里髋骨的后代是一整条腿，代价随骨架深度增长。这条差别直接决定优化方向：昂贵的不是迭代趟数，而是<em>写回次数</em>；运行时用<code>SolverIterations = 1</code>不是为了省迭代（迭代本来就便宜），而是把每帧总成本钉在「四条链 × 一次<code>_assign</code>」。另外<code>_RequireSingleBoneSelection</code>（第 134-137 行）要求<code>FK=True</code>时只能传
+ <em>一根</em>骨，想批量写就把<code>FK</code>关掉，但那时你得自己保证子树。
+ </div>
+
+ <h2>pole constraint 的几何：绕链轴转一个带符号的角</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/IK/FABRIK.py（第 75-90 行）
+def _apply_pole_constraint(self, target, pole, weight):
+    root_pos = self.Positions[0]
+    chain_axis = target - root_pos
+    chain_len = Vector3.Length(chain_axis)
+    if chain_len &lt; 1e-6:
+        return
+    chain_dir = chain_axis / chain_len
+
+    # Project pole target onto the plane perpendicular to the chain axis
+    pole_rel = pole - root_pos
+    pole_proj = pole_rel - Vector3.Dot(pole_rel, chain_dir) * chain_dir
+    pole_proj_len = Vector3.Length(pole_proj)
+    if pole_proj_len &lt; 1e-6:
+        return
+    pole_proj = pole_proj / pole_proj_len</code></pre>
+
+<pre><code class="language-python"># 文件：ai4animation/IK/FABRIK.py（第 102-113 行）
+angle_rad = Tensor.Deg2Rad(angle_deg * weight)
+
+# Rodrigues' rotation of the joint around the chain axis
+cos_a = Tensor.Cos(angle_rad)
+sin_a = Tensor.Sin(angle_rad)
+dot = Vector3.Dot(joint_rel, chain_dir)
+rotated = (
+    cos_a * joint_rel
+    + sin_a * Vector3.Cross(chain_dir, joint_rel)
+    + (1 - cos_a) * dot * chain_dir
+)
+self.Positions[i] = root_pos + rotated</code></pre>
+
+ <p>轴必须说准，因为很多资料写得不一样：<strong>旋转轴是链轴本身</strong> <code>chain_dir = normalize(target - root_pos)</code>，<em>不是</em>叉积。叉积只出现在两处：<code>SignedAngle</code>内部用<code>Dot(Cross(v1,v2), axis)</code>取符号（<code>Math/Vector3.py</code>第 106-110 行），以及 Rodrigues 的第二项<code>k × v</code>。公式<code>v cosθ + (k×v) sinθ + k(k·v)(1−cosθ)</code>把关节向量<em>绕链轴</em>拧进 pole 所在的半平面，同时<em>不动</em>它沿链轴的分量——所以肘的<strong>弯曲程度</strong>完全由两趟扫描决定， pole 只管<strong>朝向</strong>，两者不打架，这是这个设计漂亮的地方。另外循环范围是<code>range(1, len - 1)</code>（第 91 行），只动中间关节：两骨链（踝→掌骨）里它是空集， pole 自动什么都不做，所以<code>LegIK.SolveBall</code>干脆没传 pole 参数（<code>LegIK.py</code>第 121-126 行），这不是遗漏。</p>
+
+<pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py（第 441-459 行，节选：运行时怎么造 poleTarget）
+self.Actor.Skeleton.RestoreBoneLengths()
+self.Actor.Skeleton.RestoreBoneAlignments()
+
+self.LeftLegIK.Solve(
+    ankleContact=contacts[0], ballContact=contacts[1],
+    maxIterations=self.SolverIterations, maxAccuracy=self.SolverAccuracy,
+    poleTarget=Vector3.PositionFrom(
+        Vector3.Create(0.0, 0.0, 1.0),
+        self.Actor.Skeleton.GetTransforms(
+            self.Actor.Skeleton.Hierarchy.GetBoneIndices(Definitions.LeftKneeName)),
+    ),
+    poleWeight=1.0,
+)</code></pre>
+
+ <p><code>poleTarget</code>不是手填的点，而是「取膝骨的世界变换，把它的 +Z 轴上的单位点搬回世界空间」——即<em>膝盖自己朝的前方</em>。于是这条约束的实际含义是「让膝保持在它当前那一边」，也就是<strong>防翻转</strong>，而不是「把膝拧向指定方向」；想做后者就换成一个固定世界点。<code>LegIK.Solve</code>把它原样透传给<code>AnkleIK.Solve(..., poleTarget, poleWeight)</code>（第 75-82 行），掌骨那条链则不传。</p>
+
+ <h2>Demos/InverseKinematics：拖一个球，看两趟收敛</h2>
+
+<pre><code class="language-python"># 文件：Demos/InverseKinematics/Program.py（第 23-33、38-46、51-53 行，节选）
+self.IK = self.Actor.Skeleton.CreateIK(
+    Definitions.LeftShoulderName, Definitions.LeftWristName)
+self.Target = AI4Animation.Scene.AddEntity("Target")
+wrist_index = self.Actor.Skeleton.Hierarchy.GetBoneIndices(Definitions.LeftWristName)
+self.Target.SetPosition(self.Actor.Skeleton.GetPositions(wrist_index))
+self.Pose = self.Actor.Skeleton.GetTransforms()          # ★ 记下「未解算」的姿态
+
+def Update(self):
+    self.Actor.Skeleton.SetTransforms(self.Pose)          # ★ 每帧先还原
+    self.IK.Solve(self.Target.GetPosition(), self.Target.GetRotation(),
+                  max_iterations=10, threshold=0.001)
+    self.Actor.SyncToScene(self.IK.BoneIndices)            # 只同步这条链
+
+def GUI(self):
+    self.Target.DrawHandle()</code></pre>
+
+ <p>这个 demo 最值得学的是<em>写法</em>：<strong>IK 是无状态的</strong>。它不调<code>RestoreZeroTransforms</code>，而是自己把干净姿态存成
+ <code>self.Pose</code>，每帧先写回再解一次；不还原就连续<code>Solve</code>，下一次的输入姿态是上一次的<em>结果</em>，误差逐帧累积，末端会慢慢游出目标。拖拽来自<code>Target.DrawHandle()</code>→ <code>Entity.Handle</code>（<code>Standalone/GUI.py</code>第 366 行的<code>class Handle</code>）：命中圆点后每帧把鼠标位置反投影到相机平面写回实体位置（第 441-445行）。<strong>这里没有角度滑杆</strong>（滑杆在上面的 FK demo），也
+ <em>没有</em> pole 参数；想看带极向量的 IK 去<code>Demos/Locomotion/Biped</code>，它走的是<code>LegIK</code>那条路。</p>
+
+ <h2>把目标夹住：LegIK 与「接触权重」</h2>
+
+<pre><code class="language-python"># 文件：Demos/Locomotion/Biped/LegIK.py（第 56-82 行，节选）
+weight = contact                                     # ★ 数据/码本给出的接触概率，0..1
+locked_pos = self.AnkleTargetPosition.copy()
+locked_pos[..., 1] = max(
+    Vector3.Lerp(locked_pos[..., 1], self.AnkleBaseline, weight), self.AnkleBaseline)
+self.AnkleTargetPosition = Vector3.Lerp(
+    self.AnkleIK.Skeleton.GetPositions(self.AnkleIK.LastBoneIndex()), locked_pos, weight)
+self.AnkleTargetRotation = Rotation.Interpolate(
+    self.AnkleIK.Skeleton.GetRotations(self.AnkleIK.LastBoneIndex()),
+    self.AnkleTargetRotation, 0.5 * weight)
+self.AnkleIK.Solve(
+    self.AnkleTargetPosition, self.AnkleTargetRotation,
+    maxIterations, maxAccuracy, poleTarget, poleWeight,
+)</code></pre>
+
+ <p>这才是「目标不可达」的正解：<strong>不靠解算器的收敛判据，靠先把目标改到可达、且物理上正确的地方。</strong> <code>AnkleBaseline</code>是构造时用<em>当时</em>的踝骨高度记下的地板参考（第 15-19 行），外面那层<code>max(..., baseline)</code>保证脚只会被抬、不会被压进地里；<code>Vector3.Lerp(当前网络位置, locked_pos, weight)</code>让贴地强度等于接触置信度：置信度 0 时目标就是网络当前位置（等于不做 IK），1 时完全贴地。掌骨段（第 84-126 行）更进一步：用<code>sqrt(AnkleBallDistance² − vertical_offset²)</code>反解水平可达半径——这就是标准的「投影到可达球面」，只不过做在解算器外面。</p>
+
+ <h2>FK 的第二身份：几何一致性的守卫</h2>
+
+ <p>现在可以回答一个悬着的问题：网络直接输出世界旋转矩阵，为什么每帧还要跑两道 Restore？看运行时真正写姿态的那几行：</p>
+
+<pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py（第 407-438 行，节选）
+positions = Vector3.Lerp(self.Previous.SamplePositions(sdt), self.Sequence.SamplePositions(sdt), blend)
+rotations = Rotation.Interpolate(
+    self.Previous.SampleRotations(sdt), self.Sequence.SampleRotations(sdt), blend)
+...
+self.Actor.Skeleton.SetTransforms(Transform.TR(
+    Vector3.Lerp(self.Actor.Skeleton.GetPositions() + velocities * sdt, positions, 0.5),
+    rotations))</code></pre>
+
+ <p>三处几何破坏全在这几行里：</p>
+
+ <ul>
+ <li><strong><code>GetPositions() + velocities * sdt</code>：每根骨被各自平移。</strong>纯逐点的欧拉外推，完全不知道父子关系，骨长当场被拉长或压短。</li>
+ <li><strong><code>Vector3.Lerp(a, b, 0.5)</code>：两帧位置线性混合。</strong>中间姿态的骨长比两端都短——线性插值不保长。</li>
+ <li><strong><code>Rotation.Interpolate</code>：旋转矩阵直接 lerp。</strong> <code>Math/Rotation.py</code>第 131-134 行就是「先插值、再<code>Normalize</code>」，而后者用 z 轴和 y 轴<code>Look</code>重造正交基（第 173-175 行）。这只能救<em>调用了它</em>的那些旋转；网络原始输出与任何被上面 lerp 出来的矩阵，旋转块都可能失去正交。</li>
+ </ul>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Skeleton.py（第 266-285 行，节选）
+def RestoreBoneLengths(self, names_or_indices=None):
+    selection = self.Hierarchy.GetBoneIndices(names_or_indices)
+    self.SetBoneLengths(self.GetDefaultBoneLengths(selection), selection)
+
+def SetBoneLengths(self, values, names_or_indices=None):
+    parents = self.Hierarchy.GetParentIndices(selection)
+    parent_positions = self.GetPositions(parents)
+    directions = positions - parent_positions
+    valid = Vector3.Length(directions) &gt;= 1e-8
+    ...
+    positions = parent_positions + lengths * directions
+    self.SetPositions(Tensor.Where(valid, positions, parent_positions), selection)</code></pre>
+
+ <p>看清取舍：<strong>它只改<em>位置</em>，方向沿用当前方向</strong>。骨长被修回静止值，旋转块<em>原封不动</em>——所以还需要第二步。而第二步正好相反：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Skeleton.py（第 305-313、314-324 行，节选）
+def RestoreBoneAlignments(self, names_or_indices=None):
+    ...                                    # selection = GetBoneIndices(...)，再归一化成列表
+    indices = [index for index in indices if len(self.ChildrenIndices[index]) == 1]
+    child_indices = [self.ChildrenIndices[index][0] for index in indices]
+    transforms = self.GetTransforms(indices)
+    self.SetRotations(
+        self.ComputeAlignment(
+            transforms,
+            Vector3.PositionFrom(
+                Transform.GetPosition(self.ZeroTransforms[child_indices]), transforms
+            ),
+            self.GetPositions(child_indices),
+        ), indices,
+    )</code></pre>
+
+ <div class="callout callout-tip">
+ <strong>两道工序是严格互逆的一对</strong>：<code>RestoreBoneLengths</code>让位置服从旋转（修骨长），<code>RestoreBoneAlignments</code>让旋转服从位置（重正交 + 对齐），两条都以<code>ZeroTransforms</code>为基准——静止姿态被污染过一次，守卫就永久失效。第二道只处理<em>独子</em>
+ 骨（<code>len(self.ChildrenIndices[index]) == 1</code>）：一根骨挂多个孩子时「朝孩子」没有唯一定义，于是脊柱分叉、肩胛这类节点被有意跳过，它们的旋转得靠网络本身和 IK 链去保证。
+ </div>
+
+ <div class="steps">
+ <div class="step"><div class="step-number">1</div><div class="step-content"><strong>写网络/码本出来的世界矩阵</strong>（<code>SetTransforms</code>，位置带外推、旋转带插值，尚无几何合法性）。</div></div>
+ <div class="step"><div class="step-number">2</div><div class="step-content"><strong><code>RestoreBoneLengths()</code></strong>：骨长钉回静止值，给后面所有几何一个干净尺度。</div></div>
+ <div class="step"><div class="step-number">3</div><div class="step-content"><strong><code>RestoreBoneAlignments()</code></strong>：旋转块重正交并对齐到真实骨方向。</div></div>
+ <div class="step"><div class="step-number">4</div><div class="step-content"><strong>四条链的<code>LegIK.Solve</code></strong>：读的是「当前」骨长，所以必须排在 2、3 之后。</div></div>
+ <div class="step"><div class="step-number">5</div><div class="step-content"><strong><code>Actor.SyncToScene()</code></strong>：一次父先子后的逐行搬运，交给蒙皮渲染。</div></div>
+ </div>
+
+ <p>这条链的另一端通向第 14 章。做「姿态重建」的那个 demo 把 FK 直接写成网络的一层，并在送进 FK <em>之前</em>就把旋转正交化：</p>
+
+<pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（第 55-70 行，节选）
+def forward(self, values):
+    local_parameters = values.reshape(*values.shape[:-1], self.BoneCount, 9)
+    offsets = local_parameters[..., :3]
+    rotation_vectors = local_parameters[..., 3:]
+    z = torch.nn.functional.normalize(rotation_vectors[..., :3], dim=-1, eps=1e-6)
+    y = rotation_vectors[..., 3:]
+    y = y - torch.sum(y * z, dim=-1, keepdim=True) * z          # ★ Gram-Schmidt
+    y = torch.nn.functional.normalize(y, dim=-1, eps=1e-6)
+    x = torch.cross(y, z, dim=-1)
+    local_rotations = torch.stack((x, y, z), dim=-1)
+    local_transforms = Transform.TR(offsets, local_rotations)
+    root = torch.eye(4, dtype=local_transforms.dtype, device=local_transforms.device)
+    global_transforms = self.Skeleton.ComputeFK(local_transforms, root=root)</code></pre>
+
+ <p>网络吐的是<code>J × 9</code>个<em>自由</em>参数，必须自己把 6 个自由度拼成正交基，否则「局部矩阵」根本不算刚体变换。这一层之后就是本章的
+ <code>ComputeFK</code>——<strong>同一个函数，训练时当损失的最后一段（可微），运行时当守卫（第 2、3 步），一码两用。</strong></p>
+
+ <h2>Unity 研究线怎么对照</h2>
+
+ <div class="tabs">
+ <div class="tab-buttons" role="tablist">
+ <button role="tab" aria-selected="true" aria-controls="ik-magic" class="active">MagicIK：多目标 + 权重</button>
+ <button role="tab" aria-selected="false" aria-controls="ik-foot">FootIK：接地修正</button>
+ <button role="tab" aria-selected="false" aria-controls="ik-aug">IKAugmentation：标签驱动</button>
+ </div>
+
+ <div class="tab-content active" id="ik-magic" role="tabpanel">
+ <p>研究线的通用解算器在<code>Scripts/Tools/MagicIK/Solver.cs</code>，是 CCD 风格而不是 FABRIK：</p>
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Scripts/Tools/MagicIK/Solver.cs（第 12-14、127-142 行，节选）
+public int MaxIterations = 25;
+public float MaxError = 0.001f;
+public float RootPull = 0f;
+...
+for (int i = 0; i &lt; MaxIterations; i++) {
+    if (!IsConverged()) { Optimise(Nodes[0]); }   // 收敛判据：每个 objective 误差 &lt;= MaxError
+}
+foreach (Objective o in Objectives) {
+    delta += o.Weight * (o.Position - o.Node.Transform.position);   // ★ 多目标加权
+    sum += o.Weight;
+}</code></pre>
+ <p>对照结论很干净：Unity 侧的<code>Objective</code>有<code>Weight</code>，一个解算器能吃多个目标； Python 的<code>FABRIK</code>一次只有一个<code>position</code>，多目标靠<em>拆成多条链</em>表达。阈值数字巧合地一致（0.001），但 Unity 比的是逐目标误差（第 192-199
+ 行<code>IsConverged</code>），Python 比的是末端距离平方。</p>
+ </div>
+
+ <div class="tab-content" id="ik-foot" role="tabpanel">
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Scripts/Tools/CustomIK/FootIK.cs（第 93-101 行）
+for (int k = 0; k &lt; Iterations; k++) {                    // Iterations = 10（第 9 行）
+    for (int i = 0; i &lt; Joints.Length; i++) {
+        Joints[i].rotation = Quaternion.Slerp(
+            Joints[i].rotation,
+            Quaternion.FromToRotation(GetPivotPosition() - Joints[i].position,
+                                      TargetPosition - Joints[i].position) * Joints[i].rotation,
+            (float)(i + 1) / (float)Joints.Length);       // 越靠末端转得越满
+    }
+    Joint.rotation = TargetRotation;
+}</code></pre>
+ <p>这条链是运行时沿<code>Ankle.parent</code>爬到<code>transform</code>现搭的（第 45-63 行，等价于<code>GetChainIndices</code>）。它和 Python 版最像的一点：<strong>逐关节改<em>旋转</em>，用<code>FromToRotation</code>把骨方向拧向目标</strong>——正是<code>Skeleton.ComputeAlignment</code>的思路。区别是它直接改 Unity 的局部旋转，骨长天然不变，所以那边不需要<code>RestoreBoneLengths</code>
+；Python 版操作世界矩阵，才必须补上守卫这一环。</p>
+ </div>
+
+ <div class="tab-content" id="ik-aug" role="tabpanel">
+ <p>论文里「网络输出 + IK 修正脚部」的工程含义，最直接的证据在编辑器的 augmentation 模块：</p>
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Scripts/Animation/Modules/IKAugmentationModule.cs（第 54-73 行，节选）
+GenericIK[] IKComponents = editor.GetSession().GetActor().gameObject.GetComponents&lt;GenericIK&gt;();
+foreach (GenericIK IK in IKComponents) {
+    TimeSeries series = Smooth ? editor.GetTimeSeries() : null;
+    string[] objectiveNames = IK.Solver.Objectives.Select(i =&gt; i.Node.Transform.name).ToArray();
+    ...
+    Matrix4x4[] targets = contacts.Select(x =&gt; ComputeTarget(editor.GetTimestamp(), editor.Mirror, x, x, series)).ToArray();
+    for (int i = 0; i &lt; IK.Solver.Objectives.Length; i++) {
+        IK.Solver.Objectives[i].Position = targets[i].GetPosition();   // ★ 接触标签 → IK 目标
+        IK.Solver.Objectives[i].Rotation = targets[i].GetRotation();
+    }
+    IK.Solve();
+}</code></pre>
+ <p>目标不是手摆的，是从<code>ContactModule</code>的<em>接触标签</em>算出来的（<code>ComputeTarget</code>按射线取地面位置，再用
+ <code>ContactChangeRatio</code>在「当前帧」与「一小段轨迹的均值」之间插值以抑制脚部抖动）。<strong>这和 Python 侧<code>LegIK.SolveAnkle(contact, ...)</code>是同一件事</strong>：数据里的接触概率当权重，把脚钉到该钉的位置。第 15 章会看到它在实时控制器里的最终形态。</p>
+ </div>
+ </div>
+
+ <h2>这些代码最容易翻的六个地方</h2>
+
+ <details>
+ <summary>点击展开：链首选成骨架根骨时，pole 与「链根」语义都会变</summary>
+ <div class="details-content">
+ <p><strong>症状与原因</strong>：把<code>CreateIK(Definitions.HipName, ...)</code>（<code>b_root</code>，整副骨架的根骨）当链首，解算像「整个人绕着髋甩」，pole 时有时无。<code>_prepare</code>把<code>self.Root</code>设成链首骨的<em>世界</em>变换（<code>FABRIK.py</code>第 50 行），链首是骨架根骨时这个坐标架会跟着角色一起走；同时<code>GetCurrentBoneLengths</code>对根骨给出 0（<code>Hierarchy.py</code>第 54 行「根骨返回自己」），而<code>_assign</code>确实会改写根骨的世界位置。</p>
+ <p><strong>解决</strong>：链首选<em>不参与根轨迹控制</em>的骨（腿链用<code>LeftHipName = "b_l_upleg"</code>，不是<code>HipName = "b_root"</code>），根的位置交给根模块与第 09、10 章去管。</p>
+ </div>
+ </details>
+
+ <details>
+ <summary>点击展开：目标够不着 → 跑满迭代，不报错但很「硬」</summary>
+ <div class="details-content">
+ <p><strong>症状与原因</strong>：把手拖到身体另一侧超出可达范围，手臂不是贴边界，而是整条链<em>笔直</em>指向目标，这一帧还明显变慢。<code>Solve</code>没有可达性预投影，唯一的 break 是末端距离；不可达时阈值永远不满足，固定跑满<code>max_iterations</code>。</p>
+ <p><strong>解决</strong>：在调用方夹目标。<code>LegIK</code>是模板——用<code>sqrt(d² − h²)</code>反解水平可达半径（<code>LegIK.py</code>第 100-113 行），或者用<code>Vector3.ClampMagnitude</code>（<code>Math/Vector3.py</code>第 61-64 行）先把目标压回球内。</p>
+ </div>
+ </details>
+
+ <details>
+ <summary>点击展开：target 传世界坐标，但解算在链首局部空间</summary>
+ <div class="details-content">
+ <p><strong>症状与原因</strong>：目标点明明在手腕旁边，解完手腕跑到房间另一头，离链首越远偏得越多。契约是「<em>进<code>Solve</code>的一律是世界坐标</em>」（内部第 31、35 行各做一次<code>PositionTo</code>）；自己先换算过一次，就是被换算了两遍。</p>
+ <p><strong>解决</strong>：<code>position</code>与<code>pole_target</code>都取和<code>Target.GetPosition()</code> / <code>Skeleton.GetPositions()</code>同一空间的东西；需要局部向量时只用来<em>构造</em>世界坐标，就像<code>Biped/Program.py</code>第 449-456 行那个<code>PositionFrom(Vector3.Create(0,0,1), 膝的世界变换)</code>。</p>
+ </div>
+ </details>
+
+ <details>
+ <summary>点击展开：迭代数不是精度旋钮，而是每帧成本</summary>
+ <div class="details-content">
+ <p><strong>症状与原因</strong>：<code>max_iterations</code>从 10 调到 50，姿态更贴目标了，帧率掉了三成。迭代<em>内部</em>很便宜（只有向量运算，一趟矩阵写回都没有），但每帧总成本是「链数 ×（若干趟 + 一次<code>_assign</code>）」，而<code>_assign</code>里每骨都以<code>FK=True</code>重写它的<em>全部后代</em>（<code>Skeleton.py</code>第 143-152 行）。</p>
+ <p><strong>解决</strong>：要更准就调小<code>threshold</code>让它提前 break；运行时刻意把趟数压到 1（<code>Biped/Program.py</code>第 68-69 行：<code>SolverIterations = 1</code>、<code>SolverAccuracy = 1e-3</code>），靠每帧重跑取得稳定，比一次解到位更稳。</p>
+ </div>
+ </details>
+
+ <details>
+ <summary>点击展开：把批量维当空气——[.., J, 4, 4] 的两种死法</summary>
+ <div class="details-content">
+ <p><strong>会炸的写法</strong>：<code>Skeleton.SetTransforms(pose)</code>传<code>(1, J, 4, 4)</code>。左侧是<code>(J,4,4)</code>，多出的前置维广播失败，抛<code>ValueError: could not broadcast input array</code>——这是好事。<strong>静默丢帧的写法</strong>：拿到<code>(F, J, 4, 4)</code>后为「对齐形状」写<code>pose[0]</code>或<code>Squeeze</code>，只剩第 0 帧，其余<code>F−1</code>帧悄无声息地没了；数值合理、形状合理、动画只播第一帧。</p>
+ <p><strong>还有一条官方注释承认的坑</strong>：<code>Motion.GetBoneTransformations</code>里，单个 float 时间戳会让<code>GetFrameIndices</code>返回标量，索引路径与批量路径不一致（<code>Motion.py</code>第 91-94、107-123 行）。<strong>要单帧就传<code>[t]</code>，别传<code>t</code>。</strong></p>
+ </div>
+ </details>
+
+ <details>
+ <summary>点击展开：Restore 系列的副作用、顺序依赖与静止基准</summary>
+ <div class="details-content">
+ <p><strong>副作用</strong>：两个 Restore 只<em>读</em> <code>ZeroTransforms</code>、从不<em>写</em>它，而这份基准只在<code>Skeleton.__init__</code>算一次（第 43-53 行）；静止姿态被别处改过时它们不会报错，只会越来越不像守卫，要重置只能重建<code>Skeleton</code>。<strong>顺序依赖</strong>：先<code>RestoreBoneAlignments</code>再<code>RestoreBoneLengths</code>会得到「旋转对齐到一根位置还漂着的子骨」；而修完骨长之后再插值一次位置，骨长立刻再漂。运行时的顺序（<code>Program.py</code>第 441-442 行）是唯一的正确顺序。</p>
+ <p><strong>建骨架时的静默降级</strong>：若某父矩阵秩小于 4（<code>np.linalg.matrix_rank(parents) &lt; 4</code>），这一骨的<code>ZeroTransforms</code>会被换成<em>单位阵</em>，只在控制台打一行警告（第 49-61 行）。数据里带零缩放就会撞上，之后所有依赖静止基准的守卫在这根骨上算错方向。</p>
+ </div>
+ </details>
+
+ <h2>本章小结</h2>
+
+ <ul>
+ <li>一句话：<strong>FK 是函数，IK 是过程</strong>。FK 唯一、批量、可微、能进训练；IK 多解、迭代、只能近似，只在运行时后处理里出现。</li>
+ <li>三个类各管一层：<code>Hierarchy</code>只有拓扑（<code>None</code>标根骨，<code>GetParentIndices</code>让根返回自己，<code>GetChainIndices</code>返回<em>闭区间、根优先</em>的链）；<code>Skeleton</code>里<code>Transforms</code>是世界、<code>ZeroTransforms</code>是静止<em>局部</em>；<code>Motion.Frames</code>是逐帧世界矩阵<code>[F,J,4,4]</code>。</li>
+ <li><code>ComputeFK</code> = 记忆化递归 + 批量广播：每骨一次矩阵乘，父算完再算子，骨骼维钉在<code>axis=-3</code>，NumPy 与 PyTorch 共用一份代码；换<code>root</code>实参就能整体搬动角色。</li>
+ <li>FK demo 的八行是标准姿势：从<code>ZeroTransforms.copy()</code>起，只换旋转块（<em>角度制、Y-X-Z、局部轴后乘</em>），FK 之后<code>SetTransforms</code>，最后<code>SyncToScene</code>；两处<code>.copy()</code>省不得。</li>
+ <li><code>SyncToScene/SyncFromScene</code>在<code>Actor</code>上，逐骨走<code>Entity.SetTransform(fk=True)</code>，所以顺序必须父先子后；IK demo 只同步被改到的链，并且每帧先用<code>self.Pose</code>还原，因为 IK 是无状态的。</li>
+ <li>FABRIK：一条链一个目标；进<code>Solve</code>的坐标一律是世界坐标，内部搬进<em>链首骨</em>的局部空间；两趟交替只动位置、只保<em>当前</em>骨长；<code>threshold</code>比平方距离，不可达时跑满<code>max_iterations</code>；唯一昂贵的<code>_assign</code>在循环外一次。</li>
+ <li><code>_assign</code>的<code>FK=True</code>不是「跑一遍 ComputeFK」，而是「把每骨的后代按旧偏移重挂」；代价随骨架深度增长，所以运行时把趟数压到 1，省的是<em>写回</em>不是迭代。</li>
+ <li>pole 的旋转轴是「链首→目标」这条链轴，Rodrigues 三项逐字可见，只作用于<code>BoneIndices[1:-1]</code>；两骨链没有中间关节，pole 自动失效。运行时把 pole 定义成「膝盖自己朝的前方」，作用是防翻转。</li>
+ <li>FK 的第二身份是守卫：<code>RestoreBoneLengths</code>（改位置不改旋转）与<code>RestoreBoneAlignments</code>（改旋转不改位置、只处理独子骨）互为逆工序，同一份<code>ComputeFK</code>既是运行时的守卫也是第 14 章可微损失的最后一层。</li>
+ </ul>
+
+ <div class="callout callout-info">
+ <strong>延伸阅读</strong>：<ul> <li><a href="https://facebookresearch.github.io/ai4animationpy/architecture/overview/" target="_blank">官方
+ Architecture Overview</a>—Skeleton / Motion / Module 的官方分层说明</li> <li>
+ <a href="https://facebookresearch.github.io/ai4animationpy/api/actor/" target="_blank">Actor API 参考</a>—<code>SyncToScene</code>、
+ <code>SyncFromScene</code>的逐条接口</li> <li>Tolani, Varghese &amp; Badler, <em>Reach: An IK algorithm for long movement chains</em>, IJRR
+ 2011 — FABRIK 原论文；本仓库<code>IK/FABRIK.py</code>是它的单目标、无可达性预投影的简化版</li> <li>本教程：第 03 章（数学层：批量维与角度制）、第 04 章（<code>Scene.Transforms</code>与实体生命周期）、第 14 章（可微 FK 当几何损失）、第 15 章（运行时后处理三道修正）</li> </ul>
+ </div>
+
+ <p>到这里，「局部旋转 ⇄ 世界姿态」这条几何通路已经打通：正着走是<code>ComputeFK</code>，反着走是 FABRIK 的两趟交替，中间那条<code>ZeroTransforms</code>是两者共同的基准。下一章开始，问题变成<strong>谁来产生这些局部旋转</strong>——PFNN 用一个相位向量去问一组 MLP，每个 MLP
+ 负责一小段动作，输出正是本章左半边那些关节矩阵。从这里开始，网络要学的就是这些矩阵和位移。</p>
+ </main>
+
+ <footer class="chapter-footer">
+ <nav class="chapter-nav bottom">
+ <a href="04-场景与运行时实体组件与绘制.html">← 上一章：场景与运行时：实体组件与绘制</a>
+ <a href="06-PFNN相位函数神经网络.html">下一章：PFNN 相位函数神经网络 →</a>
+ </nav>
+ </footer>
+
+ <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+ <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+ <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+ <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+ <script src="assets/script.js"></script>
+</body>
+</html>

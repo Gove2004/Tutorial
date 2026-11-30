@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>多光源渲染 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="04-光照基础.html">← 上一章</a>
+        <a href="06-法线贴图与表面细节.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>多光源渲染</h1>
+
+        <p>上一章只处理了一盏平行光。真实场景有火把（点光）、手电（聚光）、多盏方向灯。本章讲清三种光源的统一处理方式、衰减的物理来源，以及 Built-in 前向渲染的多 Pass 机制——顺便算清它的性能账，你会理解为什么第 10 章要引入延迟着色、第 16 章要引入 Forward+。</p>
+
+        <h2>三种光源，一套公式</h2>
+
+        <p>平行光、点光、聚光的差别只在<strong>光线方向怎么求</strong>和<strong>强度怎么衰减</strong>，漫反射/高光公式完全复用：</p>
+
+        <table>
+            <thead><tr><th>光源</th><th>L 的求法</th><th>衰减</th><th>Unity 判定</th></tr></thead>
+            <tbody>
+                <tr><td>平行光</td><td>常量方向（_WorldSpaceLightPos0.xyz）</td><td>无（无限远）</td><td><code>_WorldSpaceLightPos0.w == 0</code></td></tr>
+                <tr><td>点光</td><td>normalize(灯位置 − 片元位置)</td><td>距离衰减</td><td><code>.w == 1</code>，xyz 是位置</td></tr>
+                <tr><td>聚光</td><td>同点光</td><td>距离衰减 × 角度衰减（cookie 投影）</td><td>同点光 + 光锥纹理</td></tr>
+            </tbody>
+        </table>
+
+<pre><code class="language-hlsl">// 统一写法：平行光时 w=0，减法自动失效，方向就是光源方向
+float3 lightVec = _WorldSpaceLightPos0.xyz - i.worldPos * _WorldSpaceLightPos0.w;
+float3 lightDir = normalize(lightVec);</code></pre>
+
+        <div class="callout callout-tip">
+            <strong>这个 <code>* w</code> 技巧值得记住</strong>：它让同一份代码处理方向光与位置光，避免分支。SRP 的自定义管线里光源类型由 CPU 显式传参，不再需要这类技巧，但读内置 Shader 源码时到处是它。
+        </div>
+
+        <h2>衰减：平方反比与工程妥协</h2>
+
+        <p>物理上点光强度按 \(1/d^2\) 衰减——能量摊在半径 d 的球面上。但直接用平方反比有两个工程问题：d→0 时爆炸；永远不为零，光源无法被剔除。Unity 的经典做法是查一张<strong>衰减纹理</strong>，把"平方反比 + 范围截断 + 平滑淡出"烘焙进一维查找表：</p>
+
+<pre><code class="language-hlsl">// Built-in 经典衰减：unity_4X4LightAtten0 / _LightTexture0 体系
+float distSq = dot(lightVec, lightVec);
+float atten = tex2D(_LightTexture0, float2(distSq, distSq)).a; // 注意传的是距离平方</code></pre>
+
+        <p>自己写衰减时，一个常用且行为良好的解析式（UE/寒霜系工程方案的简化）：</p>
+
+<pre><code class="language-hlsl">// range 内平滑衰减到 0，range 外严格为 0
+float distanceAttenuation (float distSqr, float invRangeSqr) {
+    float factor = distSqr * invRangeSqr;
+    float smooth = saturate(1 - factor * factor);
+    return smooth * smooth / max(distSqr, 0.0001);
+}</code></pre>
+
+        <p>距离衰减与聚光角度衰减的形状对比（归一化后）：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-atten" style="height:380px">
+                <p class="chart-fallback">平方反比在 0.1 倍范围处约 1.0（归一化）、0.5 处 0.04、1.0 处 0.01；平滑窗口衰减在 0.5 处约 0.56、0.9 处约 0.03、1.0 处严格 0。聚光角度衰减（内锥 20° 外锥 30°）在 20° 内为 1，30° 归零（示例数据）。</p>
+            </div>
+            <script type="application/json" id="spec-atten">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 42, "bottom": 60 },
+                "xAxis": { "type": "category", "name": "距离 / 光源范围", "nameLocation": "middle", "nameGap": 32, "boundaryGap": false,
+                    "data": ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0"] },
+                "yAxis": { "type": "value", "name": "相对强度", "min": 0, "max": 1 },
+                "series": [
+                    { "name": "纯平方反比（截断）", "type": "line", "smooth": true, "symbol": "none",
+                      "data": [1.0, 0.25, 0.111, 0.063, 0.04, 0.028, 0.02, 0.016, 0.012, 0.0] },
+                    { "name": "平滑窗口衰减", "type": "line", "smooth": true, "symbol": "none",
+                      "data": [0.99, 0.96, 0.88, 0.75, 0.56, 0.37, 0.2, 0.08, 0.015, 0.0] }
+                ]
+            }
+            </script>
+            <figcaption>纯平方反比近距离过曝、边缘硬截断；平滑窗口在近处压制强度、在范围边缘连续归零（示例数据）</figcaption>
+        </figure>
+
+        <h2>ForwardAdd：每盏灯再画一遍</h2>
+
+        <p>Built-in 前向渲染处理多光源的方式简单粗暴：主灯走 ForwardBase，其余每盏逐像素灯触发一次 ForwardAdd Pass，用加法混合把结果叠上去：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A[物体进入视锥] --> B["ForwardBase：主平行光 + 环境光 + 光照贴图"]
+    B --> C{还有逐像素额外灯?}
+    C -->|点光 1| D["ForwardAdd：算光照，Blend One One 叠加"]
+    D --> E{还有?}
+    E -->|聚光 2| F["ForwardAdd：再画一遍整个物体"]
+    F --> G{还有?}
+    G -->|超出 Pixel Light Count| H["降级：逐顶点（最多4盏）或 SH 球谐"]
+    G -->|没有| I[完成]
+    E -->|没有| I
+    C -->|没有| I
+</pre>
+            <figcaption>前向多光源 = 多 Pass 叠加：N 盏灯照到同一物体，几何就要提交 N+1 次</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">Pass {
+    Tags { "LightMode" = "ForwardAdd" }
+    Blend One One        // 加法：新光照直接叠在已有结果上
+    ZWrite Off           // 深度已由 Base Pass 写好
+    HLSLPROGRAM
+    #pragma vertex vert
+    #pragma fragment frag
+    #pragma multi_compile_fwdadd   // 编译出 DIRECTIONAL / POINT / SPOT 等变体
+    #include "UnityCG.cginc"
+    #include "Lighting.cginc"
+    #include "AutoLight.cginc"
+    // 与 Base 相同的光照函数，但不要再加环境光（会叠 N 次）
+    ENDHLSL
+}</code></pre>
+
+        <div class="callout callout-danger">
+            <strong>三个高频事故</strong>：①ForwardAdd 里忘了 <code>Blend One One</code>——后一盏灯直接覆盖前一盏的结果，表现为"只有最后加的灯有效"；②Add Pass 里又加了一遍环境光——灯越多物体越亮得离谱；③<code>#pragma multi_compile_fwdadd</code> 漏写——点光聚光变体没编译，灯照上去全按平行光算。
+        </div>
+
+        <h2>性能账与光源分级</h2>
+
+        <p>前向渲染的复杂度是 <strong>O(物体数 × 照到它的灯数)</strong>。100 个物体、10 盏范围互相覆盖的点光，最坏 1000 次几何提交，顶点变换全部重复。Unity 的缓解手段（Quality Settings → Pixel Light Count，默认 4）：</p>
+
+        <ul>
+            <li><strong>逐像素</strong>：最重要的几盏（亮度×距离排序），走 ForwardAdd。</li>
+            <li><strong>逐顶点</strong>：最多 4 盏，在顶点着色器算好插值，便宜但低模上失真。</li>
+            <li><strong>SH 球谐</strong>：剩下的灯压缩成 27 个系数，片元里一次求值，几乎免费但丢失方向细节。</li>
+            <li>灯光 Render Mode 设 Important 强制逐像素、Not Important 强制降级——手动控制预算的开关。</li>
+        </ul>
+
+        <div class="sidebar-note">
+            <strong>什么时候前向反而是对的</strong>：灯少（1 平行光 + 两三盏局部灯）、材质多样（每物体 Shader 差异大）、需要 MSAA 或大量透明物体。延迟着色（第 10 章）把复杂度降到 O(物体数 + 灯数×覆盖像素)，但 G-Buffer 带宽大、透明物体仍要走前向。没有银弹，按场景特征选。
+        </div>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>灯加了没反应</strong>：查灯的 Render Mode 与 Pixel Light Count；Frame Debugger 里看该物体有没有对应的 ForwardAdd 绘制。</li>
+            <li><strong>点光边缘有硬圈</strong>：衰减截断不平滑，换平滑窗口函数或检查衰减纹理。</li>
+            <li><strong>聚光变成点光</strong>：缺 SPOT 变体（multi_compile_fwdadd），或没采样 _LightTexture0 的 cookie。</li>
+            <li><strong>灯越多越亮</strong>：Add Pass 重复加了环境光/自发光。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>三种光源共用光照公式，差别在 L 的求法与衰减；<code>* _WorldSpaceLightPos0.w</code> 统一方向光与位置光</li>
+            <li>衰减要平滑归零才能剔除光源；平方反比需要近处压制与范围窗口</li>
+            <li>ForwardAdd 每灯一遍几何，必须 Blend One One + ZWrite Off + 不重复环境光</li>
+            <li>前向复杂度 O(物体×灯)，Pixel Light Count 与 SH 是预算控制手段</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-5/" target="_blank">Catlike Coding: Rendering 5 - Multiple Lights</a></li>
+                <li><a href="https://docs.unity3d.com/Manual/RenderTech-ForwardRendering.html" target="_blank">Unity 官方：前向渲染路径</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="04-光照基础.html">← 上一章：光照基础</a>
+            <a href="06-法线贴图与表面细节.html">下一章：法线贴图与表面细节 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

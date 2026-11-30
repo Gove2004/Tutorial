@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>训练循环与优化器：AdamWR、循环调度与损失组合 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="12-特征工程与数据管线.html">← 上一章</a>
+        <a href="14-可微前向运动学与几何损失.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>训练循环：优化器、调度与检查点</h1>
+        <p class="lede">
+            读完前十二章，你知道了数据长什么样、特征从哪来、模型有几层。本章回答一个更朴素的问题：
+            <strong>敲下运行之后，这台机器上到底发生了什么？</strong>
+            重写版把这件事写得非常短——一个生成器函数、一个优化器包装类、一个字典形的损失集合，
+            加起来不到六十行。可恰恰是这六十行里，藏着这套代码库最容易静默失败的地方：
+            尺度不一致的多路损失、只在第一个 epoch 更新的统计量、以及一个必须和采样器逐 batch 对齐的学习率调度。
+        </p>
+
+        <div class="callout callout-info">
+            <p>
+                本章的行号全部来自实际读取的文件。可执行线根是
+                <code>E:\Projects\Study\AI4AnimationPy\ai4animation\</code> 与 <code>Demos\AI\</code>；
+                研究线根是 <code>E:\Projects\Study\AI4Animation\AI4Animation\</code>。
+                涉及 2017 / 2022 / 2024 三代研究代码的地方都给出文件与行号，可以直接跳过去对照。
+            </p>
+        </div>
+
+        <h2>一、一次真实的训练长什么样</h2>
+
+        <p>
+            入口在 <code>Demos\AI\SequencePrediction\Program.py</code>。这个 demo 没有 <code>main()</code>，
+            训练循环和渲染循环是同一件事：<code>Update()</code> 每帧把生成器往前推一步。
+            先看构造函数里摆好的四件东西——采样器、网络、优化器、损失历史。
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:67-93（节选）
+self.DataSampler = DataSampler(
+    self.Dataset,
+    framerate=FRAMERATE,
+    batch_size=BATCH_SIZE,
+    function=self.GetTrainingFeatures,
+)
+
+self.Network = Tensor.ToDevice(
+    MultiLayerPerceptron.Model(
+        input_dim=INPUT_DIM, output_dim=OUTPUT_DIM, hidden_dim=1024,
+    )
+)
+
+self.Optimizer = CosineAnnealingOptimizer(
+    self.Network.parameters(),
+    self.DataSampler.BatchSize,
+    self.DataSampler.BatchCount,
+)
+
+self.LossHistory = Plotting.LossHistory(
+    "Loss History", self.DataSampler.BatchCount,
+    drawInterval=DRAW_INTERVAL, yScale="log",
+)</code></pre>
+
+        <p>
+            <code>CosineAnnealingOptimizer</code> 的第二、三个参数是 <em>批大小</em> 与 <em>每 epoch 批数</em>，
+            不是训练总步数。它俩后面会决定学习率曲线的形状，也会决定调度器在什么时候报错——见第六节。
+        </p>
+
+        <p>整个训练循环只有十一行：</p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:120-130（节选）
+def Training(self):
+    for epoch in range(1, EPOCH_COUNT + 1):
+        print("Epoch", epoch)
+        for xBatch, yBatch in self.DataSampler.SampleBatchesWithinMotions(
+            epoch, EPOCH_COUNT
+        ):
+            _, loss = self.Network.learn(xBatch, yBatch, epoch == 1)
+            self.Optimizer.Update(loss)
+            self.LossHistory.Add(loss)
+            yield
+        self.LossHistory.Print()</code></pre>
+
+        <div class="steps">
+            <div class="step">
+                <strong>epoch 循环从 1 开始</strong>
+                <p><code>range(1, EPOCH_COUNT + 1)</code>，因此 <code>epoch == 1</code> 恰好只在第一个 epoch 为真。这不是巧合，下面会用到。</p>
+            </div>
+            <div class="step">
+                <strong>batch 由采样器给</strong>
+                <p><code>SampleBatchesWithinMotions(epoch, EPOCH_COUNT)</code> 把「当前是第几个 epoch」传进去，第 12 章讲过它在不同阶段切换采样策略。</p>
+            </div>
+            <div class="step">
+                <strong>前向 + 损失一次做完</strong>
+                <p><code>learn()</code> 返回 <code>(result_dict, loss_dict)</code>。demo 用 <code>_, loss =</code> 丢掉预测值——训练时不消费它，只在需要「边训练边看」的 demo 里才用。</p>
+            </div>
+            <div class="step">
+                <strong>反向、step、调度全在 <code>Optimizer.Update(loss)</code> 里</strong>
+                <p>这一行同时做了 <code>zero_grad / backward / step / batch_step</code>。想改训练行为，改的是这个包装类而不是 demo。</p>
+            </div>
+            <div class="step">
+                <strong><code>yield</code> 把控制权还给渲染循环</strong>
+                <p>一个 batch 一帧。训练与可视化共享一条时间线，所以训练速度受绘制帧率影响，这是交互 demo 的固有代价。</p>
+            </div>
+            <div class="step">
+                <strong>epoch 结束打印损失</strong>
+                <p><code>LossHistory.Print()</code>。检查点写入不在这个循环里——它散落在别处，第六节会看到这意味着什么。</p>
+            </div>
+        </div>
+
+        <h3><code>epoch == 1</code> 这个分支到底在做什么</h3>
+
+        <p>
+            第三个位置参数的真名是 <code>update_statistics</code>。它在 <code>MultiLayerPerceptron.Model.learn</code>
+            里只控制一件事：要不要用这批数据去更新输入/输出的 z-score 统计量。
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Models/MultiLayerPerceptron.py:40-52（节选）
+def learn(self, input, output, update_statistics):
+    if update_statistics:
+        self.InputStatistics.Update(input)
+        self.OutputStatistics.Update(output)
+
+    input = self.InputStatistics.Normalize(input)
+    output = self.OutputStatistics.Normalize(output)
+
+    prediction = self.Layers(input)
+    loss = Losses.MSE(prediction, output)
+
+    return {"Y": self.OutputStatistics.Denormalize(prediction)}, {"MSE Loss": loss}</code></pre>
+
+        <p>
+            换句话说：<strong>第一个 epoch 负责把归一化参数钉死，之后所有 epoch 只读不写。</strong>
+            <code>forward()</code>（同文件 34-38 行）用的也是同一组统计量，所以训练与推理天然对齐——
+            前提是统计量随权重一起存下来了。
+            这个设计的好处很实在：均值/方差不再随 batch 抖动，损失曲线是可比曲线。
+            代价也很实在：如果第一个 epoch 的采样恰好偏了（比如镜像动作还没进数据集），
+            这个偏差会被冻结整整一次训练。
+        </p>
+
+        <div class="callout callout-warning">
+            <p>
+                <code>epoch == 1</code> 这种字面分支是配置漂移的经典来源。同一套写法散布在多个 demo 里：
+                <code>Demos\AI\Reconstruction\Program.py:186</code>、
+                <code>Demos\AI\Autoencoder\Program.py:124</code>、
+                <code>Demos\AI\MotionGrounding\Program.py:143</code>、
+                <code>Demos\AI\ToyExample\Program.py:56</code>。
+                把 <code>EPOCH_COUNT</code> 从循环里挪出来、或改成 <code>range(0, N)</code> 时，
+                这五个调用点都得同步；只要漏一个，统计量就永远不会被更新，模型会在归一化错位的输入上「收敛」到一个奇怪解。
+            </p>
+        </div>
+
+        <h2>二、AdamWR：解耦权重衰减与循环学习率</h2>
+
+        <p>
+            重写版的优化器不是一个文件，而是一个包。
+            <code>ai4animation\AI\Optimizers\AdamWR\</code> 里实测有 <code>AdamW.py</code>、<code>CyclicScheduler.py</code>、
+            <code>__init__.py</code>、<code>README.md</code>、<code>LICENSE.txt</code> 五个文件；
+            外面再包一层 <code>ai4animation\AI\Optimizers\CosineAnnealingOptimizer.py</code> 供 demo 使用。
+            这层包装是理解训练行为的最小单位：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Optimizers/CosineAnnealingOptimizer.py:8-42（节选）
+def __init__(self, params, batch_size, batch_count,
+             lr=1e-4, decay=1e-4, restart_period=10, t_mult=2):
+    self.Optimizer = AdamW(params, lr=lr, weight_decay=decay)
+    self.Scheduler = CyclicScheduler(
+        optimizer=self.Optimizer, batch_size=batch_size,
+        epoch_size=batch_count * batch_size,
+        restart_period=restart_period, t_mult=t_mult,
+        policy="cosine", verbose=True,
+    )
+    self.Step = 0
+    self.Total = batch_count
+
+def Update(self, loss):
+    if isinstance(loss, dict):
+        loss = sum(loss.values())
+    self.Optimizer.zero_grad()
+    loss.backward()
+    self.Optimizer.step()
+    self.Scheduler.batch_step()
+    self.Step += 1
+    if self.Step == self.Total:
+        self.Scheduler.step()
+        self.Step = 0</code></pre>
+
+        <p>
+            三个要点：<strong>损失是字典，靠 <code>sum(loss.values())</code> 合并</strong>；
+            <strong>每个 batch 走 <code>batch_step()</code>，每攒满 <code>batch_count</code> 次再走 <code>step()</code></strong>；
+            <strong>默认超参 <code>lr=1e-4 / decay=1e-4 / restart_period=10 / t_mult=2</code></strong>。
+        </p>
+
+        <h3>为什么 weight decay 要单独一条更新路径</h3>
+
+        <p>
+            把 L2 项塞进梯度（coupled）时，它会被 Adam 的二阶矩归一化除一遍：
+            梯度大的参数几乎不受正则影响，梯度小的参数被压得很狠。
+            解耦写法把衰减挪到参数本身，衰减强度与 <code>lr</code> 成正比、与梯度尺度无关。
+            研究线里这一行最干净：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：AI4Animation/SIGGRAPH_2024/PyTorch/Library/AdamWR/adamw.py:89（节选）
+p.data.mul_(1 - group['weight_decay']).addcdiv_(exp_avg, denom, value=-step_size)</code></pre>
+
+        <p>
+            <code>mul_(1 - weight_decay)</code> 先收缩参数，再叠加归一化后的 Adam 方向。
+            重写版 <code>AdamWR/AdamW.py</code> 是同一族实现，维护 <code>exp_avg</code> / <code>exp_avg_sq</code>
+            （<code>amsgrad</code> 时再加 <code>max_exp_avg_sq</code>）三个同形状态张量：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Optimizers/AdamWR/AdamW.py:72-82（节选）
+state["exp_avg"] = torch.zeros_like(p.data)      # 一阶矩
+state["exp_avg_sq"] = torch.zeros_like(p.data)   # 二阶矩
+if amsgrad:
+    state["max_exp_avg_sq"] = torch.zeros_like(p.data)
+
+exp_avg, exp_avg_sq = state["exp_avg"], state["exp_avg_sq"]</code></pre>
+
+        <div class="callout callout-info">
+            <p>
+                这段状态解释了为什么「换优化器」和「续训」不是免费操作：<code>state</code> 的体积是权重的两倍，
+                而且和参数的 <code>id</code> 绑定。参数组改名、层顺序变化，加载旧 state 就会静默错位。
+            </p>
+        </div>
+
+        <h3>调度器真正在算什么</h3>
+
+        <p>
+            <code>CyclicScheduler</code> 是 <code>CyclicLRWithRestarts</code> 的别名
+            （<code>CyclicScheduler.py:244</code>），实现的是 Loshchilov &amp; Hutter 的 SGDR 思路，
+            并且<strong>把 weight decay 也一起循环</strong>：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Optimizers/AdamWR/CyclicScheduler.py:177-209（节选，有删减）
+def get_lr(self, t_cur):
+    eta_t = self.eta_min + (self.eta_max - self.eta_min) * self.policy_fn(
+        t_cur, self.restart_period)
+    weight_decay_norm_multi = math.sqrt(
+        self.batch_size / (self.epoch_size * self.restart_period))
+    lrs = [min_lr + (base_lr - min_lr) * eta_t
+           for base_lr, min_lr in zip(self.base_lrs, self.min_lrs)]
+    weight_decays = [base_weight_decay * eta_t * weight_decay_norm_multi
+                     for base_weight_decay in self.base_weight_decays]
+    ...
+    if self.t_epoch % self.restart_period < self.t_epoch:
+        ...
+        self.restart_period = math.ceil(self.restart_period * self.t_mult)
+        self.restarts += 1
+        self.t_epoch = 0
+        self._on_restart()
+    return zip(lrs, weight_decays)</code></pre>
+
+        <p>
+            <code>policy="cosine"</code> 对应 <code>CosinePolicy</code>（同文件 26-28 行）
+            <code>0.5 * (1 + cos(pi * t_cur / restart_period))</code>，
+            它在 <code>t_cur = 0</code> 给 1、在 <code>t_cur = restart_period</code> 给 0。
+            重启发生时 <code>restart_period</code> 乘 <code>t_mult = 2</code> 再取上整，
+            所以周期是 <strong>10 → 20 → 40</strong> 而不是等长三段；
+            默认 <code>policy="cosine"</code> 不挂 <code>eta_on_restart_cb</code>，
+            <code>eta_max</code> 保持 1，也就是说每次重启的<strong>峰值学习率完全一样</strong>
+            （只有 <code>triangular2</code> 才会 <code>ReduceMaxLROnRestart(ratio=0.5)</code>，见同文件 137-139 行）。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 300" role="img" aria-label="余弦循环学习率曲线，三个周期与两个重启点">
+                <line x1="60" y1="240" x2="690" y2="240" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <line x1="60" y1="30" x2="60" y2="240" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <text x="20" y="40" fill="var(--text-strong)" font-size="12">lr</text>
+                <text x="620" y="262" fill="var(--text-strong)" font-size="12">epoch</text>
+                <text x="64" y="46" fill="var(--text-muted)" font-size="11">base_lr = 1e-4</text>
+                <text x="64" y="236" fill="var(--text-muted)" font-size="11">min_lr = 1e-7</text>
+                <path d="M 60 50 C 100 50 120 232 150 232" fill="none" stroke="var(--primary)" stroke-width="2.5"/>
+                <path d="M 150 50 C 240 50 300 232 390 232" fill="none" stroke="var(--primary)" stroke-width="2.5"/>
+                <path d="M 390 50 C 520 50 600 232 680 232" fill="none" stroke="var(--primary)" stroke-width="2.5"/>
+                <line x1="60" y1="50" x2="150" y2="50" stroke="var(--border)" stroke-width="1" stroke-dasharray="4 4"/>
+                <line x1="150" y1="240" x2="150" y2="30" stroke="var(--danger)" stroke-width="1" stroke-dasharray="3 5"/>
+                <line x1="390" y1="240" x2="390" y2="30" stroke="var(--danger)" stroke-width="1" stroke-dasharray="3 5"/>
+                <circle cx="150" cy="50" r="4" fill="var(--danger)"/>
+                <circle cx="390" cy="50" r="4" fill="var(--danger)"/>
+                <text x="118" y="26" fill="var(--danger)" font-size="11">重启 1（epoch 10）</text>
+                <text x="352" y="26" fill="var(--danger)" font-size="11">重启 2（epoch 30）</text>
+                <text x="86" y="258" fill="var(--text-muted)" font-size="11">P = 10</text>
+                <text x="250" y="258" fill="var(--text-muted)" font-size="11">P = 20</text>
+                <text x="500" y="258" fill="var(--text-muted)" font-size="11">P = 40</text>
+                <text x="160" y="130" fill="var(--text-muted)" font-size="11">weight_decay 同形状：eta_t × sqrt(batch/(epoch·P))</text>
+            </svg>
+            <figcaption>
+                按 <code>CosineAnnealingOptimizer</code> 默认参数（<code>lr=1e-4</code>、<code>min_lr=1e-7</code>、
+                <code>restart_period=10</code>、<code>t_mult=2</code>）画出的 lr 形状。周期依次加倍、峰值不衰减；
+                横轴坐标是按公式推导的示意刻度，不是某次实验的实测曲线。
+            </figcaption>
+        </figure>
+
+        <p>
+            为什么运动预测偏好循环而不是单调衰减？一次 <code>MotionGrounding</code> 或 <code>CxM</code> 训练里，
+            数据集里同时躺着走路、跑步、跌倒、idle 这些分布差异极大的片段。
+            单调衰减到极小 lr 后，网络会锁死在早期学到的「主导动作」上；
+            周期性把 lr 拉回 <code>1e-4</code>，等价于反复允许模型跳出当前盆地，
+            对离散码本分配（第 11 章）和相位通道分配（第 10 章）这类带组合搜索性质的目标尤其有用。
+        </p>
+
+        <div class="callout callout-danger">
+            <p>
+                <strong>「重启时刻保留/回滚检查点」在这套代码里并不存在。</strong>
+                把 <code>CyclicScheduler.py</code> 从头读到尾，重启分支（195-207 行）只做了四件事：
+                放大 <code>restart_period</code>、<code>restarts += 1</code>、重置 <code>t_epoch = 0</code>、
+                在 <code>verbose=True</code> 时打印一行
+                <code>"Restart {n} at epoch {last_epoch}"</code>。
+                没有任何 save/load 调用。旧稿把它写成「重启时保留最优检查点」是不成立的；
+                想要这个语义，得自己在重启回调外面加一层持久化。
+            </p>
+        </div>
+
+        <h2>三、损失是怎么组合的</h2>
+
+        <p>
+            先说一个会让人意外的事实：重写版的
+            <code>ai4animation\AI\Library\Losses.py</code> 只有一个可用的损失，共 6 行：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Library/Losses.py:3-5（去掉版权头后的全部正文，文件共 5 行）
+import torch.nn as nn
+
+MSE = nn.MSELoss()</code></pre>
+
+        <p>
+            所以「多路损失」不是库提供的能力，而是<strong>各模型在 <code>learn()</code> 里自己拼的一个字典</strong>，
+            再由 <code>CosineAnnealingOptimizer.Update</code> 的 <code>sum(loss.values())</code> 合并。
+            把仓库里真实存在的项逐条列出来：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Models/CxM.py:179-184（节选）
+loss = {
+    "Matching Loss": Losses.MSE(estimate_codes, target_codes),
+    "Denoising Loss": Losses.MSE(denoised_codes, target_codes),
+}
+...
+return result, loss</code></pre>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py:122-127（节选，注释是原样保留的）
+loss = {
+    "Reconstruction Loss": Losses.MSE(pred, features),
+    # "Coverage Loss":  0.1  * coverage_loss,
+    # "Sharpness Loss": 0.01 * sample_entropy,
+}
+return result, loss</code></pre>
+
+        <p>
+            注释掉的 <code>0.1</code> / <code>0.01</code> 系数是这份代码留下的明确信号：
+            <strong>码本覆盖率与锐度项天生比 MSE 小一个数量级以上，直接相加就会被重建项吃掉。</strong>
+            同文件的 <code>Sampler.learn</code>（CodebookMatching.py:209 与 :218）还按条件追加
+            <code>"Projection Loss"</code> 与 <code>"Denoising Loss"</code>——字典是可变长集合，
+            项数取决于走了哪条分支。
+        </p>
+
+        <p>
+            两级模型的损失合并用的是字典并集运算符，不是相加：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Models/CxM.py:52-58（节选）
+prior_result, prior_loss = self.Prior.learn(output, update_statistics)
+sampler_result, sampler_loss = self.Sampler.learn(...)
+loss = prior_loss | sampler_loss      # 字典合并，键名共存
+return result, loss</code></pre>
+
+        <p>
+            <code>PeriodicAutoencoder.py:108-112</code> 则是把重建项先算成一个变量、再以
+            <code>"MSE Loss"</code> 为键放进字典——键名会原样出现在监控图上，
+            所以「一个模型内多个损失项的键名」就是你在图例里看到的曲线名。
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A[Dataset + MirrorModule] --> B[DataSampler.SampleBatchesWithinMotions]
+    B --> C[GetTrainingFeatures 生成 X / Y]
+    C --> D[RunningStatistics.Normalize]
+    D --> E[网络前向 forward]
+    E --> F1[Reconstruction / MSE Loss]
+    E --> F2[Matching Loss]
+    E --> F3[Denoising / Projection Loss]
+    E --> F4[Coverage / Sharpness 已在代码中注释]
+    F1 --> G[loss dict]
+    F2 --> G
+    F3 --> G
+    F4 --> G
+    G --> H[sum dict.values]
+    H --> I[backward]
+    I --> J[AdamW.step]
+    J --> K[Scheduler.batch_step]
+    K --> L[攒满 batch_count 后 Scheduler.step]
+    L --> M[LossHistory.Add / Plotting]
+    G --> M
+</pre>
+            <figcaption>
+                重写版训练一步的完整数据流。左侧三段来自 <code>Demos\AI\SequencePrediction\Program.py</code>
+                与 <code>DataSampler</code>；中间的四类损失项分别来自 <code>MultiLayerPerceptron</code>、
+                <code>CxM</code>、<code>CodebookMatching</code>、<code>PeriodicAutoencoder</code> 的真实键名；
+                右半段全部在 <code>CosineAnnealingOptimizer.Update</code> 内。
+            </figcaption>
+        </figure>
+
+        <div class="callout callout-warning">
+            <p>
+                <strong>尺度不一致是这类运动网络最常见的静默失败。</strong>
+                pose 残差是米级的平方（关节偏移 2 cm 时 MSE 约 4e-4，量级随维度线性增长）；
+                phase 是周期角，误差 0.1 圈和 1.9 圈在欧氏损失里差别巨大但物理等价；
+                contact 是 0/1 概率，天生小于 1；root 轨迹是大尺度位移。
+                把这些项不加权直接 <code>sum(loss.values())</code>，
+                结果一定是「最大那项独自优化，其余项的梯度可以忽略」。
+                症状是曲线上只有 <code>Reconstruction Loss</code> 在动，其余几条几乎是一条直线。
+            </p>
+        </div>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 260" role="img" aria-label="各损失项数量级对比示意条">
+                <text x="20" y="24" fill="var(--text-strong)" font-size="13">同一 batch 内各损失项的典型数量级（示意，非实测）</text>
+                <line x1="180" y1="40" x2="180" y2="230" stroke="var(--border)" stroke-width="1"/>
+                <text x="24" y="62" fill="var(--text-muted)" font-size="12">root 位移 MSE</text>
+                <rect x="180" y="50" width="440" height="16" fill="var(--danger)"/>
+                <text x="628" y="62" fill="var(--text-strong)" font-size="12">1e+0</text>
+                <text x="24" y="94" fill="var(--text-muted)" font-size="12">pose 重建 MSE</text>
+                <rect x="180" y="82" width="220" height="16" fill="var(--primary)"/>
+                <text x="408" y="94" fill="var(--text-strong)" font-size="12">1e-3 ~ 1e-4</text>
+                <text x="24" y="126" fill="var(--text-muted)" font-size="12">码本 matching MSE</text>
+                <rect x="180" y="114" width="120" height="16" fill="var(--primary)"/>
+                <text x="308" y="126" fill="var(--text-strong)" font-size="12">1e-5</text>
+                <text x="24" y="158" fill="var(--text-muted)" font-size="12">contact 二值项</text>
+                <rect x="180" y="146" width="60" height="16" fill="var(--bg-muted)"/>
+                <text x="248" y="158" fill="var(--text-strong)" font-size="12">1e-6</text>
+                <text x="24" y="190" fill="var(--text-muted)" font-size="12">coverage / 熵项</text>
+                <rect x="180" y="178" width="24" height="16" fill="var(--bg-muted)"/>
+                <text x="212" y="190" fill="var(--text-strong)" font-size="12">&lt; 1e-7</text>
+                <text x="24" y="222" fill="var(--text-muted)" font-size="12">直接相加 → 只有最上面两项在真正被优化</text>
+            </svg>
+            <figcaption>
+                条形长度只表达数量级差异，不代表任何一次实验的真实数值；
+                数量级的判断依据是上面读到的代码：仓库里唯一被注释掉的系数就是 0.1 与 0.01，
+                而这些系数只可能出现在「与 MSE 相加」的位置上。
+            </figcaption>
+        </figure>
+
+        <p>
+            研究线里同一件事写得更直白。2022 的 PAE 把训练步数、lr、衰减都提成模块级常量，
+            优化器与调度器的构造挤在同一个函数里：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：AI4Animation/SIGGRAPH_2022/PyTorch/PAE/Network.py:34,132-133（节选）
+restart_period = 10
+...
+optimizer = adamw.AdamW(network.parameters(), lr=learning_rate, weight_decay=weight_decay)
+scheduler = cyclic_scheduler.CyclicLRWithRestarts(optimizer=optimizer, batch_size=batch_size, epoch_size=sample_count, restart_period=restart_period, t_mult=restart_mult, policy="cosine", verbose=True)</code></pre>
+
+        <p>
+            注意 <code>epoch_size=sample_count</code>：研究线传的是<strong>样本总数</strong>，
+            重写版传的是 <code>batch_count * batch_size</code>（<code>CosineAnnealingOptimizer.py:22</code>）。
+            两者等价的前提是 <code>sample_count == batch_count * batch_size</code>；
+            只要 demo 的采样器实际产出的批数和 <code>BatchCount</code> 不一致，就会撞上第五节讲的那条报错。
+        </p>
+
+        <p>
+            再往回一代，2017 的 PFNN 是 TF1 的图式写法——优化器是一个 <code>optimizer.Optimizer</code> 子类，
+            权重衰减是构造参数 <code>wdc</code>，根本没有调度器对象：
+        </p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：AI4Animation/SIGGRAPH_2017/TensorFlow/PFNN/AdamW.py:31-39（节选）
+class AdamOptimizer(optimizer.Optimizer):
+  def __init__(self, learning_rate=0.001, wdc = 0,  beta1=0.9, beta2=0.999, epsilon=1e-8,
+               use_locking=False, name="Adam"):</code></pre>
+
+        <p>
+            从 2017 到 2024，可以读出三次变化：
+            lr 的量级从 <code>1e-3</code> 降到 <code>1e-4</code>；
+            权重衰减从「一个常数 <code>wdc</code>」变成「和 lr 一起循环的量」；
+            训练循环从「图 + session」变成「生成器 + 每帧一步」。
+            模型的复杂度在涨，但训练的骨架反而越写越短。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>代际</th><th>训练循环在哪</th><th>调度</th><th>损失合并</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>SIGGRAPH_2017 PFNN（TF1）</td>
+                    <td><code>PFNN/main.py</code> + <code>PFNNParameter.py</code> 参数文件</td>
+                    <td class="bad">无调度器，常数 lr</td>
+                    <td class="bad">图内单一大损失</td>
+                </tr>
+                <tr>
+                    <td>SIGGRAPH_2020 ExpertModel（TF）</td>
+                    <td><code>Models/ExpertModel/main.py</code></td>
+                    <td class="bad">常数 lr + <code>AdamW.py</code></td>
+                    <td>按专家分路</td>
+                </tr>
+                <tr>
+                    <td>SIGGRAPH_2022 PAE / GNN（PyTorch）</td>
+                    <td><code>PAE/Network.py</code>、<code>GNN/Network.py</code> 模块级脚本</td>
+                    <td class="good"><code>CyclicLRWithRestarts</code>，<code>verbose=True</code></td>
+                    <td class="good">代码里显式加权</td>
+                </tr>
+                <tr>
+                    <td>SIGGRAPH_2024 CodebookMatching</td>
+                    <td><code>Library/Optimizers.py</code> + <code>AdamWR/</code></td>
+                    <td class="good">同一族调度</td>
+                    <td class="good">字典化多路损失</td>
+                </tr>
+                <tr>
+                    <td>重写版 <code>ai4animation</code></td>
+                    <td class="good">demo 里的 <code>Training()</code> 生成器</td>
+                    <td class="good"><code>CosineAnnealingOptimizer</code> 封装 batch/epoch 两级 step</td>
+                    <td class="good"><code>sum(loss.values())</code>，等权</td>
+                </tr>
+            </tbody>
+        </table>
+        <h2>四、初始化与 Defaults / Blocks / Manifolds 在训练里做什么</h2>
+
+        <p>
+            模型构造函数几乎不写字面超参，而是从 <code>ai4animation\AI\Library\Defaults.py</code> 取默认值。
+            <code>MultiLayerPerceptron.Model.__init__</code>（同文件 11-26 行）的签名里
+            <code>dropout=Defaults.Dropout</code>、<code>activation=Defaults.Activation</code>
+            就是这么用的；真正把权重形状拉出来的是 <code>AI\Library\Blocks.py</code> 里的
+            <code>LinearBlock</code>（第 07 章讲调制块时已经拆过它）。
+            对训练而言，这意味着三件事：
+        </p>
+
+        <p>
+            <strong>一、换激活函数会连带换掉稳定区间。</strong>
+            <code>Defaults.Activation</code> 是全局的，一处改动会影响所有走默认值的模型；
+            第 07 章那批 <code>ModulatedBlock</code> 之所以要在构造时显式传参，正是为了不被这个全局值牵动。
+            <strong>二、初始化尺度决定第一个 epoch 的损失量级。</strong>
+            损失是归一化之后的 MSE，所以只要输出层初始 bias 不为零且方向偏，
+            第一条曲线就会以一个很大的常数起步，看起来像「学不动」。
+            <strong>三、流形参数化的初始化不是「随机小数」。</strong>
+            <code>AI\Library\Manifolds.py</code> 承担四元数/轴角与旋转之间的投影（第 03 章的那条链）：
+            单位四元数必须落在单位球面上。若初始化时把四个分量当独立高斯采样后不做归一化，
+            网络前几万次更新都在把模长往 1 拉，这部分梯度和本该学的姿态毫无关系。
+            归一化投影让「模长」这个自由度从一开始就被消掉，
+            优化只剩下方向，收敛曲线因此平稳得多。
+        </p>
+
+        <h2>五、统计量与归一化是训练状态的一部分</h2>
+
+        <p>
+            <code>MultiLayerPerceptron.py:21-22</code> 在 <code>__init__</code> 里就把
+            <code>RunningStatistics(input_dim)</code> / <code>RunningStatistics(output_dim)</code>
+            注册成了子模块。这一步很关键：只有是子模块，它们的均值/方差才会进
+            <code>state_dict()</code>、才会在保存与加载时跟着权重走。
+        </p>
+
+        <p>
+            回到第一节那个 <code>epoch == 1</code>：因为统计量只在第一个 epoch 更新，
+            之后 <code>Normalize</code> / <code>Denormalize</code> 都是常数变换，
+            <code>forward()</code> 的输出与 <code>learn()</code> 里的预测在同一坐标下。
+            反过来，如果推理时用一份新的数据重算统计量，权重就会对着错误的均值与方差解释自己——
+            角色表现为「整体缩一档」或「骨盆歪向一边」。
+        </p>
+
+        <p>
+            动作数据侧的第 12 章讲过 <code>ai4animation\Animation\Motion.py</code> 会把统计量落盘
+            （<code>Motion.py:226</code> 是一次 <code>np.savez_compressed(...)</code>，
+            <code>GuidanceModule.py:204</code> 同样写法）。
+            原则只有一句：<strong>训练期算出来的统计量必须和权重一起成为产物，推理期只读。</strong>
+        </p>
+
+        <div class="callout callout-warning">
+            <p>
+                <strong>一处旧稿说法核实失败，这里降级处理。</strong>
+                在 <code>E:\Projects\Study\AI4AnimationPy</code> 全仓按
+                <code>_tmp.npz</code> / <code>_step.npz</code> 搜索没有任何命中。
+                所以「边训练边推理的 <code>_tmp.npz</code>」「中间步 <code>_step.npz</code>」
+                这两个文件名不能当作仓库事实来引用；真实存在的只有上面两处压缩 npz 落盘调用，
+                以及下面第六节的 <code>torch.save</code>。
+                它们的共同点仍然是同一个：产物文件名由代码里拼出的字符串决定。
+            </p>
+        </div>
+
+        <h2>六、检查点：这套代码怎么存、为什么会存了却读不出来</h2>
+
+        <p>重写版的保存函数在 <code>ai4animation\Utility.py:118</code>，只有一行有效语句：</p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/Utility.py:118（节选）
+torch.save(model, path)</code></pre>
+
+        <p>
+            注意存的是 <strong>model 对象本身，不是 <code>model.state_dict()</code></strong>。
+            这是 pickle 整个网络拓扑的做法，好处是加载时不需要重建类；
+            代价是：类模块路径、构造参数、甚至 Python/PyTorch 版本一变，旧文件就加载失败。
+            本章前面反复出现的 <code>InputStatistics</code> 也因为这个原因被显式注册成子模块——
+            否则它根本不会出现在被 pickle 的结构里。
+        </p>
+
+        <p>研究线的写法更「脚本化」，而且是每个 epoch 存一份：</p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：AI4Animation/SIGGRAPH_2022/PyTorch/PAE/Network.py:223（节选）
+torch.save(network, Save + "/"+str(epoch+1)+"_"+str(phase_channels)+"Channels"+".pt")</code></pre>
+
+        <p>
+            文件名里带上 <code>epoch+1</code> 与相位通道数，等于把「这次实验扫了哪些超参」写进产物命名。
+            <code>SIGGRAPH_2022\PyTorch\GNN\Network.py</code> 用同一族优化器
+            （:145-146，<code>restart_period = 10</code> 在 :124），但导出的是 ONNX：
+            路径拼法是 <code>save+'/'+str(epoch+1)+'.onnx'</code>（:174），其中
+            <code>save = "./Training"</code>（:102）。
+            同一棵 PyTorch 树下的 <code>SIGGRAPH_2022\PyTorch\Library\Utility.py:414-421</code>
+            （2024 那份挪到了 :567-576）才是 <code>state_dict()</code> 那一族工具
+            ——逐个键打印/复制参数张量，它不参与保存主流程，是调试用的。
+        </p>
+
+        <p>
+            2017 那一代连「检查点」这个概念都是 TensorFlow 的 saver 语义，权重散在
+            <code>SIGGRAPH_2017\TensorFlow\PFNN\</code> 的 <code>trained_Adam/</code> 与
+            <code>trained_Original/</code> 两个目录里（各自三百个上下的 ckpt/meta 文件），
+            文件名是框架自己生成的 <code>model.ckpt-&lt;step&gt;</code> 系列。
+            想复现那代实验，第一件事是别去改文件名。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 250" role="img" aria-label="训练产物与读取路径的关系">
+                <rect x="20" y="34" width="200" height="58" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="34" y="58" fill="var(--text-strong)" font-size="12">训练状态（内存）</text>
+                <text x="34" y="76" fill="var(--text-muted)" font-size="11">权重 + RunningStatistics</text>
+                <rect x="270" y="34" width="200" height="58" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="284" y="58" fill="var(--text-strong)" font-size="12">torch.save(model, path)</text>
+                <text x="284" y="76" fill="var(--text-muted)" font-size="11">Utility.py:118，整对象 pickle</text>
+                <rect x="520" y="34" width="180" height="58" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="534" y="58" fill="var(--text-strong)" font-size="12">.pt 产物</text>
+                <text x="534" y="76" fill="var(--text-muted)" font-size="11">路径大小写敏感</text>
+                <line x1="220" y1="63" x2="268" y2="63" stroke="var(--primary)" stroke-width="2"/>
+                <line x1="470" y1="63" x2="518" y2="63" stroke="var(--primary)" stroke-width="2"/>
+                <rect x="20" y="150" width="200" height="58" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="34" y="174" fill="var(--text-strong)" font-size="12">调度器状态</text>
+                <text x="34" y="192" fill="var(--text-muted)" font-size="11">restart_period / restarts</text>
+                <rect x="270" y="150" width="200" height="58" rx="8" fill="var(--bg-muted)" stroke="var(--danger)"/>
+                <text x="284" y="174" fill="var(--text-strong)" font-size="12">不在任何保存路径里</text>
+                <text x="284" y="192" fill="var(--text-muted)" font-size="11">续训 = 曲线形状重置</text>
+                <line x1="220" y1="179" x2="268" y2="179" stroke="var(--danger)" stroke-width="2"/>
+                <text x="500" y="184" fill="var(--text-muted)" font-size="11">重启只打印，不落盘</text>
+            </svg>
+            <figcaption>
+                权重与归一化统计量在同一次 <code>torch.save</code> 里被带走；
+                优化器动量与调度器周期不在。这张图解释的是第六节与第八节的联系：
+                可复现性的缺口不在模型结构，而在「哪些状态被持久化」。
+            </figcaption>
+        </figure>
+
+        <p>还有一处独立训练脚本，值得和 demo 的生成器循环对照着读：</p>
+
+        <pre class="line-numbers"><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py:458-464（节选，省略未确认的行）
+_, loss = model.learn(X, Y, e == 1)
+...
+sum(loss.values()).backward()
+...
+loss_history.Add(loss)</code></pre>
+
+        <p>
+            同一个模块自带的 <code>__main__</code> 训练脚本没有走
+            <code>CosineAnnealingOptimizer</code>，而是手工 <code>sum(loss.values()).backward()</code>，
+            并且 <code>epoch</code> 变量在这里叫 <code>e</code>、条件同样写成 <code>e == 1</code>。
+            这说明 demo 里的十一行循环和库里的独立脚本是两份实现：改其中一份，另一份不会跟着变。
+        </p>
+
+        <h2>七、监控与验收：损失曲线之外看什么</h2>
+
+        <p>
+            <code>self.LossHistory = Plotting.LossHistory("Loss History", BatchCount,
+            drawInterval=DRAW_INTERVAL, yScale="log")</code>（Program.py:88-93）里有三个决策点：
+            按批数分窗、隔若干步重绘一次、纵轴取对数。
+            <code>yScale="log"</code> 在多路损失下是必须的——线性坐标会让小量级的那几条压成 0，
+            于是「什么都没动」被误读成「已经收敛」。
+            而 <code>LossHistory.Add(loss)</code> 收的是字典，图例因此天然是键名；
+            想看清尺度失衡，就看这一张图里各条曲线的起点差几个数量级。
+        </p>
+
+        <div class="steps">
+            <div class="step"><strong>训练损失一路降但角色不自然：先查脚滑</strong><p>把 <code>Editor</code> 拖到一段走路动作上逐帧步进，观察支撑脚在世界系里是否钉住。脚滑通常对应 contact / 几何类损失项权重过小或根本没进字典（第 14 章会把它接成可微 FK 损失）。</p></div>
+            <div class="step"><strong>相位与姿态脱节</strong><p>第 09/10 章的相位周期和姿态波形应该同频。若姿态明显「比相位慢半拍」，先检查输出统计量是不是在错误的 batch 上被更新过。</p></div>
+            <div class="step"><strong>根轨迹漂移</strong><p>让角色原地待机 20 秒，看它是否缓慢滑走。漂移多半来自 root 位移项与 pose 项的尺度失衡：大尺度项赢了，小尺度项被放弃。</p></div>
+            <div class="step"><strong>镜像/对称性塌陷</strong><p>构造数据集时挂了 <code>MirrorModule</code>（Program.py:61-63），训练侧也用了 <code>Tensor.RandomBool()</code> 随机镜像（:134）。如果模型只会向左转，说明镜像分支没进入实际采样窗口。</p></div>
+            <div class="step"><strong>重启前后对比</strong><p><code>verbose=True</code> 会打印 <code>"Restart 2 at epoch 30"</code>。把这条日志的时刻标到 LossHistory 图上：重启瞬间损失通常反弹后再下降；从不反弹说明 lr 峰值实际没打回去。</p></div>
+        </div>
+
+        <h2>八、七个会咬人的坑</h2>
+
+        <div class="definition">
+            <h4>1. weight decay 打在 bias 与归一化参数上</h4>
+            <p>
+                <strong>症状：</strong>输出层 bias 被持续向 0 收缩，姿态整体往「中立位」塌陷，
+                而且曲线看起来仍在下降。
+                <strong>原因：</strong><code>CosineAnnealingOptimizer.py:18</code> 传的是
+                <code>self.Network.parameters()</code> 这一个可训练参数流——没有按
+                <code>weight / bias / norm</code> 分组。
+                <code>CyclicScheduler.py:122-124</code> 又只按 <code>param_groups</code> 取
+                <code>base_weight_decays</code>，所以单组配置就等于全网络同一个衰减强度。
+                <strong>排查：</strong>打印 <code>len(self.Optimizer.param_groups)</code> 应为 1 还是 2/3；
+                真要分组，构造 <code>[{"params": weights, "weight_decay": d}, {"params": biases, "weight_decay": 0}]</code>
+                再传给 <code>CosineAnnealingOptimizer</code>，调度器会顺着组数一起处理。
+            </p>
+        </div>
+
+        <div class="definition">
+            <h4>2. 调度器与采样器的批数没对齐</h4>
+            <p>
+                <strong>症状：</strong>训练跑到某个 epoch 抛出
+                <code>StopIteration: Epoch size and batch size used in the training loop and while initializing scheduler should be the same.</code>
+                <strong>原因：</strong><code>_set_batch_increment</code>（CyclicScheduler.py:211-215）用
+                <code>epoch_size / batch_size</code> 预生成 <code>torch.linspace(0, 1, batches_in_epoch)</code>，
+                而 <code>Update</code> 每攒满 <code>batch_count</code> 次 <code>batch_step</code> 才调一次
+                <code>step()</code>（后者内部还会再调一次 <code>batch_step</code>）。
+                实际产出批数一旦和 <code>DataSampler.BatchCount</code> 不同，索引就错位。
+                <strong>排查：</strong>先打印一个 epoch 的批数，与 <code>BatchCount</code> 对比；
+                再确认 <code>epoch_size</code> 传的确实是 <code>batch_count * batch_size</code>（研究线 2022 传的是
+                <code>sample_count</code>，见 <code>PAE/Network.py:133</code>）。
+            </p>
+        </div>
+
+        <div class="definition">
+            <h4>3. 字典键名相同，损失项被静默吃掉</h4>
+            <p>
+                <strong>症状：</strong>损失项明明加了，图例里却少一条；指标变差但没有报错。
+                <strong>原因：</strong>合并用的是 <code>prior_loss | sampler_loss</code>（CxM.py:57、CodebookMatching.py:55），
+                而 <code>MultiLayerPerceptron</code>、<code>Autoencoder</code>、<code>CategoricalEncoderDecoder</code>、
+                <code>PeriodicAutoencoder</code> 都把自己的那一项命名为 <code>"MSE Loss"</code>。
+                两个同键名字典做并集，后者覆盖前者。
+                <strong>排查：</strong>在 <code>Update</code> 前打印 <code>list(loss.keys())</code> 与
+                <code>len(loss)</code>；给每个子模型的项加前缀（如 <code>"Prior/MSE Loss"</code>）。
+            </p>
+        </div>
+
+        <div class="definition">
+            <h4>4. 多路损失尺度失衡</h4>
+            <p>
+                <strong>症状：</strong>只有一两条曲线在下降，其余贴地；角色动作「一项很好、整体不能用」。
+                <strong>原因：</strong><code>sum(loss.values())</code> 是等权合并，而 pose / phase / contact / root 的数量级差好几个
+                数量级——代码里被注释掉的 <code>0.1</code>、<code>0.01</code>（CodebookMatching.py:124-125）就是这一点的化石证据。
+                <strong>排查：</strong>临时把每一项单独乘 0 跑一次，看总损失掉了多少，用来估计各项占比；
+                再按 <code>1 / 起始量级</code> 归一化权重。
+            </p>
+        </div>
+
+        <div class="definition">
+            <h4>5. <code>epoch == 1</code> 分支忘改，第二次实验配置漂移</h4>
+            <p>
+                <strong>症状：</strong>复制 demo 做第二次实验，结果第一轮就「比上次好」或「完全学不动」。
+                <strong>原因：</strong>该参数控制统计量是否更新（MultiLayerPerceptron.py:41-43）。
+                若从已保存的模型热启动而循环仍是 <code>range(1, N+1)</code>，统计量会被第二批数据覆盖；
+                若改成 <code>range(0, N)</code>，统计量则永远不更新。
+                <strong>排查：</strong>在第一个 batch 前后各打印一次 <code>self.InputStatistics</code> 的均值，
+                确认为「一次且仅一次」更新。这类字面分支在四个 demo 里各有一份，改一处不够。
+            </p>
+        </div>
+
+        <div class="definition">
+            <h4>6. 长序列自回归里的浮点累积误差</h4>
+            <p>
+                <strong>症状：</strong>单帧预测很准，序列越长越飘，最后关节抽搐。
+                <strong>原因：</strong>训练监督是短窗（demo 的 future 序列只到 0.5 秒，Program.py:95），
+                推理却把输出重新喂回去；小误差在自回归里指数放大，旋转参数化没有正交化投影时更明显。
+                <strong>排查：</strong>把预测窗口拉长到推理长度再训练；
+                或在 <code>learn()</code> 里对周期量做「差值取周期内最短弧」再算损失。
+            </p>
+        </div>
+
+        <div class="definition">
+            <h4>7. 权重文件名与路径大小写</h4>
+        <p>
+            <strong>症状：</strong>文件在资源管理器里看得见，加载却报找不到。
+            <strong>原因：</strong>Windows 文件系统不区分大小写，但 Python 侧的字符串比较、
+            以及产物索引用的小写路径会区分。第 07 章已经踩过一次同名分歧：
+            磁盘上是 <code>Postprocessor.pt</code>，代码里请求 <code>PostProcessor.pt</code>。
+            研究线侧还有第二种命名风险：<code>PAE/Network.py:223</code> 把 <code>epoch+1</code> 和
+            相位通道数拼进文件名，扫描超参时很容易挑错一份。
+            <strong>排查：</strong>加载前用 <code>os.listdir</code> 取真实名字，别手写；
+            产物文件名里同时记录 <code>epoch</code> 与关键超参，并在日志里打印完整路径。
+        </p>
+        </div>
+
+        <details>
+            <summary>附：一份用来验证上面第 2 条与第 4 条的最小脚本（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+                    <pre><code class="language-python">import math
+
+# 复刻 CosinePolicy 与重启规则，检查 lr / weight_decay 形状
+restart_period, t_mult, base_lr, min_lr, base_wd = 10, 2, 1e-4, 1e-7, 1e-4
+batch_size, batch_count = 32, 100
+epoch_size = batch_count * batch_size
+t_epoch, restarts = 0, 0
+
+for epoch in range(70):
+    eta = 0.5 * (1.0 + math.cos(math.pi * (t_epoch / restart_period)))
+    wd_multi = math.sqrt(batch_size / (epoch_size * restart_period))
+    lr = min_lr + (base_lr - min_lr) * eta
+    wd = base_wd * eta * wd_multi
+    if (t_epoch + 1) % restart_period == 0:
+        restarts += 1
+        restart_period = math.ceil(restart_period * t_mult)
+        t_epoch = 0
+        print(f"Restart {restarts}: period -> {restart_period}")
+    else:
+        t_epoch += 1
+    if epoch % 10 == 0:
+        print(f"epoch {epoch:3d}  lr {lr:.3e}  wd {wd:.3e}")</code></pre>
+                    <p>
+                        把它跑出来的 <code>restart_period</code> 序列与上面第一张图对照，
+                        可以确认「周期 10 → 20 → 40、峰值不衰减」这件事；
+                        再顺手打印一个 epoch 的真实批数，与 <code>batch_count</code> 比对，就是第 2 条坑的排查动作。
+                    </p>
+                </div>
+            </details>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>训练入口在 demo 的 <code>Training()</code> 生成器里（<code>Demos\AI\SequencePrediction\Program.py:120-130</code>），一个 batch 对应一帧渲染，<code>yield</code> 是训练与可视化的唯一同步点。</li>
+            <li><code>learn(x, y, epoch == 1)</code> 的第三个参数是 <code>update_statistics</code>：第一个 epoch 钉死 z-score 统计量，之后只读。这一写法在四个 demo 里各有一份，改动要同步。</li>
+            <li><code>CosineAnnealingOptimizer.Update</code> 一行做完 <code>zero_grad / backward / step / batch_step</code>，并按 <code>batch_count</code> 攒出一个 epoch 级的 <code>step()</code>。</li>
+            <li><code>AdamWR/</code> 是一个包含 <code>AdamW.py</code>、<code>CyclicScheduler.py</code>、<code>__init__.py</code>、<code>README.md</code>、<code>LICENSE.txt</code> 的包；调度器同时循环 lr 和 weight decay，重启只放大周期、不降峰值。</li>
+            <li>重启时刻<strong>没有</strong>任何检查点保留或回滚逻辑，只打印一行 <code>"Restart n at epoch m"</code>——旧稿的这处说法已降级。</li>
+            <li><code>AI\Library\Losses.py</code> 只有 <code>MSE</code>；多路损失是各模型 <code>learn()</code> 返回的字典，经 <code>sum(loss.values())</code> 等权合并，尺度失衡与键名覆盖是两个主要静默失败点。</li>
+            <li>检查点存的是整个 model 对象（<code>Utility.py:118</code>）或按 epoch 与通道数拼名的 <code>.pt</code>（2022 <code>PAE/Network.py:223</code>）；优化器动量与调度器周期都不在其中，续训时曲线形状会被重置。</li>
+            <li>监控靠 <code>Plotting.LossHistory(..., yScale="log")</code> 的键名曲线；但「脚滑、相位脱节、根轨迹漂移、对称性塌陷」这四件事只能逐帧用眼睛验收。</li>
+            <li>这套代码把训练写成了带调度的多目标优化：<strong>尺度与状态管理，比模型结构更容易出问题。</strong></li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p>
+                <strong>延伸阅读（仓库内路径）：</strong>
+                <code>ai4animation\AI\Optimizers\CosineAnnealingOptimizer.py</code>（全文 43 行，值得整读）、
+                <code>ai4animation\AI\Optimizers\AdamWR\CyclicScheduler.py</code> 的 <code>get_lr</code> 与
+                <code>_set_batch_increment</code>、
+                <code>ai4animation\AI\Models\CxM.py</code> 与 <code>CodebookMatching.py</code> 里所有
+                <code>loss = {...}</code> 的键名、
+                <code>AI4Animation\SIGGRAPH_2022\PyTorch\Library\AdamWR\adamw.py</code> 的
+                <code>mul_(1 - weight_decay)</code> 一行、
+                以及 <code>AI4Animation\SIGGRAPH_2017\TensorFlow\PFNN\AdamW.py</code> 看 TF1 时代的优化器长什么样。
+            </p>
+        </div>
+
+        <p>
+            本章把「损失字典里可以有什么」这个问题推到了一个边界：能进字典的项，必须对参数可微。
+            而角色动画里最想要的那几项——脚不能穿地、脚要钉在支撑点上、末端要贴着路径——
+            都不是网络输出里的现成通道，它们是骨骼在世界系里的位置。
+            下一章把这条链补上：如何用一个可微的前向运动学，把几何约束变成损失字典里合法的一项，
+            以及为什么它必须作用在归一化之前的坐标上。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="12-特征工程与数据管线.html">← 上一章：特征工程与数据管线</a>
+            <a href="14-可微前向运动学与几何损失.html">下一章：可微前向运动学与几何损失 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

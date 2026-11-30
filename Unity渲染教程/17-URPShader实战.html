@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>URP Shader 实战 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="16-SRP进阶特性.html">← 上一章</a>
+        <a href="18-水面与流动效果.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>URP Shader 实战</h1>
+
+        <p>前三章自研管线是为了理解原理，实际项目大概率用 URP。本章是"在 URP 里手写 Shader"的工程指南：Pass 体系、SRP Batcher 兼容、光照函数库、阴影/深度 Pass，以及 Built-in 迁移对照。内容基于 Cyan 的 URP Shader 教程（对应知乎 Part4 系列），代码基准 URP 14（Unity 2022.3）。</p>
+
+        <h2>URP 认哪些 Pass</h2>
+
+        <p>第 14 章讲过 DrawRenderers 按 LightMode 挑 Pass。URP 的完整清单：</p>
+
+        <table>
+            <thead><tr><th>LightMode</th><th>何时被画</th><th>备注</th></tr></thead>
+            <tbody>
+                <tr><td><code>UniversalForward</code></td><td>前向主光照 Pass</td><td>延迟路径下也兼容（走前向回退）</td></tr>
+                <tr><td><code>UniversalForwardOnly</code></td><td>强制前向（延迟路径下）</td><td>Clear Coat 等塞不进 GBuffer 的材质用</td></tr>
+                <tr><td><code>UniversalGBuffer</code></td><td>延迟 Geometry Pass</td><td>URP 12+ 延迟路径</td></tr>
+                <tr><td><code>ShadowCaster</code></td><td>投影</td><td>没有它就没有阴影</td></tr>
+                <tr><td><code>DepthOnly</code></td><td>深度预 Pass（_CameraDepthTexture）</td><td>MSAA 或平台不支持深度拷贝时</td></tr>
+                <tr><td><code>DepthNormals</code></td><td>深度+法线预 Pass</td><td>SSAO 等 RendererFeature 请求时</td></tr>
+                <tr><td><code>Meta</code></td><td>光照烘焙</td><td>提取 albedo/emission</td></tr>
+                <tr><td><code>Universal2D</code></td><td>2D Renderer</td><td>2D 灯光</td></tr>
+                <tr><td><code>SRPDefaultUnlit</code></td><td>无 LightMode 的 Pass 默认值</td><td>额外 Pass 会打断 SRP Batcher，慎用</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-danger">
+            <strong>两个高频错误</strong>：①RenderPipeline tag 必须是 <code>"UniversalPipeline"</code>——网上流传的 "UniversalRenderPipeline" 是错的（早期文档笔误）；②<code>UsePass "Universal Render Pipeline/Lit/ShadowCaster"</code> 看似省事，实际会引入 Lit 的 UnityPerMaterial 布局，<strong>破坏本 Shader 的 SRP Batcher 兼容</strong>。正确做法是把 ShadowCaster Pass 抄过来改，保证全 Pass 共用同一 CBUFFER。
+        </div>
+
+        <h2>SRP Batcher 兼容的完整骨架</h2>
+
+<pre><code class="language-hlsl">Shader "Custom/URPUnlit" {
+    Properties {
+        _BaseMap ("Base Texture", 2D) = "white" {}
+        _BaseColor ("Base Colour", Color) = (1, 1, 1, 1)
+    }
+    SubShader {
+        Tags { "RenderPipeline" = "UniversalPipeline" "Queue" = "Geometry" }
+
+        // 关键：HLSLINCLUDE 让所有 Pass 共享同一份 CBUFFER
+        HLSLINCLUDE
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+        CBUFFER_START(UnityPerMaterial)
+            float4 _BaseMap_ST;
+            float4 _BaseColor;
+        CBUFFER_END
+
+        TEXTURE2D(_BaseMap);
+        SAMPLER(sampler_BaseMap);
+
+        struct Attributes {
+            float4 positionOS : POSITION;
+            float2 uv : TEXCOORD0;
+        };
+        struct Varyings {
+            float4 positionCS : SV_POSITION;
+            float2 uv : TEXCOORD0;
+        };
+
+        Varyings UnlitPassVertex (Attributes input) {
+            Varyings output;
+            VertexPositionInputs posInputs = GetVertexPositionInputs(input.positionOS.xyz);
+            output.positionCS = posInputs.positionCS;
+            output.uv = TRANSFORM_TEX(input.uv, _BaseMap);
+            return output;
+        }
+        half4 UnlitPassFragment (Varyings input) : SV_Target {
+            half4 base = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv);
+            return base * _BaseColor;
+        }
+        ENDHLSL
+
+        Pass {
+            Name "Unlit"
+            Tags { "LightMode" = "SRPDefaultUnlit" }
+            HLSLPROGRAM
+            #pragma vertex UnlitPassVertex
+            #pragma fragment UnlitPassFragment
+            ENDHLSL
+        }
+        // ShadowCaster / DepthOnly Pass 复用上面的函数（见下节）
+    }
+}</code></pre>
+
+        <ul>
+            <li><strong>纹理声明变了</strong>：URP 用 <code>TEXTURE2D + SAMPLER</code> 分离声明、<code>SAMPLE_TEXTURE2D</code> 采样（sampler 可共享，如 sampler_LinearRepeat）。<strong>纹理与采样器不进 CBUFFER</strong>，只有标量/向量进。</li>
+            <li><strong>half 优先</strong>：移动端 half（16 位）带宽与算力减半。颜色/方向用 half，世界坐标/深度/UV 计算用 float。URP 的 <code>real</code> 类型默认映射 half。</li>
+            <li><strong>Core.hlsl 取代 UnityCG.cginc</strong>：GetVertexPositionInputs 一次算齐 OS/WS/VS/CS 四个空间位置，按需取用。</li>
+        </ul>
+
+        <h2>接入 URP 光照：不要手搓 BRDF</h2>
+
+        <p>URP 提供完整光照库，手写 Lit Shader 的正确姿势是组装 SurfaceData/InputData 两个结构体，调库函数：</p>
+
+<pre><code class="language-hlsl">#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+
+half4 LitPassFragment (Varyings input) : SV_Target {
+    half4 baseMap = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv);
+
+    SurfaceData surfaceData = (SurfaceData)0;
+    surfaceData.albedo = baseMap.rgb * _BaseColor.rgb;
+    surfaceData.metallic = _Metallic;
+    surfaceData.smoothness = _Smoothness;
+    surfaceData.normalTS = SampleNormal(input.uv, TEXTURE2D_ARGS(_BumpMap, sampler_BumpMap));
+    surfaceData.alpha = baseMap.a;
+
+    InputData inputData = (InputData)0;
+    inputData.positionWS = input.positionWS;
+    inputData.normalWS = TransformTangentToWorld(surfaceData.normalTS, input.tangentToWorld);
+    inputData.viewDirectionWS = GetWorldSpaceNormalizeViewDir(input.positionWS);
+    inputData.shadowCoord = TransformWorldToShadowCoord(input.positionWS);
+    inputData.bakedGI = SampleSH(inputData.normalWS);
+
+    // PBR 或 BlinnPhong 二选一，库内处理主光/附加光/GI/阴影/雾
+    return UniversalFragmentPBR(inputData, surfaceData);
+}</code></pre>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A[贴图采样] --> B["SurfaceData：材质是什么<br>albedo/metallic/smoothness/normal"]
+    C[顶点插值数据] --> D["InputData：几何在哪<br>positionWS/normalWS/viewDir/shadowCoord/bakedGI"]
+    B --> E["UniversalFragmentPBR / BlinnPhong"]
+    D --> E
+    E --> F["库内完成：主光 + 附加光循环<br>+ GI + 阴影 + 雾 + 自发光"]
+    F --> G[half4 输出]
+</pre>
+            <figcaption>URP 光照的组装模式：你填两个结构体，库函数负责全部光照管线——与第 16 章手写循环是同一套机制</figcaption>
+        </figure>
+
+        <div class="callout callout-tip">
+            <strong>变体与关键字</strong>：主光阴影、附加光、光照贴图等功能靠 <code>#pragma multi_compile _MAIN_LIGHT_SHADOWS</code> 等关键字开关，照抄 URP Lit 的 pragma 清单最稳。自己新增功能用 <code>shader_feature</code>（按材质剥离未用变体），管线级开关用 <code>multi_compile</code>（全变体保留）。变体爆炸是 URP 打包体积与加载时间的头号来源，Shader Variant Collection 预热 + 剥离规则要尽早建立。
+        </div>
+
+        <h2>ShadowCaster 与 DepthOnly</h2>
+
+<pre><code class="language-hlsl">Pass {
+    Name "ShadowCaster"
+    Tags { "LightMode" = "ShadowCaster" }
+    ZWrite On ZTest LEqual ColorMask 0
+    HLSLPROGRAM
+    #pragma vertex ShadowPassVertex
+    #pragma fragment ShadowPassFragment
+    #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+
+    float3 _LightDirection;
+    Varyings ShadowPassVertex (Attributes input) {
+        Varyings output;
+        float3 positionWS = TransformObjectToWorld(input.positionOS.xyz);
+        float3 normalWS = TransformObjectToWorldNormal(input.normalOS);
+        // 沿光线方向做 normal bias，防粉刺（第 15 章的投影端 bias）
+        positionWS = ApplyShadowBias(positionWS, normalWS, _LightDirection);
+        output.positionCS = TransformWorldToHClip(positionWS);
+        #if UNITY_REVERSED_Z
+            output.positionCS.z = min(output.positionCS.z, UNITY_NEAR_CLIP_VALUE);
+        #else
+            output.positionCS.z = max(output.positionCS.z, UNITY_NEAR_CLIP_VALUE);
+        #endif
+        output.uv = TRANSFORM_TEX(input.uv, _BaseMap);
+        return output;
+    }
+    half4 ShadowPassFragment (Varyings input) : SV_Target {
+        clip(SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv).a * _BaseColor.a - _Cutoff);
+        return 0;
+    }
+    ENDHLSL
+}
+// DepthOnly Pass 结构相同：去掉 bias，positionCS 直接 TransformObjectToHClip</code></pre>
+
+        <h2>Built-in → URP 迁移速查</h2>
+
+        <table>
+            <thead><tr><th>Built-in</th><th>URP</th></tr></thead>
+            <tbody>
+                <tr><td>CGPROGRAM / UnityCG.cginc</td><td>HLSLPROGRAM / Core.hlsl</td></tr>
+                <tr><td>UnityObjectToClipPos</td><td>TransformObjectToHClip</td></tr>
+                <tr><td>tex2D(_Tex, uv)</td><td>SAMPLE_TEXTURE2D(_Tex, sampler_Tex, uv)</td></tr>
+                <tr><td>_WorldSpaceLightPos0 / _LightColor0</td><td>GetMainLight()（Lighting.hlsl）</td></tr>
+                <tr><td>ForwardBase / ForwardAdd</td><td>UniversalForward 单 Pass（附加光库内循环）</td></tr>
+                <tr><td>SHADOW_COORDS / SHADOW_ATTENUATION</td><td>inputData.shadowCoord + 库内处理</td></tr>
+                <tr><td>fixed</td><td>half</td></tr>
+                <tr><td>#pragma surface（表面着色器）</td><td>无对应，必须重写为 vert/frag</td></tr>
+            </tbody>
+        </table>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>洋红</strong>：先查编译错，再查 RenderPipeline tag 与 LightMode；Frame Debugger 看 URP 到底画了哪些 Pass。</li>
+            <li><strong>SRP Batcher 不兼容</strong>：Inspector 给原因；多半是某 Pass 的 CBUFFER 不一致或 UsePass 引入外来布局。</li>
+            <li><strong>阴影没有/深度效果看不到物体</strong>：缺 ShadowCaster / DepthOnly Pass。</li>
+            <li><strong>光照全黑</strong>：InputData 没填全（normalWS 零向量、bakedGI 没采样）；先 return albedo 排除光照链。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>URP 按 LightMode 挑 Pass：Forward/ShadowCaster/DepthOnly/DepthNormals/Meta 各司其职</li>
+            <li>SRP Batcher 兼容：HLSLINCLUDE 共享 UnityPerMaterial，纹理采样器不进 CBUFFER，不用 UsePass</li>
+            <li>光照组装 SurfaceData + InputData 调 UniversalFragmentPBR，别手搓</li>
+            <li>变体管理（shader_feature vs multi_compile）是 URP 项目的长期工程</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://www.cyanilux.com/tutorials/urp-shader-code/" target="_blank">Cyan: Writing Shader Code in URP（本章主要来源，含完整函数清单与模板）</a></li>
+                <li><a href="https://zhuanlan.zhihu.com/p/333275514" target="_blank">知乎中文系列：URP 教程目录</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="16-SRP进阶特性.html">← 上一章：SRP 进阶特性</a>
+            <a href="18-水面与流动效果.html">下一章：水面与流动效果 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

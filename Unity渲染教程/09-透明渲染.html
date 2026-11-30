@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>透明渲染 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="08-反射与PBR材质.html">← 上一章</a>
+        <a href="10-延迟着色与雾效.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>透明渲染</h1>
+
+        <p>透明物体是实时渲染的"麻烦制造者"：不能写深度、必须排序、排序还经常排不对。本章把渲染队列、混合数学、排序规则一次讲透，再给出交叉面片、双面玻璃这些经典难题的工程解法。理解本章后，粒子、UI、水面（第 18 章）的渲染问题都有了分析框架。</p>
+
+        <h2>渲染队列：先画谁后画谁</h2>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A["Background 1000<br>天空盒"] --> B["Geometry 2000<br>不透明：前→后"]
+    B --> C["AlphaTest 2450<br>镂空：前→后"]
+    C --> D["Transparent 3000<br>透明：后→前"]
+    D --> E["Overlay 4000<br>镜头光晕等"]
+</pre>
+            <figcaption>队列值决定绘制顺序；2500 是分水岭：之前按不透明规则（前→后），之后按透明规则（后→前）</figcaption>
+        </figure>
+
+        <p>两个方向相反的原因都值得理解：</p>
+
+        <ul>
+            <li><strong>不透明前→后</strong>：先画近的，远的片元被深度测试直接拒绝，省下昂贵的片元着色（Early-Z）。这是纯性能优化，画反了结果也一样。</li>
+            <li><strong>透明后→前</strong>：混合公式依赖"背景已经在帧缓冲里"。先画远的再叠近的，结果才正确。画反了<strong>结果是错的</strong>，不只是慢。</li>
+            <li><strong>AlphaTest 单列一档</strong>：clip 丢弃片元会破坏 Early-Z 的整三角形假设，放在纯不透明之后画，让不透明物体先挡住一部分镂空片元。</li>
+        </ul>
+
+        <h2>混合数学</h2>
+
+        <p><code>Blend SrcFactor DstFactor</code> 的含义：新颜色 = 片元色 × SrcFactor <strong>+</strong> 帧缓冲色 × DstFactor。常用组合：</p>
+
+        <table>
+            <thead><tr><th>组合</th><th>效果</th><th>用途</th></tr></thead>
+            <tbody>
+                <tr><td><code>SrcAlpha OneMinusSrcAlpha</code></td><td>传统透明：lerp(背景, 片元, alpha)</td><td>玻璃、水、淡入淡出</td></tr>
+                <tr><td><code>One One</code></td><td>加法：越叠越亮</td><td>火焰、光效、粒子（<strong>无需排序</strong>，加法交换律）</td></tr>
+                <tr><td><code>One OneMinusSrcAlpha</code></td><td>预乘透明</td><td>贴图 RGB 已乘过 alpha（导出自 DCC 的常见格式）</td></tr>
+                <tr><td><code>DstColor Zero</code></td><td>正片叠底：只暗不亮</td><td>污渍、阴影贴片</td></tr>
+            </tbody>
+        </table>
+
+<pre><code class="language-hlsl">Shader "Custom/TransparentTint" {
+    Properties {
+        _Tint ("Tint", Color) = (1, 1, 1, 0.5)
+        _MainTex ("Albedo", 2D) = "white" {}
+    }
+    SubShader {
+        Tags { "Queue" = "Transparent" "RenderType" = "Transparent" "IgnoreRaycast" = "True" }
+        Pass {
+            Blend SrcAlpha OneMinusSrcAlpha
+            ZWrite Off                      // 关键：不写深度
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+            float4 _Tint;
+            sampler2D _MainTex; float4 _MainTex_ST;
+            struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+            v2f vert (appdata_full v) {
+                v2f o;
+                o.pos = UnityObjectToClipPos(v.vertex);
+                o.uv = TRANSFORM_TEX(v.texcoord, _MainTex);
+                return o;
+            }
+            float4 frag (v2f i) : SV_TARGET {
+                float4 c = tex2D(_MainTex, i.uv) * _Tint;
+                return c;   // c.a 参与 Blend，不要手动再乘
+            }
+            ENDHLSL
+        }
+    }
+}</code></pre>
+
+        <div class="callout callout-danger">
+            <strong>ZWrite Off 的连锁后果</strong>：透明物体不写深度 → ①透明物体之间没有深度遮挡，全靠排序；②依赖深度纹理的效果（SSAO、景深、软粒子）看不到透明物体；③同一网格的前后两面顺序由三角形提交顺序决定，凹面模型会"内壁盖住外壁"。这些不是 bug，是 ZWrite Off 的定义域。
+        </div>
+
+        <h2>排序的粒度与失效</h2>
+
+        <p>Unity 按<strong>物体</strong>排序（Renderer  bounds 中心到相机的距离，可改 Sorting Mode），不是按三角形。两个必然失效的场景：</p>
+
+        <ul>
+            <li><strong>互相穿插的面片</strong>：两片交叉的玻璃，谁的中心近谁后画，交叉线处必然一半对一半错。</li>
+            <li><strong>大而凹的单个网格</strong>：排序对单物体内部无能为力。</li>
+        </ul>
+
+        <p>工程解法按成本排序：</p>
+
+        <ol>
+            <li><strong>改用加法混合</strong>（光效类）：排序无关，问题消失。</li>
+            <li><strong>拆网格 + 手动调 Queue</strong>：<code>material.renderQueue = 3001</code> 逐个指定，适合少量固定物体。</li>
+            <li><strong>两 Pass 深度预写入</strong>：先一个只写深度的 Pass（ColorMask 0），再画透明 Pass（ZTest LEqual）。同一物体只显示最靠近相机的表面，解决凹面自遮挡，代价是双倍几何：</li>
+        </ol>
+
+<pre><code class="language-hlsl">Pass {   // Pass 1：只写深度，不输出颜色
+    ColorMask 0
+    ZWrite On
+    HLSLPROGRAM
+    #pragma vertex vert
+    #pragma fragment frag
+    // frag 返回什么都行，颜色被 ColorMask 屏蔽
+    ENDHLSL
+}
+Pass {   // Pass 2：正常透明着色
+    Blend SrcAlpha OneMinusSrcAlpha
+    ZWrite Off
+    ZTest LEqual
+    // ...
+}</code></pre>
+
+        <div class="sidebar-note">
+            <strong>真正的顺序无关透明（OIT）</strong>：逐片元链表（Per-Pixel Linked List）或加权混合 OIT 可以在 GPU 上做到任意顺序正确混合，但内存与带宽成本高，属于第 16 章之后的进阶话题。移动端几乎不用；桌面端也只在 CAD/医学可视化这类刚需场景使用。
+        </div>
+
+        <h2>透明与光照的组合</h2>
+
+        <ul>
+            <li>透明物体默认<strong>不收阴影</strong>（ForwardAdd 的阴影变体对透明队列不完整），要收阴影需手动把 SHADOW_ATTENUATION 乘进光照。</li>
+            <li>高光应该<strong>不随 alpha 衰减</strong>：玻璃再透明，高光仍是全亮的。把 specular 加在混合之外（alpha 输出前把高光加进 RGB 并适当提高 alpha），否则淡玻璃看起来像塑料膜。</li>
+            <li>淡入淡出（fade）到 alpha=0 的物体仍在渲染。完全透明时禁用 Renderer 或用 <code>clip(alpha - 0.001)</code> 省掉整次绘制。</li>
+        </ul>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>透明物体挡住后面的透明物体</strong>：查两者 renderQueue 与距离排序；穿插场景用两 Pass 方案。</li>
+            <li><strong>透明物体看不见不透明物体后面的部分</strong>：正常。反过来"透明物体被空气挡住"通常是 ZWrite 忘了关。</li>
+            <li><strong>粒子边缘黑圈</strong>：预乘 alpha 贴图用了传统混合，改 <code>Blend One OneMinusSrcAlpha</code>。</li>
+            <li><strong>Scene 视图正常 Game 视图错乱</strong>：相机 Sorting Mode / Transparency Sort Axis 设置不同（2D 项目常见）。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>不透明前→后为 Early-Z，透明后→前为混合正确性；AlphaTest 独立一档</li>
+            <li>Blend 是"片元×Src + 缓冲×Dst"；加法混合天然免排序</li>
+            <li>ZWrite Off 换来混合正确，代价是排序依赖与深度效果失效</li>
+            <li>排序按物体不按三角形；穿插用手动 Queue，凹面用深度预写入两 Pass</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-11/" target="_blank">Catlike Coding: Rendering 11 - Transparency</a></li>
+                <li><a href="https://docs.unity3d.com/Manual/SL-Blend.html" target="_blank">Unity 官方：ShaderLab Blend 命令</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="08-反射与PBR材质.html">← 上一章：反射与 PBR 材质</a>
+            <a href="10-延迟着色与雾效.html">下一章：延迟着色与雾效 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

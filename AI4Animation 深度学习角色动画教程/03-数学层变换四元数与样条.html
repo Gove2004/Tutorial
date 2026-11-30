@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>数学层：四层表示、批量维约定与样条 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-运动数据与世界矩阵.html">← 上一章</a>
+        <a href="04-场景与运行时实体组件与绘制.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>数学层：四层表示、批量维约定与样条</h1>
+
+        <p class="intro">
+            上一章我们看到场景就是两个大数组。这一章讲这些数组<em>里装的是什么</em>。
+            <code>ai4animation/Math/</code> 只有七个文件、不到一千五百行，但它定下了四条规矩：
+            批量维放哪里、角度用什么单位、矩阵乘法朝哪个方向乘、四元数的 <code>w</code> 在第几位。
+            这四条规矩在后面每一章的代码里反复出现，而且记错任何一条，症状都不是报错，
+            是「损失能降、角色不像人」。所以本章的读法不是学数学，是抄约定。
+        </p>
+
+        <h2>四层表示：为什么是四种而不是一种</h2>
+
+        <p>
+            一个刚入行的工程师会问：既然四元数最紧凑、无奇异，为什么整个框架不统一用它？
+            答案是<em>没有一种表示能同时满足四个需求</em>。每种表示都在「参数多少」和「操作贵不贵」之间选了一边：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>表示</th><th>形状</th><th>参数效率</th><th>换来的能力</th><th>代价</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>Vector3.py</code></td><td><code>[..., 3]</code></td><td>最小</td><td>位置、速度、方向、骨长；网络直接读写的天然格式</td><td class="td bad">单独不表达旋转</td></tr>
+                <tr><td><code>Rotation.py</code></td><td><code>[..., 3, 3]</code></td><td class="td bad">过参数化：9 个数管 3 个自由度</td><td>组合是一次矩阵乘、取轴是一次列切片、正交化有标准工具</td><td>必须持续归一化，否则离开正交群</td></tr>
+                <tr><td><code>Quaternion.py</code></td><td><code>[..., 4]</code>，序 <code>(x, y, z, w)</code></td><td>好：4 个数 + 归一化约束</td><td>磁盘格式（npz / glTF）与导入导出的中间态</td><td class="td bad">双覆盖（q 与 −q 同姿态）让插值和差分要小心</td></tr>
+                <tr><td><code>Transform.py</code></td><td><code>[..., 4, 4]</code></td><td class="td bad">最费：16 个数</td><td>位置与旋转打包成一个可组合对象，平移也能进乘法链</td><td>第四行只是齐次补位，不参与语义</td></tr>
+                <tr><td>欧拉角（散落在 <code>Euler</code> 里）</td><td><code>[..., 3]</code></td><td class="td good">理论最紧</td><td>人类可读、动捕 BVH 就是这么存的</td><td class="td bad">顺序歧义 + 万向锁；只当输入格式，内部立刻转矩阵</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            结论是这一句：<strong>四元数在这个框架里几乎不参与计算</strong>。
+            它存在是因为<em>外部世界</em>用它——npz 存四元数、glTF 存四元数、BVH 存欧拉角。
+            数据一进内存就转成 3×3，之后所有运算都在矩阵和 4×4 上做。
+            下面这张图回答「什么场合从哪层跳到哪层」，箭头方向就是代码里实际调用方向。
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    EULER["欧拉角（度）<br/>Rotation.Euler:22 / Quaternion.Euler:17"] --> ROT["Rotation [...,3,3]"]
+    QUAT["Quaternion [...,4]<br/>xyzw 存储序"] -->|"ToMatrix:101"| ROT
+    ROT -->|"FromMatrix:127 Shepperd"| QUAT
+    AA["AngleAxis 半角<br/>Quaternion.AngleAxis:42"] --> QUAT
+    ROT -->|"GetAxisX/Y/Z:95"| V3["Vector3 [...,3]"]
+    V3 -->|"Look(z, y):137 Gram-Schmidt"| ROT
+    ROT -->|"Transform.TR:32"| T44["Transform [...,4,4]"]
+    V3 -->|"Transform.T:12"| T44
+    T44 -->|"GetRotation / GetPosition:110,96"| ROT
+    T44 -->|"Spline 采样"| SPL["Catmull-Rom"]
+    ROT --> SPL
+</pre>
+            <figcaption>内部工作层是 3×3 矩阵与 4×4 变换；四元数和欧拉角只在边界上出现。左侧两条入口（Euler、AngleAxis）都是角度制，右侧唯一回去的出口 FromMatrix 用了 Shepperd 选主元，就是为了别在 180° 上炸</figcaption>
+        </figure>
+
+        <p>关键函数的位置可以当索引表用：</p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>要做的事</th><th>调用</th><th>定义位置</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>位置 + 旋转打包</td><td><code>Transform.TR</code> / <code>TRS</code> / <code>TXYZ</code></td><td><code>Transform.py:32-42</code> / <code>:45-58</code> / <code>:61-67</code></td></tr>
+                <tr><td>取三根轴</td><td><code>GetAxisX/Y/Z</code></td><td><code>Transform.py:132-150</code>、<code>Rotation.py:95-104</code></td></tr>
+                <tr><td>换空间</td><td><code>TransformationTo/From/FromTo</code></td><td><code>Transform.py:216-225</code></td></tr>
+                <tr><td>求两姿态夹角（度）</td><td><code>Rotation.Angle</code></td><td><code>Rotation.py:107-113</code></td></tr>
+                <tr><td>混合两帧</td><td><code>Transform.Interpolate</code> / <code>Rotation.Interpolate</code></td><td><code>Transform.py:175-178</code>、<code>Rotation.py:131-134</code></td></tr>
+                <tr><td>沿样条取值</td><td><code>GetPoint(s)OnSplineTransform</code></td><td><code>Spline.py:62-66</code> / <code>:71-75</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>约定一：批量维永远在 <code>...</code> 里</h2>
+
+        <p>
+            数学层没有任何一个函数关心你有多少个姿态。形状一律写成 <code>[..., 3]</code>、<code>[..., 3, 3]</code>、
+            <code>[..., 4, 4]</code>，前面的 <code>...</code> 是批量维，可以是 <code>[B]</code>、<code>[B, S]</code>、<code>[F, J]</code>。
+            这个约定换来的性质是：<strong>喂一个姿态和喂三万两千个姿态，是同一段代码</strong>。
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Transform.py（第 8-15 行）
+def Identity(shape=None, backend=None):
+    return Tensor.Shapify(Tensor.Eye(4, backend), shape)
+
+def T(translation):
+    tensor = Identity(translation.shape[:-1])   # ★ 去掉最后 1 维 = 批量形状
+    tensor[..., :3, 3] = translation
+    return tensor</code></pre>
+
+        <p>
+            注意 <code>translation.shape[:-1]</code>：它<em>猜</em>出批量形状，然后要求 <code>Identity</code> 造同样多的单位阵。
+            整层代码到处是这种「用 shape 推 shape」的写法。真正把「一个」变成「一批」的是 <code>Shapify</code>：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Tensor.py（第 115-126 行）
+def Shapify(tensor, shape):
+    if shape is not None:
+        dims = list(tensor.shape)
+        if isinstance(shape, int):
+            tensor = Repeat(Unsqueeze(tensor, 0), shape, 0)      # 单个矩阵 → N 个
+        else:
+            capacity = ShapeCapacity(shape)
+            if capacity is not None:
+                tensor = Repeat(Unsqueeze(tensor, 0), ShapeCapacity(shape), 0).reshape(
+                    list(shape) + dims                            # 广播到任意批量形状
+                )
+    return tensor</code></pre>
+
+        <p>
+            两个动作反复出现：<code>Unsqueeze(tensor, 0)</code> 在最前面插一个长度为 1 的维，<code>Repeat(..., N, 0)</code> 沿第 0 复制 N 次，
+            合起来就是「把单个对象铺成一批」。<code>shape</code> 传 <code>int</code> 走第一支，传元组走第二支——它同时接受「要 5 个」和「要 [2,3,4] 个」。
+        </p>
+
+        <div class="sidebar-note">
+            <p>读这一层的函数时，只看最后两三个维度，把 <code>...</code> 当空气，逻辑立刻清晰；写的时候反过来——先确认批量形状对不对，再看语义维。</p>
+        </div>
+
+        <div class="definition">
+            <h4><code>Transform.Identity(0)</code> 为什么是合法的</h4>
+            <p>
+                <code>shape = 0</code> 时 <code>Repeat</code> 沿第 0 复制 0 次，得到形状 <code>[0, 4, 4]</code> 的<em>空数组</em>。
+                这不是退化调用，而是「零个实体的场景」的正确初始状态：后续每加一个实体就
+                <code>Tensor.Concat((现有, Transform.Identity(1)), 0)</code> 追加一行。
+                下一章的场景数组正是拿它当起点，所以你会在 <code>Scene.__init__</code> 里看到这个看着像 bug 的 0。
+            </p>
+        </div>
+
+        <div class="callout callout-warning">
+            <strong>批量维约定在两处会咬人</strong>：
+            <ul>
+                <li><code>Shapify</code> 只在 <code>shape is not None</code> 时才动作。传 <code>None</code> 就等于不复制，
+                    于是你的单矩阵会在 NumPy 广播下「看起来对了」，直到某次赋值把它按 <code>[4,4]</code> 而不是 <code>[B,4,4]</code> 写进去。</li>
+                <li><code>TensorCapacity</code>（<code>Tensor.py:103-108</code>）与 <code>ShapeCapacity</code>（<code>:111-112</code>）
+                    把批量形状折成一个整数。批量维里出现 <code>0</code> 时乘积为 0，Repeat 出空数组，
+                    后面的 <code>reshape</code> 会抱怨「cannot reshape array of size 0」。看到这条错误先数一遍实体个数。</li>
+            </ul>
+        </div>
+
+        <h2>约定二：角度一律是「度」</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Rotation.py（第 50-62 行，RotationX 全文）
+def RotationX(angle):
+    c = Tensor.Cos(Tensor.Deg2Rad(angle))     # ★ 入参是度，内部才转弧度
+    s = Tensor.Sin(Tensor.Deg2Rad(angle))
+    r = Tensor.Repeat(
+        Tensor.Eye(3, Tensor.GetBackend(angle)).reshape(-1, 3, 3),
+        Tensor.TensorCapacity(angle),
+        0,
+    ).reshape(list(angle.shape) + [3, 3])
+    r[..., 1, 1] = c
+    r[..., 2, 2] = c
+    r[..., 1, 2] = -s
+    r[..., 2, 1] = s
+    return r</code></pre>
+
+        <p>
+            <code>RotationX/Y/Z</code>（<code>Rotation.py:50-92</code>）三个都先过 <code>Deg2Rad</code>（<code>Tensor.py:300-305</code>），
+            <code>Euler</code> 也一样，<code>Quaternion.AngleAxis</code> 也一样。所以「度」是这一层的公开单位。
+            落差在于：<code>math.sin</code>、<code>numpy.sin</code>、<code>torch.sin</code> 全按弧度，
+            框架自己的 <code>Tensor.Sin/Cos</code> 默认也是弧度，只留了 <code>inDegrees=True</code> 这个开关。
+            两套单位混在同一份代码里，靠函数名区分，没有类型保护。
+        </p>
+
+        <div class="callout callout-danger">
+            <strong>翻车案例：把弧度当成度传进去。</strong>
+            假设你在控制器里按物理直觉写了 <code>Rotation.RotationZ(1.57)</code>，你以为这是 90°，
+            实现把它当成「1.57 度」再转弧度，实际转了 <strong>57.3 倍</strong>少的量。
+            <p>症状长这样（按出现频率排）：</p>
+            <ul>
+                <li>角色「几乎不转身」，但确实<em>在</em>转——你调大目标角度到几百，它就正常了，你以为是自己缩放写错了；</li>
+                <li>用 <code>Rotation.Angle(A, B)</code> 打印误差，得到 1.5 而不是 90，
+                    因为 <code>Angle</code> 返回的也是<em>度</em>，你按弧度去理解它，于是判断「姿态非常接近」，把收敛当成已完成；</li>
+                <li>反过来把度喂进某个直接用 <code>math.cos</code> 的自写函数，姿态<em>疯狂</em>旋转，
+                    表现为骨架抽搐或者角色原地打转。</li>
+            </ul>
+            <p>自检一句话：<code>print(Rotation.Angle(Rotation.Identity(1), Rotation.RotationY(90.0)))</code> 应该是 90。不是，就是单位串了。</p>
+        </div>
+
+        <h2>约定三：谁在左边，决定这个乘法在说什么</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Transform.py（第 216-225 行）
+def TransformationFrom(tensor, space):
+    return Multiply(space, tensor)              # space ∘ tensor：从 tensor 走到 space 之下
+
+def TransformationTo(tensor, space):
+    return Multiply(Inverse(space), tensor)     # space⁻¹ ∘ tensor：从 tensor 抽离 space
+
+def TransformationFromTo(tensor, fromSpace, toSpace):
+    return TransformationFrom(TransformationTo(tensor, fromSpace), toSpace)</code></pre>
+
+        <p>
+            <code>Multiply(a, b)</code> 就是 <code>a @ b</code>（<code>Transform.py:171-172</code>），列向量约定，
+            所以<em>右边的矩阵先作用</em>。上面这两个函数把方向写死了，读法只有一条：
+            <code>space</code> 永远在第二个参数位，它<em>是那个参考系本身</em>；
+            <code>From</code> 是「装进参考系」，<code>To</code> 是「从参考系里剥出来」。
+        </p>
+
+        <p>这张图回答一个具体疑问：<code>TransformationTo(手, 根节点)</code> 和 <code>TransformationFrom(手, 根节点)</code> 到底谁把谁搬到哪。</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 330" role="img" aria-label="方向语义图：左侧世界空间 A 与局部空间 B 两套坐标轴，TransformationTo 把 A 中的姿态乘以 B 的逆得到 B 空间里的表示，TransformationFrom 再乘回 B；乘法是左乘，所以最近的矩阵先作用">
+                <text x="170" y="26" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">空间 A（世界）</text>
+                <rect x="40" y="44" width="260" height="210" rx="10" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"/>
+                <line x1="90" y1="200" x2="170" y2="200" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="170,194 182,200 170,206" fill="var(--primary)"/>
+                <text x="188" y="205" fill="var(--text-muted)" font-size="12">x</text>
+                <line x1="90" y1="200" x2="90" y2="130" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="84,130 90,118 96,130" fill="var(--callout-tip-bar)"/>
+                <text x="96" y="126" fill="var(--text-muted)" font-size="12">y</text>
+                <circle cx="170" cy="130" r="9" fill="var(--danger)"/>
+                <text x="184" y="128" fill="var(--text-strong)" font-size="12.5">手的世界矩阵 T_手^A</text>
+                <text x="184" y="146" fill="var(--text-muted)" font-size="12">= A 里的 16 个数</text>
+                <text x="90" y="234" fill="var(--text-muted)" font-size="12">B 的原点在 A 里的位置 = T_根^A 的 col 3</text>
+
+                <text x="620" y="26" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">空间 B（根节点局部）</text>
+                <rect x="490" y="44" width="260" height="210" rx="10" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <g opacity="0.55">
+                    <line x1="530" y1="210" x2="610" y2="210" stroke="var(--text-muted)" stroke-width="1.5"/>
+                    <line x1="530" y1="210" x2="530" y2="150" stroke="var(--text-muted)" stroke-width="1.5"/>
+                </g>
+                <circle cx="560" cy="200" r="8" fill="var(--callout-tip-bar)"/>
+                <text x="572" y="210" fill="var(--text-muted)" font-size="12">B 原点</text>
+                <line x1="560" y1="200" x2="660" y2="120" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="658,112 670,118 660,128" fill="var(--primary)"/>
+                <circle cx="664" cy="116" r="9" fill="var(--danger)"/>
+                <text x="600" y="90" fill="var(--text-strong)" font-size="12.5">同一个手：T_手^B</text>
+                <text x="498" y="276" fill="var(--text-muted)" font-size="12">数值不同，物理上是同一个刚体</text>
+
+                <text x="380" y="98" text-anchor="middle" fill="var(--text-strong)" font-size="13">TransformationTo(手, 根)</text>
+                <text x="380" y="118" text-anchor="middle" fill="var(--text-muted)" font-size="12.5">= Inverse(根) @ 手</text>
+                <line x1="302" y1="150" x2="470" y2="150" stroke="var(--danger)" stroke-width="2.5"/>
+                <polygon points="470,143 484,150 470,157" fill="var(--danger)"/>
+                <text x="380" y="172" text-anchor="middle" fill="var(--text-strong)" font-size="13">TransformationFrom(局部, 根)</text>
+                <text x="380" y="192" text-anchor="middle" fill="var(--text-muted)" font-size="12.5">= 根 @ 局部</text>
+                <line x1="470" y1="205" x2="302" y2="205" stroke="var(--callout-tip-bar)" stroke-width="2.5"/>
+                <polygon points="304,198 290,205 304,212" fill="var(--callout-tip-bar)"/>
+                <text x="450" y="284" fill="var(--text-muted)" font-size="12.5">写成 v_A = M @ v_B：M 的列就是 B 的三根轴在 A 里的坐标（见下一节「列即轴」）</text>
+            </svg>
+            <figcaption>两个函数互逆，差别只在 space 的逆有没有乘。特征工程「把所有骨骼化到根空间」是 To，控制器把网络输出的根空间姿态放回世界是 From，顺序反了不会报错，只会得到一个越追越远的目标点</figcaption>
+        </figure>
+
+        <div class="callout callout-warning">
+            <strong>调试案例：左右乘反了，IK 目标在错误空间里。</strong>
+            典型写法是「把世界空间的目标点转换到手骨骼的局部空间」，正确答案是
+            <code>Transform.TransformationTo(target, hand)</code>，也就是 <code>Inverse(hand) @ target</code>。
+            如果你写成 <code>Multiply(target, Inverse(hand))</code>（把两个参数顺手调了个），
+            在 NumPy 下 <code>[4,4] @ [4,4]</code> 完全合法，<em>不会抛任何异常</em>。
+            <p>怎么快速定位：把方向搞反的错误有三个共同指纹。</p>
+            <ul>
+                <li>目标点「跟着手臂一起跑」而不是「被手臂追」——因为你在目标<em>自己的</em>基下右乘了逆，等价于把目标也旋转了一份；</li>
+                <li>误差量级正常但符号乱，鼠标拖动 gizmo 时目标沿对角线漂移而不是沿轴移动；</li>
+                <li>把 <code>space</code> 换成单位阵，症状立刻消失。这就是判据：单位阵下 <code>From</code>、<code>To</code>、写反的三种结果必须完全相同，
+                    不同就说明其中一个是 <code>Multiply</code> 顺序的问题。</li>
+            </ul>
+        </div>
+
+        <h2>约定四：列即轴，前向是 +Z</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Rotation.py（第 137-150 行）
+def Look(z, y):
+    z = Tensor.Normalize(z)                       # z = 前方
+    y = y - Tensor.Unsqueeze(Tensor.Dot(y, z), -1) * z   # 把 up 对 forward 正交化
+    y = Tensor.Normalize(y)                       # y = 上方
+    x = Tensor.Cross(y, z)                        # x = 右方
+    return Tensor.Stack((x, y, z), axis=-1)       # ★ 三个轴按【列】拼成 3×3
+
+def LookPlanar(z):                                # 只在水平面内朝向，up 恒为 (0,1,0)
+    z = Tensor.Normalize(z)
+    y = Tensor.ZerosLike(z)
+    y[..., 1] = 1.0
+    x = Tensor.Cross(y, z)
+    return Tensor.Stack((x, y, z), axis=-1)</code></pre>
+
+        <p>
+            <code>Look</code> 是教科书上的 Gram-Schmidt：先把前向归一化，再把 up 里沿前向的分量减掉，
+            最后右轴用叉积补出来。<code>Stack((x, y, z), axis=-1)</code> 决定了<strong>轴向列排列</strong>。
+            于是 <code>GetAxisX/Y/Z</code>（<code>Rotation.py:95-104</code>、<code>Transform.py:132-150</code>）就是取列，没有别的事。
+            前向取 <code>+Z</code> 是为了跟 glTF 的节点约定对齐；
+            这条选择会顺着特征向量传下去——网络输出里那两个方向向量，是矩阵的第 2、第 1 列。
+        </p>
+
+        <p>这张图解剖一个 4×4，把上面两条约定钉在具体的格子上：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 330" role="img" aria-label="4×4 变换矩阵的列语义解剖：col0/1/2 分别是右轴、上轴、前轴，col3 前三行是位置，第四行恒为 0001 只是齐次补位；Look 用前轴与上轴重建这三列">
+                <text x="230" y="26" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">Transform［..., 4, 4］的列语义</text>
+                <g font-size="12.5">
+                    <rect x="70" y="50" width="60" height="58" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <rect x="130" y="50" width="60" height="58" fill="var(--callout-tip-bar)" fill-opacity="0.18" stroke="var(--callout-tip-bar)"/>
+                    <rect x="190" y="50" width="60" height="58" fill="var(--primary)" fill-opacity="0.2" stroke="var(--primary)"/>
+                    <rect x="250" y="50" width="60" height="58" fill="var(--danger)" fill-opacity="0.16" stroke="var(--danger)"/>
+                    <rect x="70" y="108" width="60" height="58" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <rect x="130" y="108" width="60" height="58" fill="var(--callout-tip-bar)" fill-opacity="0.18" stroke="var(--callout-tip-bar)"/>
+                    <rect x="190" y="108" width="60" height="58" fill="var(--primary)" fill-opacity="0.2" stroke="var(--primary)"/>
+                    <rect x="250" y="108" width="60" height="58" fill="var(--danger)" fill-opacity="0.16" stroke="var(--danger)"/>
+                    <rect x="70" y="166" width="60" height="58" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <rect x="130" y="166" width="60" height="58" fill="var(--callout-tip-bar)" fill-opacity="0.18" stroke="var(--callout-tip-bar)"/>
+                    <rect x="190" y="166" width="60" height="58" fill="var(--primary)" fill-opacity="0.2" stroke="var(--primary)"/>
+                    <rect x="250" y="166" width="60" height="58" fill="var(--danger)" fill-opacity="0.16" stroke="var(--danger)"/>
+                    <rect x="70" y="224" width="60" height="58" fill="var(--bg-soft)" stroke="var(--border)" stroke-dasharray="4 3"/>
+                    <rect x="130" y="224" width="60" height="58" fill="var(--bg-soft)" stroke="var(--border)" stroke-dasharray="4 3"/>
+                    <rect x="190" y="224" width="60" height="58" fill="var(--bg-soft)" stroke="var(--border)" stroke-dasharray="4 3"/>
+                    <rect x="250" y="224" width="60" height="58" fill="var(--bg-soft)" stroke="var(--border)" stroke-dasharray="4 3"/>
+                    <text x="100" y="256" text-anchor="middle" fill="var(--text-muted)">0</text>
+                    <text x="160" y="256" text-anchor="middle" fill="var(--text-muted)">0</text>
+                    <text x="220" y="256" text-anchor="middle" fill="var(--text-muted)">0</text>
+                    <text x="280" y="256" text-anchor="middle" fill="var(--text-muted)">1</text>
+                    <text x="100" y="44" text-anchor="middle" fill="var(--text-muted)">col 0</text>
+                    <text x="160" y="44" text-anchor="middle" fill="var(--text-muted)">col 1</text>
+                    <text x="220" y="44" text-anchor="middle" fill="var(--text-muted)">col 2</text>
+                    <text x="280" y="44" text-anchor="middle" fill="var(--text-muted)">col 3</text>
+                </g>
+                <text x="560" y="66" fill="var(--text-strong)" font-size="13">col 0 = 右轴 X（GetAxisX，Transform.py:132）</text>
+                <text x="560" y="92" fill="var(--text-strong)" font-size="13">col 1 = 上轴 Y（GetAxisY，网络的第二个向量）</text>
+                <text x="560" y="118" fill="var(--text-strong)" font-size="13">col 2 = 前轴 Z（GetAxisZ，网络的第一个向量）</text>
+                <text x="560" y="144" fill="var(--text-strong)" font-size="13">col 3[:3] = 位置（GetPosition，:96-107）</text>
+                <text x="560" y="176" fill="var(--text-muted)" font-size="12.5">Look(z, y) 把这三列重新正交化后拼回去：</text>
+                <text x="560" y="198" fill="var(--text-muted)" font-size="12.5">z 归一化 → y 减去沿 z 的分量 → x = y × z → Stack(x, y, z)</text>
+                <text x="560" y="230" fill="var(--text-muted)" font-size="12.5">第四行只是齐次坐标补位：它保证 Inverse 与 Multiply</text>
+                <text x="560" y="250" fill="var(--text-muted)" font-size="12.5">出的结果最后一行仍是 (0,0,0,1)，平移因此可以进乘法链。</text>
+                <text x="560" y="284" fill="var(--text-muted)" font-size="12.5">所以「读两个向量、写回一个矩阵」= 取 col 2 与 col 1 → Rotation.Look(z, y)。</text>
+            </svg>
+            <figcaption>特征向量里那些「每骨 6 个数」就是上轴与前轴两列；网络从不输出矩阵，输出的是这两列，矩阵是 <code>Look</code> 重建出来的</figcaption>
+        </figure>
+
+        <div class="callout callout-tip">
+            <strong><code>Look</code> 的退化条件值得提前记住</strong>：当 <code>up</code> 与 <code>z</code> 平行时，
+            正交化那一步得到零向量，<code>Normalize</code> 除接近 0 的数，轴就翻了。
+            <code>LookPlanar</code> 把 <code>up</code> 钉死为 <code>(0,1,0)</code>，因此只在<strong>前向竖直</strong>时退化——
+            这也解释了为什么它是「路径朝向」的正确工具（地面路径永远不会垂直朝天），而俯视相机不能拿它算姿态。
+        </div>
+
+        <h2><code>DeltaXZ</code>：中间那一格是角度，不是高度</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Transform.py（第 70-79 行）
+def DeltaXZ(delta):
+    pos = Tensor.Copy(delta)
+    pos[..., 1] = 0                                     # ★ y 高度清零
+    return TR(pos, Rotation.RotationY(delta[..., 1]))   # ★ 但用原来的 y 当偏航角
+
+def DeltaXYZW(delta):                                   # 4 个分量的另一套写法
+    pos = delta[..., :3]
+    deg = delta[..., 3]
+    return TR(pos, Rotation.RotationY(deg))</code></pre>
+
+        <p>
+            这一行代码是全章最容易读漏的一行。<code>DeltaXZ</code> 收到的三元组是
+            <code>(Δx, 偏航角度, Δz)</code>：中间那一格<em>先被读出来当绕 Y 轴的角度</em>，
+            然后才在 <code>pos</code> 的副本里被抹成 0 当作平移。
+            <code>DeltaXYZW</code> 是同一思路的另一套布局——前三个数是位移，第四个数才是角度，
+            两套布局<em>不通用</em>，喂错了不会报错，只会静默错位。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>你的意图</th><th>正确写法</th><th>错误写法与后果</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>已知水平位移和转向角，拼一个根节点增量变换</td><td class="td good"><code>Transform.DeltaXZ(Vector3.Create(Δx, 偏航度, Δz))</code>（<code>:70</code>）</td><td class="td bad"><code>TR(Create(Δx, Δy, Δz), ...)</code>：偏航角丢了，角色永远直着走</td></tr>
+                <tr><td>已知位移和三轴欧拉角</td><td class="td good"><code>Transform.TXYZ(...)</code>（<code>:61-67</code>）或 <code>TR(pos, Rotation.Euler(y, x, z))</code></td><td class="td bad">塞进 <code>DeltaXZ</code>：只有 Y 被认，x/z 俯仰翻滚被当成位移</td></tr>
+                <tr><td>读一段动捕的根节点增量特征</td><td class="td good">按数据文件的字段文档确认第二格语义，再决定用哪个函数</td><td class="td bad">凭函数名猜：<code>DeltaXZ</code> 名字里没有 yaw，猜不到</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-danger">
+            <strong>为什么这个陷阱值得单开一节</strong>：运行时控制器里大量用 <code>DeltaXZ</code>。
+            两足、四足与编排三个 demo 的根节点推进都走它（实时控制器那一章会把这些调用逐个摊开看）。
+            如果你自己写特征时把 <code>(Δx, Δy, Δz)</code> 当成三个位移喂进去，
+            每一步的转向量就取自「高度差」——平地走路时它接近 0，于是角色<em>永远不转身</em>，
+            或者转身量随髋部起伏随机漂移。<strong>损失函数里没有任何一项能发现它</strong>，
+            因为网络只是学不到映射，而不是算错了。
+            自检办法：拿一段已知直线跑动的数据 <code>print(Transform.DeltaXZ(delta))</code>，
+            看左上 3×3 是不是在单位阵附近——是，说明你的 y 位放错了内容。
+        </div>
+
+        <h2>四元数：存储序、半角与两个独立实现的欧拉角</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Quaternion.py（第 101-107 行）
+def ToMatrix(q):
+    q = Normalize(q)
+
+    # Storage layout is [x, y, z, w]; unpack as (w, x, y, z).
+    q0, q1, q2, q3 = q[..., 3], q[..., 0], q[..., 1], q[..., 2]</code></pre>
+
+        <p>
+            数组第 3 位才是实部 <code>w</code>。这与 glTF、与 <code>scipy.spatial.transform.Rotation</code> 一致，
+            但和教科书里 <code>(w, x, y, z)</code> 的书写习惯<em>错位一位</em>。上面那两行注释就是这个约定的官方出处，
+            也是你排查四元数问题时第一个要看的地方。
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Quaternion.py（第 42-51 行，AngleAxis 全文）
+def AngleAxis(angle, axis):
+    axis = Tensor.Normalize(axis)
+    angle = Tensor.Deg2Rad(Tensor.Div(angle, 2))    # ★ 半角
+    c = Tensor.Cos(angle)
+    s = Tensor.Sin(angle)
+    x = axis[..., 0] * s
+    y = axis[..., 1] * s
+    z = axis[..., 2] * s
+    w = c
+    return Tensor.Stack((x, y, z, w), -1)           # ★ 返回 xyzw</code></pre>
+
+        <p>
+            半角是四元数的定义决定的，但工程后果很实际：<strong>绕单位阵转 360° 的四元数是 −1，不是 +1</strong>，
+            转满一圈回到同一个旋转，四元数却翻了符号。任何对四元数做<em>差分</em>或<em>数值平均</em>的代码
+            （算角速度、做数据增强的抖动、把两帧四元数取均值）都得先对齐符号，
+            否则均值会朝 0 塌、差分会在某帧突然爆出一个巨大的数。
+            <code>Quaternion.ToAngleAxis</code>（<code>:54-63</code>）的源码里就挂着作者自己写的
+            <code># This may be buggy</code> 注释——这等于官方劝退：不要依赖这条回退路径。
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Quaternion.py（第 17-27 行，Euler 全文）
+def Euler(*values):
+    if len(values) == 0:
+        print("Did not provide any values")
+    if len(values) == 1:
+        angles = Tensor.Create(values[0])
+    if len(values) == 3:
+        angles = Tensor.Create(values)
+    x = RotationX(angles[..., 0])
+    y = RotationY(angles[..., 1])
+    z = RotationZ(angles[..., 2])
+    return Multiply(y, Multiply(x, z))              # ★ qy ∘ (qx ∘ qz)</code></pre>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Rotation.py（第 22-47 行，Euler 全文，省略中间行）
+def Euler(*values):
+    """Create Y-X-Z rotation matrices from Euler angles in degrees."""
+    if len(values) == 1:
+        angles = values[0]
+        if not hasattr(angles, "shape"):
+            angles = Tensor.Create(angles)
+    elif len(values) == 3:
+        angles = Tensor.Transpose(Tensor.Create(values))
+    else:
+        raise ValueError("Euler expects one XYZ tensor or three angle values")
+    radians = Tensor.Deg2Rad(angles)
+    x, y, z = radians[..., 0], radians[..., 1], radians[..., 2]
+    cx, sx = Tensor.Cos(x), Tensor.Sin(x)
+    ...
+    row0 = Tensor.Stack((cy * cz + sx * sy * sz, -cy * sz + sx * sy * cz, cx * sy), axis=-1)
+    ...</code></pre>
+
+        <div class="definition">
+            <h4>两套独立实现给出的是同一个旋转</h4>
+            <p>
+                这两处 <code>Euler</code> 没有任何一行代码共享：一个把三个 <code>AngleAxis</code> 四元数连乘，
+                一个把 <code>Ry @ Rx @ Rz</code> 的解析式<em>直接写死成 9 个元素</em>。
+                把矩阵展开核对：<code>Rotation.Euler</code> 的 <code>row0 = (cy·cz + sx·sy·sz, −cy·sz + sx·sy·cz, cx·sy)</code>、
+                <code>row1 = (cx·sz, cx·cz, −sx)</code> 正是 <code>Ry @ Rx @ Rz</code> 的第一、第二行；
+                而 <code>Quaternion.Euler</code> 的 <code>Multiply(y, Multiply(x, z))</code> 按 Hamilton 积对应的矩阵乘法，
+                同样给出 <code>Ry @ Rx @ Rz</code>。<strong>两者在数值上一致</strong>（差在浮点噪声量级），
+                都读作「先转 Z，再 X，再 Y」，角度的分量序都是 <code>(x, y, z)</code>。
+            </p>
+            <p>
+                真正<em>不一致</em>的是参数处理，这才是陷阱：<code>Rotation.Euler</code> 参数个数不对会
+                <code>raise ValueError</code>；<code>Quaternion.Euler</code> 传 0 个只打印一行字然后返回 <code>None</code>，
+                传 2 个则 <code>angles</code> 根本没被赋值，抛一个和欧拉角毫不相干的 <code>NameError</code>。
+                同一个错误输入，一边给你清晰的异常，一边给你两行莫名其妙的日志。
+            </p>
+        </div>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Quaternion.py（第 127-139 行，FromMatrix 文档节选）
+def FromMatrix(R):
+    """Convert rotation matrix to quaternion (x, y, z, w) using Shepperd's method.
+
+    Picks the largest of the four candidate magnitudes ... as the pivot,
+    computes that component from sqrt, and derives the remaining three from
+    off-diagonal sums/differences. This avoids the sign(0) failure
+    of the naive formulation (e.g. for 180-degree rotations) and is
+    numerically stable across the full range of valid rotation matrices.
+    """</code></pre>
+
+        <div class="definition">
+            <h4>Shepperd 方法：为什么不用教科书公式</h4>
+            <p>
+                教科书做法是 <code>w = sqrt(1 + r00 + r11 + r22) / 2</code>，再除以 <code>4w</code> 解出虚部。
+                旋转接近 180° 时迹接近 −1，<code>w ≈ 0</code>，那次除法把浮点噪声放大成垃圾，
+                极端情况下 <code>sqrt</code> 里出现负数直接 NaN。
+                Shepperd 的做法是先比较四个候选量取最大的那个做基准，其余三个从副对角线的和与差得出——
+                永远不在小数上除法。动捕数据里 180° 转身、腿的反向摆动都正好踩在原奇点上，
+                所以「矩阵回退成四元数」（存 npz、导 GLB）时不会在少数几帧炸出 NaN。
+                顺带一条：<code>FromTo</code>（<code>:209-248</code>）单独处理 <code>u</code> 与 <code>v</code> 反向平行的分支，
+                因为「把 u 转到 v」的最短旋转在反平行时<em>轴不确定</em>——旋转轴必须从外部另找一个，
+                这正是那个分支存在的原因。它是骨骼对准目标方向的基本构件。
+            </p>
+        </div>
+
+        <h2><code>Tensor.py</code>：两个后端、一台设备与三处静默回退</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Tensor.py（第 13-27 行，节选）
+class Backend(Enum):
+    NumPy = 0
+    PyTorch = 1
+
+class Device(Enum):
+    CPU = -1
+    GPU1 = 0          # 枚举值就是 CUDA 的序号
+    GPU2 = 1
+    ...
+
+TensorDevice = Device.GPU1 if torch.cuda.is_available() else Device.CPU
+TensorBackend = Backend.NumPy        # ★ 默认后端是 NumPy</code></pre>
+
+        <p>
+            关键结论一句话：<strong>整个数学层默认在 NumPy 上跑，GPU 只出现在神经网络内部</strong>。
+            <code>GetBackend</code>（<code>Tensor.py:40-52</code>）按 <code>isinstance</code> 判断类型，每个函数内部再分支；
+            跨后端搬运走 <code>ToBackend</code>（<code>:55-65</code>），它在 NumPy 分支做 <code>detach().cpu().numpy()</code>、
+            在 PyTorch 分支做 <code>from_numpy</code> 之后再过 <code>ToDevice</code>。
+            这一层有两个默认并不在同一台设备上：<code>Device</code> 默认 GPU1（0 号卡），<code>TensorBackend</code> 默认 NumPy——这是设计而非疏漏。
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A["动捕 npz / GLB"] --> B["Motion.Frames<br/>NumPy [F, J, 4, 4]"]
+    B --> C["数学层：Transform / Rotation / Spline<br/>全程 NumPy"]
+    C --> D["特征数组<br/>NumPy"]
+    D --> E["ToPyTorch / ToBackend<br/>Tensor.py:55-65"]
+    E --> F["网络 forward + backward<br/>torch, Device.GPU1 = cuda:0"]
+    F --> G["output.detach().cpu().numpy()"]
+    G --> H["ReadTensor 解码 → DeltaXZ / Look"]
+    H --> I["Scene / Skeleton 写回姿态<br/>NumPy"]
+    I --> C
+    G -.->|"需要可微时不落地"| F
+</pre>
+            <figcaption>边界只穿越两次：进网络前转 torch、出网络后转回 NumPy。可微几何损失那一章的特殊之处，就是把中间那条「出网络」的边暂时取消，让梯度一路传到姿态本身</figcaption>
+        </figure>
+
+        <div class="callout callout-warning">
+            <strong>三处静默回退，都是「不报错但结果不对」型</strong>：
+            <ul>
+                <li><code>GetBackend</code>（<code>Tensor.py:40-52</code>）里对未知类型的 <code>raise</code> 是被注释掉的，
+                    它<em>静默返回 NumPy</em>。你把一个 JAX 数组或者一个列表混进来，得到的不是异常，而是「被当成 NumPy」的后续行为。</li>
+                <li><code>ToDevice</code>（<code>:78-84</code>）里那句 <code>assert TensorDevice.value &lt; torch.cuda.device_count()</code>
+                    会在卡序号越界时炸；多卡机器上想指定别的卡，调 <code>SetDevice</code>，别改默认值。</li>
+                <li><code>RandomUniform</code>（<code>:218-227</code>）只实现了 NumPy 分支，PyTorch 分支只 print
+                    「not yet implemented」然后 <strong>返回 None</strong>。随机增强一律在 NumPy 侧做，
+                    否则你会在下一个 <code>tensor.shape</code> 上收到 <code>AttributeError: 'NoneType'</code>。</li>
+            </ul>
+        </div>
+
+        <p>
+            另外记两个数值口径：<code>EPS = 1e-5</code>（<code>Tensor.py:10</code>）比 <code>np.finfo(float32).eps</code> 大了两个数量级，
+            它是所有 <code>Normalize</code> / <code>ClampMagnitude</code> 的分母下限；
+            <code>Gaussian</code>（<code>:531-553</code>）自己实现了 Box-Muller 之类的采样，两个后端各一份，
+            所以「同一 seed 下 NumPy 与 torch 噪声不同」是预期行为，不要拿它去做可复现实验的对照。
+        </p>
+
+        <h2>样条：位置走 Catmull-Rom，旋转走「轴插值 + Look」</h2>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Spline.py（第 6-33 行，节选）
+def _CatmullRom(positions, percentages):
+    positions = Tensor.Create(positions).reshape(-1, 3)     # ★ 打平成一串 3 维点
+    percentages = Tensor.Clamp(Tensor.Create(percentages).reshape(-1), 0.0, 1.0)
+    count = positions.shape[0]
+    if count == 0:
+        return Tensor.Zeros(percentages.shape[0], 3)
+    if count == 1:
+        return Tensor.Repeat(positions[:1], percentages.shape[0], 0)
+    padded = Tensor.Concat((positions[:1], positions, positions[-1:]), axis=0)
+    num_sections = padded.shape[0] - 3          # N 个点 → N-1 段
+    scaled = percentages * float(num_sections)
+    cur_point = Tensor.ToInt(Tensor.Minimum(scaled, float(num_sections - 1)))
+    t = (scaled - Tensor.Create(cur_point)).reshape(-1, 1)
+    p0, p1, p2, p3 = padded[cur_point], padded[cur_point + 1], padded[cur_point + 2], padded[cur_point + 3]</code></pre>
+
+        <p>
+            这是<strong>uniform Catmull-Rom</strong>，不是贝塞尔。三个要点全部来自上面这段：
+            控制点<em>就是</em>曲线经过的点（插值性质）；首尾各复制一次凑出 ghost point，
+            让第一段和最后段也有 <code>p0..p3</code> 四个邻居；<code>percentages</code> 是数组，
+            所以一批采样点走同一次调用，没有 Python 循环。展开后的公式就是标准的 0.5 三次式：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Spline.py（第 28-33 行）
+    return 0.5 * (
+        2.0 * p1
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+    )</code></pre>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Spline.py（第 35-41 行）
+def _Percentages(resolution):
+    resolution = int(resolution)
+    if resolution &lt; 1:
+        raise ValueError("resolution must be &gt;= 1")
+    if resolution == 1:
+        return Tensor.Create([0.0])
+    return Tensor.LinSpace(0.0, 1.0, resolution, axis=-1)</code></pre>
+
+        <p>
+            <code>resolution == 1</code> 的特判是给 <code>LinSpace</code> 兜底；真正的边界处理藏在
+            <code>Minimum(scaled, num_sections - 1)</code>：<code>percentage == 1.0</code> 落在最后一段的 <code>t = 1</code>，而不是新开一段。
+        </p>
+
+        <p>这张图把 ghost point 与段号对应关系画清楚，它是端点附近行为异常的根源：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 300" role="img" aria-label="Catmull-Rom 端点 ghost point 示意：四个控制点首尾各复制一次得到 6 个 padded 点，三段曲线段，每段取样需要连续四个 padded 邻居；最后一段的 cur_point 被 Minimum 钳到 num_sections-1">
+                <text x="150" y="24" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">原始控制点</text>
+                <text x="600" y="24" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">padded 索引</text>
+                <path d="M60,150 C130,60 210,60 280,150" fill="none" stroke="var(--primary)" stroke-width="2.5"/>
+                <path d="M280,150 C350,240 430,240 500,150" fill="none" stroke="var(--primary)" stroke-width="2.5"/>
+                <circle cx="60" cy="150" r="8" fill="var(--danger)"/>
+                <circle cx="280" cy="150" r="8" fill="var(--danger)"/>
+                <circle cx="500" cy="150" r="8" fill="var(--danger)"/>
+                <text x="52" y="180" fill="var(--text-strong)" font-size="12">P0</text>
+                <text x="272" y="180" fill="var(--text-strong)" font-size="12">P1</text>
+                <text x="492" y="180" fill="var(--text-strong)" font-size="12">P2</text>
+                <text x="170" y="105" fill="var(--text-muted)" font-size="11.5">段 0：t 从 0→1</text>
+                <text x="380" y="220" fill="var(--text-muted)" font-size="11.5">段 1</text>
+
+                <g font-size="12">
+                    <rect x="600" y="56" width="70" height="34" rx="6" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="635" y="78" text-anchor="middle" fill="var(--text-muted)">0: P0'</text>
+                    <rect x="600" y="94" width="70" height="34" rx="6" fill="var(--primary)" fill-opacity="0.2" stroke="var(--primary)"/>
+                    <text x="635" y="116" text-anchor="middle" fill="var(--text-strong)">1: P0</text>
+                    <rect x="600" y="132" width="70" height="34" rx="6" fill="var(--primary)" fill-opacity="0.2" stroke="var(--primary)"/>
+                    <text x="635" y="154" text-anchor="middle" fill="var(--text-strong)">2: P1</text>
+                    <rect x="600" y="170" width="70" height="34" rx="6" fill="var(--primary)" fill-opacity="0.2" stroke="var(--primary)"/>
+                    <text x="635" y="192" text-anchor="middle" fill="var(--text-strong)">3: P2</text>
+                    <rect x="600" y="208" width="70" height="34" rx="6" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="635" y="230" text-anchor="middle" fill="var(--text-muted)">4: P2'</text>
+                </g>
+                <text x="690" y="76" fill="var(--text-muted)" font-size="12">positions[:1] 复制首点 —— ghost，只影响起点切线</text>
+                <text x="690" y="118" fill="var(--text-muted)" font-size="12">段 0 取 p0..p3 = padded[0..3]</text>
+                <text x="690" y="156" fill="var(--text-muted)" font-size="12">段 1 取 padded[1..4]</text>
+                <text x="690" y="228" fill="var(--text-muted)" font-size="12">positions[-1:] 复制尾点 —— ghost</text>
+                <text x="60" y="256" fill="var(--text-muted)" font-size="12.5">num_sections = 5 - 3 = 2，正好等于控制点数减一；起点处曲线切线 = 0.5·(P1 - P0')，</text>
+                <text x="60" y="276" fill="var(--text-muted)" font-size="12.5">而 P0' = P0，所以端点切线退化成 0.5·(P1 - P0)：端点段比中间段「软」，这是 padding 方案的固有偏差。</text>
+            </svg>
+            <figcaption>ghost point 让端点也能凑出四个邻居，代价是端点切线被压缩、曲率不连续。想让端点更硬，就在真实控制点外侧多补一个「延伸点」而不是复制</figcaption>
+        </figure>
+
+        <p>
+            旋转部分才是这一节真正值得注意的地方，因为它<em>不是 slerp</em>：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Spline.py（第 49-55 行；批版本第 82-89 行）
+def GetPointOnSplineRotation(rotations, percentage):
+    forwards = Rotation.GetAxisZ(rotations)      # 取前轴列
+    ups = Rotation.GetAxisY(rotations)           # 取上轴列
+    return Rotation.Look(
+        Vector3.Normalize(GetPointOnSpline(forwards, percentage)),
+        Vector3.Normalize(GetPointOnSpline(ups, percentage)),
+    )
+
+def GetPointOnSplineTransform(transforms, percentage):   # 第 62-66 行
+    return Transform.TR(
+        GetPointOnSpline(Transform.GetPosition(transforms), percentage),
+        GetPointOnSplineRotation(Transform.GetRotation(transforms), percentage),
+    )</code></pre>
+
+        <p>
+            做法是把前轴和上轴当成两串普通向量，各自 Catmull-Rom，最后用 <code>Look</code> 重新正交化拼回矩阵。
+            好处非常具体：「轴连续 → 姿态连续」，实现只复用一个已有工具，而且
+            <em>自动保持右手正交系</em>，不需要任何归一化后处理。
+            它够用是因为控制点足够密——相邻两点的轴向量夹角小时，线性插值后的方向就是正确方向，
+            <code>Look</code> 的正交化只补掉微小的长度误差。
+        </p>
+
+        <div class="callout callout-danger">
+            <strong>它什么时候塌：</strong>三种情形。
+            <ul>
+                <li><strong>相邻关键帧转角接近 180°</strong>：前轴与上轴各自走向退化（几乎平行或反向），
+                    <code>Look</code> 里 <code>Cross(y, z)</code> 得到接近零的向量，右轴方向由浮点噪声决定，姿态<em>突然翻面</em>。
+                    路径急转弯处最明显。</li>
+                <li><strong>控制点稀疏</strong>：两点之间转角本身很大，轴向量在中途穿近零向量，
+                    <code>Normalize</code> 撞上 <code>EPS = 1e-5</code> 的下限，朝向打转。</li>
+                <li><strong>你给的不是列向量的语义</strong>：由于 <code>_CatmullRom</code> 一进来就
+                    <code>reshape(-1, 3)</code>，任何 <code>[B, N, 3]</code> 的批量输入会被<em>压平成 [B·N, 3]</em>。
+                    把一批角色的朝向一起丢进 <code>GetPointOnSpline</code>，得到的是把两串点串成一串的曲线。
+                    这条是硬性限制：样条是「单条曲线」的工具，不是批量工具。</li>
+            </ul>
+            想要严格球面插值，请用 <code>Tensor.Interpolate</code>（<code>:588-589</code>）之外的 slerp 路径
+            或者 <code>Vector3.Slerp</code>（<code>Vector3.py:84</code>），但注意仓库里没有任何样条代码走这条路。
+        </div>
+
+        <h2>插值族：全都是「线性插值 + 正交化投影」</h2>
+
+        <p>
+            <code>Transform.Interpolate</code>（<code>Transform.py:175-178</code>）只做一件事：位置块线性插值，旋转块交给
+            <code>Rotation.Interpolate</code>（<code>Rotation.py:131-134</code>），后者再交给 <code>Rotation.Normalize</code>（<code>:173-186</code>）。
+            <code>Normalize</code> 的实现里，Option 1 走的是 <code>Look</code>（取前轴与上轴重正交化），
+            另外两个候选——SVD 与四元数——都被注释掉了。
+            也就是说投影是「便宜的那一种」，不是最优正交投影。
+            工程后果：小角度混合与帧间平滑没问题；<strong>接近 180° 的转身过渡不要用 <code>Interpolate</code></strong>，
+            中途姿态会被压扁（三轴同时缩向零再被 <code>Look</code> 拉回来，视觉上像骨架塌了一下）。
+        </p>
+
+        <p>
+            <code>Rotation.Angle(a, b)</code>（<code>Rotation.py:107-113</code>）的三步——先相对化
+            （<code>Multiply(Inverse(a), b)</code>）、再由迹反解、再把余弦夹到 <code>[-1, 1]</code>——是写旋转损失的起手式。
+            返回的也是<em>度</em>。
+            <code>Clamp</code> 那一手不是防御性编程的装饰：浮点误差让迹略微越过 3 时，
+            <code>acos(1.0000001)</code> 直接返回 NaN，而 NaN 一旦进入 loss，一次反向传播就把整个权重污染掉。
+            同理，<code>Transform.Mean</code>（<code>:186-189</code>）均值化的旋转会朝单位阵<em>收缩</em>——
+            它适合用来做数据集统计，不适合当作「平均姿态」去驱动角色。
+        </p>
+
+        <p>
+            帧率无关的平滑走另一条路：<code>Tensor.InterpolateDt</code>（<code>Tensor.py:616-622</code>）
+            与 <code>Vector3.LerpDt</code>（<code>Vector3.py:75</code>）用 <code>1 - exp(-dt · rate)</code> 作为插值权重。
+            区别在于「每帧固定权重」在掉帧时会让收敛速度随帧率变化，
+            而指数形式保证<em>单位时间内收敛比例一致</em>。实时控制器章节里所有跟随、平滑、朝向修正都走这一族；
+            <code>rate</code> 是「每秒收敛掉的比例」的量纲，写成 <code>0.1</code> 这种每帧权重的直觉值会慢得离谱。
+        </p>
+
+        <details>
+            <summary>排查思路：四元数没归一化 → 投影后轴向漂移</summary>
+            <div class="details-content">
+            <p><strong>症状</strong>：姿态带一个恒定的小偏角，而且偏角随混合次数累积。</p>
+            <p><strong>原因</strong>：非单位四元数 → <code>ToMatrix</code>（它会自己 <code>Normalize</code>，但如果你手写了矩阵公式、或者 <code>Multiply</code> 反复相乘累积了范数）→ 矩阵不正交 → <code>Rotation.Normalize</code> 用 <code>Look</code> 投影 → 投影<em>保留了误差最大的那一列方向</em>。</p>
+            <p><strong>三步定位</strong>：</p>
+            <ul>
+                <li>打印 <code>Tensor.Sum(q * q, -1)</code>，离 1 超过 <code>1e-3</code> 就是源头在四元数；</li>
+                <li>打印 <code>R @ Transpose(R) - Eye</code> 的范数，非零说明矩阵已离开正交群；</li>
+                <li>把 <code>Normalize</code> 单独跑一次：偏角消失说明是累积误差，偏角不变就回去查角度单位（第二节）而不是查归一化。</li>
+            </ul>
+            </div>
+        </details>
+
+        <h2>把样条 demo 跑起来：参数与调试模板</h2>
+
+        <p>
+            <code>Demos/SplineInterpolation/Program.py</code> 一共 97 行，是观察上面所有约定的最好地方。
+            默认值 <code>RESOLUTION = 30</code>、<code>PERCENTAGE = 0.5</code>（<code>:14-15</code>），
+            四个控制点在 <code>:20-46</code> 用 <code>Rotation.LookPlanar</code> 构造——
+            故意只用水平朝向，是为了先把俯仰噪声隔离掉，只观察 yaw 的插值行为。
+            两个滑杆在 <code>:53-58</code>：<code>GUI.Slider(0.78, 0.10, 0.20, 0.04, ...)</code> 控制百分比，
+            第二个 <code>GUI.Slider(0.78, 0.16, 0.20, 0.04, ..., integers=True)</code> 控制分辨率，
+            <code>integers=True</code> 保证你拖到 2 的时候真的得到 2。
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/SplineInterpolation/Program.py（第 60-82 行，节选）
+def Draw(self):
+    control = Transform.TR(
+        Tensor.Stack([p.GetPosition() for p in self.ControlPoints], axis=0),
+        Tensor.Stack([p.GetRotation() for p in self.ControlPoints], axis=0),
+    )
+    resolution = max(2, int(self.Resolution.GetValue()))
+    spline = Spline.GetPointsOnSplineTransform(control, resolution)
+    curve = Transform.GetPosition(Spline.GetPointsOnSplineTransform(control, max(resolution, 64)))
+    sample = Spline.GetPointOnSplineTransform(control, self.Percentage.GetValue())
+
+    AI4Animation.Draw.Cylinder(curve[:-1], curve[1:], 0.035, 0.035, color=AI4Animation.Color.GREEN)
+    AI4Animation.Draw.Sphere(Transform.GetPosition(spline), size=0.06, color=AI4Animation.Color.MAGENTA)
+    AI4Animation.Draw.Cube(Transform.GetPosition(sample), size=0.125, color=AI4Animation.Color.BLUE)
+    AI4Animation.Draw.Vector(Transform.GetPosition(sample), 0.5 * Transform.GetAxisZ(sample),
+                             color=AI4Animation.Color.MAGENTA)</code></pre>
+
+        <p>
+            这里有一个非常值得抄进你自己代码的写法：<strong>密集曲线用 <code>max(resolution, 64)</code>，
+            采样点用 <code>resolution</code></strong>。两者同屏，你就永远有一根「正确答案」当参照。
+            把 Resolution 从 64 拖到 2，洋红球会立刻偏离绿线，而洋红箭头（<code>GetAxisZ</code>，也就是前轴）
+            会先于位置抖动——因为朝向正是那个「轴插值 + Look」算出来的。
+            控制点本身在 <code>GUI</code>（<code>:84-88</code>）里逐个 <code>point.DrawHandle()</code>，
+            可以直接用 gizmo 拖；Catmull-Rom 的插值性质保证曲线一定穿过它们。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>看到的现象</th><th>最可能的约定错位</th><th>验证动作</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>箭头方向对了但姿态绕前轴自转</td><td class="td bad">只改了 <code>GetAxisZ</code>，<code>up</code> 列还是旧的</td><td>用 <code>Look(z, y)</code> 重建，不要手填列</td></tr>
+                <tr><td>位置沿曲线走，朝向在两点间突然翻面</td><td class="td bad">相邻控制点转角过大，轴插值退化</td><td>在中间补一个控制点，翻转即消失</td></tr>
+                <tr><td>拖到 resolution=2 时曲线消失或报 reshape 错</td><td class="td bad">批量维被 <code>reshape(-1, 3)</code> 压平</td><td>确认传进来的是 <code>[N, 3]</code> 而不是 <code>[B, N, 3]</code></td></tr>
+                <tr><td>角色不转身 / 随机漂</td><td class="td bad"><code>DeltaXZ</code> 第二格放了高度</td><td>打印增量矩阵左上 3×3 是否接近单位阵</td></tr>
+            </tbody>
+        </table>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>四层表示各有取舍：内部一律 3×3 与 4×4，<strong>四元数只做存储与交换</strong>，序是 <code>(x, y, z, w)</code>，实部在末位（<code>Quaternion.ToMatrix:101-105</code> 的注释就是出处）。</li>
+            <li>批量维永远在 <code>...</code> 里；<code>Tensor.Shapify</code>（<code>Tensor.py:115-126</code>）靠 <code>Unsqueeze</code> + <code>Repeat</code> 把单个对象铺成一批，<code>Transform.Identity(0)</code> 得到 <code>[0, 4, 4]</code> 是合法的空场景起点。</li>
+            <li>角度是度：三个 <code>Rotation.RotationX/Y/Z</code> 与两个 <code>Euler</code>、<code>Quaternion.AngleAxis</code> 内部才转弧度；弧度当度传 → 转得少 57.3 倍且<em>看起来在收敛</em>。</li>
+            <li>乘法方向：<code>TransformationTo(x, space) = space⁻¹ ∘ x</code>（剥出 space），<code>TransformationFrom = space ∘ x</code>（装进 space）。反了不会报错，只会让 IK 目标跟着手臂一起跑。</li>
+            <li>列即轴：col 0/1/2 = 右/上/前，前向取 +Z 对齐 glTF；特征里每骨 6 个数就是上轴与前轴，读回时 <code>Rotation.Look(z, y)</code> 重正交化重建；<code>Look</code> 在 up 与 forward 平行时退化。</li>
+            <li><code>DeltaXZ</code> 的三元组是 <code>(Δx, 偏航角, Δz)</code>，第二格是角度不是高度，用完才被抹 0；运行时控制器大量用它，错了损失曲线看不出来。</li>
+            <li><code>Quaternion.Euler</code> 与 <code>Rotation.Euler</code> 是两套独立实现，数值上都等于 <code>Ry·Rx·Rz</code>，<em>结果一致</em>；不一致的是参数校验——前者 0 个参数静默返回 None、2 个参数抛 NameError，后者抛 ValueError。</li>
+            <li>数学层默认 NumPy、设备默认 GPU1（cuda:0），后端与设备两个默认不同步是设计；<code>GetBackend</code> 未知类型静默回退、<code>RandomUniform</code> 的 PyTorch 分支返回 None，是两处需要背下来的坑。</li>
+            <li>样条是 uniform Catmull-Rom（控制点在曲线上、首尾复制 ghost point、<code>num_sections = N-1</code>），旋转用「轴插值 + Look」而非 slerp，转角接近 180° 或控制点稀疏时会塌；插值调试一律「密集真曲线 + 稀疏采样 + 前轴箭头」同屏。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://en.wikipedia.org/wiki/Catmull%E2%80%93Rom_spline" target="_blank">Catmull–Rom spline</a> — 与本章 0.5 三次式对照的教科书推导</li>
+                <li>Shepperd, L. K. (1978). <em>Converting a Rotation Matrix into a Quaternion and into Euler Angles</em>, NASA JPL — <code>FromMatrix</code> 文档字符串里点名的方法</li>
+                <li><a href="https://www.khronos.org/gltf/" target="_blank">glTF 规范</a> — 四元数 <code>(x, y, z, w)</code> 序与「+Z 前向」的来源</li>
+                <li>第 02 章「运动数据与世界矩阵」：Unity 侧的同一套约定，对照读能确认你是理解了而不是记住了</li>
+            </ul>
+        </div>
+
+        <p>
+            地基有了：知道数组里每个 <code>[4, 4]</code> 是什么、怎么组合、怎么插。
+            下一章把它装进运行时——场景如何用一个大数组持有所有实体、
+            实体的「父动子随」如何用一次广播而不是递归完成、以及组件的五个回调各自在什么时刻被调用。
+            那里出现的第一行代码，就是本章讲过的 <code>Transform.Identity(0)</code>。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="02-运动数据与世界矩阵.html">← 上一章：运动数据与世界矩阵</a>
+            <a href="04-场景与运行时实体组件与绘制.html">下一章：场景与运行时、实体组件与绘制 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

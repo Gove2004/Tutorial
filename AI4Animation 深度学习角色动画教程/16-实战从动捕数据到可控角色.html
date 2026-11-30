@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>实战：从动捕数据到可控角色的完整流程 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="15-实时角色控制器.html">← 上一章</a>
+        <a href="17-排错手册与性能剖析.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>实战：从一份动捕文件到可控角色</h1>
+
+        <p class="intro">
+            前十五章把零件逐个拆开讲完了。这一章不引入任何新概念，只做一件事：
+            <strong>拿一份你自己的动捕文件，把它一路推到「能用键盘控制的角色」</strong>。
+            每一步都对应仓库里真实存在的文件或命令，跑不通时你知道该回头改哪一层。
+        </p>
+
+        <h2>本章要交付什么</h2>
+
+        <p>
+            交付物是一个角色 + 一个权重 + 一条你亲手走通的路径：输入方向控制，角色用<em>你的数据</em>训出来的步态走路。
+            之所以把整条路放在一章里讲，是因为这套框架的失败模式几乎都是<em>跨步骤</em>的——
+            第 4 步少写一个模块，症状要到第 6 步才以「脚在打滑」的形式暴露出来。单看某一层，你永远对不上号。
+        </p>
+
+        <div class="definition">
+            <h4>验收标准（先写下，再开工）</h4>
+            <p>
+                三条能在屏幕前直接判定的标准：一是角色按你的数据比例站对（不是巨人和侏儒）；
+               二是给定方向时脚步与躯干节奏一致，没有「原地跑」；
+               三是松开控制输入后能稳定收敛回静止姿态，而不是持续抖动。
+               这三条对应本章 Step 3、Step 5、Step 7，任何一条不满足都不要继续加网络层数。
+            </p>
+        </div>
+
+        <div class="callout callout-info">
+            <div class="callout-title">时间预算</div>
+            <p>
+                纯 CPU 机器：环境 0.5 小时、导入与肉眼看数据 1 小时、特征定义 2-4 小时（最容易反复）、
+                训练 2-6 小时（挂机）、接控制器 1 小时、验收与回查 1 小时。
+                合计一个周末。若你在第 4 步就投进去一整天，多半是数据本身没看过。
+            </p>
+        </div>
+
+        <div class="callout callout-warning">
+            <div class="callout-title">Git Bash 与 PowerShell 的差别</div>
+            <p>
+                本章命令按 Git Bash 书写。两处会咬人：路径分隔符（PowerShell 里 <code>./</code> 前缀不解析，得写 <code>.\</code>）；
+                以及可执行命令 <code>convert</code>（由 <code>setup.py:14-18</code> 的 <code>console_scripts</code> 生成）
+                只有把包装进<em>当前这个</em>解释器后才存在。两个 shell 指向的 Python 经常不是同一个，
+                于是「命令找不到」在 PowerShell 里出现、在 Git Bash 里正常，或反之。
+            </p>
+        </div>
+
+        <div class="callout callout-danger">
+            <div class="callout-title">许可红线，先看再抄</div>
+            <p>
+                仓库 <code>LICENSE</code> 是 CC BY-NC 4.0（README 的 License 一节写明），
+                而重写版多数源文件头部还挂着 <code>(c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.</code>
+                ——本章节选的 <code>Demos/AI/SequencePrediction/Program.py:1</code> 就是这种头部。
+                结论：练习请用公开的学术动捕数据，别把这些代码用于任何商用，也别把它贴到公开仓库或论坛里。
+            </p>
+        </div>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 1000 250" role="img" aria-label="从动捕文件到可控角色的七段流水线">
+                <text x="20" y="24" fill="var(--text-strong)" font-size="15">七段流水线：每段产出一个可检查的中间物</text>
+                <g font-size="13" text-anchor="middle">
+                    <rect x="20" y="50" width="118" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                    <text x="79" y="72" fill="var(--text-strong)">.bvh / .glb / .fbx</text>
+                    <text x="79" y="90" fill="var(--text-muted)">Step 1 原始数据</text>
+
+                    <rect x="168" y="50" width="118" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                    <text x="227" y="72" fill="var(--text-strong)">.npz</text>
+                    <text x="227" y="90" fill="var(--text-muted)">Step 2 世界矩阵</text>
+
+                    <rect x="316" y="50" width="118" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--danger)" stroke-width="2"/>
+                    <text x="375" y="72" fill="var(--text-strong)">特征</text>
+                    <text x="375" y="90" fill="var(--text-muted)">Step 4 模块拼接</text>
+
+                    <rect x="464" y="50" width="118" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                    <text x="523" y="72" fill="var(--text-strong)">训练</text>
+                    <text x="523" y="90" fill="var(--text-muted)">Step 5 sampler</text>
+
+                    <rect x="612" y="50" width="118" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                    <text x="671" y="72" fill="var(--text-strong)">.pt 权重</text>
+                    <text x="671" y="90" fill="var(--text-muted)">Step 5 产物</text>
+
+                    <rect x="760" y="50" width="118" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                    <text x="819" y="72" fill="var(--text-strong)">推理循环</text>
+                    <text x="819" y="90" fill="var(--text-muted)">Step 6 Actor</text>
+
+                    <rect x="888" y="50" width="92" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                    <text x="934" y="72" fill="var(--text-strong)">画面</text>
+                    <text x="934" y="90" fill="var(--text-muted)">Step 7</text>
+                </g>
+                <g stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="none">
+                    <path d="M138 76 H168"/>
+                    <path d="M286 76 H316"/>
+                    <path d="M434 76 H464"/>
+                    <path d="M582 76 H612"/>
+                    <path d="M730 76 H760"/>
+                    <path d="M878 76 H888"/>
+                </g>
+                <g font-size="12" fill="var(--text-muted)">
+                    <text x="20" y="140">对应入口：</text>
+                    <text x="90" y="140">Demos/MotionImport/{BVH,GLB,FBX}/Program.py</text>
+                    <text x="90" y="158">convert --input_dir ... --output_dir ...（README.md:115-117）</text>
+                    <text x="90" y="176">Dataset(directory, modules=[...], max_files=...)（Dataset.py:18）</text>
+                    <text x="90" y="194">Demos/AI/SequencePrediction/Program.py（DataSampler + CosineAnnealingOptimizer）</text>
+                    <text x="90" y="212">Demos/Locomotion/Biped/Program.py（torch.load Network.pt / PostProcessor.pt）</text>
+                </g>
+                <rect x="316" y="50" width="118" height="52" rx="8" fill="none" stroke="var(--danger)" stroke-width="1" stroke-dasharray="4 3"/>
+                <text x="316" y="232" fill="var(--danger)" font-size="12">红框＝返工最多的一段：特征定义写错，训练再久也救不回来</text>
+            </svg>
+            <figcaption>图 1：七段流水线。每段都留下一个可以单独打开、单独检查的文件，这是本章能「分段验收」的前提。</figcaption>
+        </figure>
+
+        <p>
+            注意第 4 段被标成红色。这条路上最贵的不是训练时长，而是「特征定义」——
+            训练至少会告诉你 loss 不动，而特征定义错了，loss 会<em>漂亮地下降</em>，直到第 6 步你才在屏幕上看到脚在滑。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 1000 230" role="img" aria-label="各工序的典型耗时与返工概率">
+                <text x="20" y="24" fill="var(--text-strong)" font-size="15">典型耗时（小时，示例估计，不是仓库实测）</text>
+                <g stroke="var(--border)" stroke-width="1">
+                    <path d="M150 40 V200"/><path d="M350 40 V200"/><path d="M550 40 V200"/><path d="M750 40 V200"/><path d="M950 40 V200"/>
+                </g>
+                <g font-size="12" fill="var(--text-muted)">
+                    <text x="150" y="216" text-anchor="middle">2</text>
+                    <text x="350" y="216" text-anchor="middle">4</text>
+                    <text x="550" y="216" text-anchor="middle">6</text>
+                    <text x="750" y="216" text-anchor="middle">8</text>
+                </g>
+                <g font-size="12.5">
+                    <text x="20" y="58" fill="var(--text-strong)">Step 1 环境</text>
+                    <rect x="150" y="46" width="50" height="16" fill="var(--primary)" opacity="0.75"/>
+                    <text x="20" y="83" fill="var(--text-strong)">Step 2 导入转换</text>
+                    <rect x="150" y="71" width="100" height="16" fill="var(--primary)" opacity="0.75"/>
+                    <text x="20" y="108" fill="var(--text-strong)">Step 3 肉眼看</text>
+                    <rect x="150" y="96" width="75" height="16" fill="var(--primary)" opacity="0.75"/>
+                    <text x="20" y="133" fill="var(--text-strong)">Step 4 定特征</text>
+                    <rect x="150" y="121" width="300" height="16" fill="var(--danger)" opacity="0.8"/>
+                    <text x="20" y="158" fill="var(--text-strong)">Step 5 训练</text>
+                    <rect x="150" y="146" width="700" height="16" fill="var(--primary)" opacity="0.45"/>
+                    <text x="20" y="183" fill="var(--text-strong)">Step 6+7 接入与验收</text>
+                    <rect x="150" y="171" width="150" height="16" fill="var(--callout-tip-bar)" opacity="0.85"/>
+                </g>
+                <text x="860" y="158" fill="var(--text-muted)" font-size="11.5">挂机，不占人</text>
+            </svg>
+            <figcaption>图 2：Step 5 最长但不占人手；Step 4 是既费人又最容易推倒重来的那一段。红＝人工返工热点，蓝＝一次过。</figcaption>
+        </figure>
+
+        <h2>Step 1　环境与数据就位</h2>
+
+        <p>
+            环境这一步跳过的人最多，然后在 Step 5 抱怨「训练打不开」。仓库对环境的硬性要求只写在 <code>setup.py</code> 里，
+            逐条抄出来如下。
+        </p>
+
+        <pre><code class="language-bash"># 都在仓库根 E:/Projects/Study/AI4AnimationPy 下执行
+# 1) 解释器版本（setup.py:19 要求 3.12.12 及以上）
+py -3.12 -c "import sys; print(sys.version)"
+
+# 2) 确认 pip 服务的到底是哪个解释器
+py -3.12 -m pip --version</code></pre>
+
+        <pre><code class="language-bash"># 3) 把包装进这个解释器（setup.py:20-36 列了精确版本）
+py -3.12 -m pip install .
+
+# 4) 验证导入路径，并确认 console script 生成了
+py -3.12 -c "import ai4animation; print(ai4animation.__file__)"
+which convert</code></pre>
+
+        <div class="callout callout-warning">
+            <div class="callout-title">WSL 里的 <code>pip</code> 会串门</div>
+            <p>
+                如果在 WSL 终端里裸敲 <code>pip</code>，<code>which pip</code> 有可能解析到 Windows 侧的 pip
+                （Windows 的 <code>PATH</code> 被 <code>appendWindowsPath</code> 灌进了 WSL）。
+                典型现象是「明明装了，<code>import</code> 却报不存在」，或安装时冒出一串 <code>win32</code> 轮子。
+                规避办法是让解释器显式接管：<code>python3.12 -m pip install .</code>（Linux 侧）或 <code>py -3.12 -m pip install .</code>（Windows 侧），
+                并且始终用同一个前缀跑 demo。这一条是通用 Python/WSL 建议，不是仓库内容；
+                真要隔离，用一个 venv 或 conda 环境，别和系统 Python 混。
+            </p>
+        </div>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>依赖（setup.py:20-36 精确锁定）</th><th>为什么钉死</th><th>踩坑表现</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>numpy==1.26.4</code></td> <td>torch 二进制的 ABI 与 numpy 主版本强相关</td> <td class="bad">升过 numpy 后 <code>import torch</code> 报 <code>_ARRAY_API not found</code>，整套训练链崩</td></tr>
+                <tr><td><code>raylib==5.5</code></td> <td>所有 STANDALONE demo 的窗口与绘制后端</td> <td class="bad">无窗口机器（CI、纯 SSH）上直接崩，必须换 HEADLESS/MANUAL 思路</td></tr>
+                <tr><td><code>pygltflib==1.16.5</code></td> <td>GLB 读写（<code>Import/GLBImporter.py</code>、<code>Export/</code>）</td> <td class="good">只影响导入导出，装不上也能跑 BVH 路线</td></tr>
+                <tr><td><code>pyscreenrec==0.6</code></td> <td>仅录制屏幕时用到</td> <td class="good">平时忽略；安装失败可以先把录制需求放一边</td></tr>
+                <tr><td><code>torch&gt;=2.0.0</code>、<code>scipy</code>、<code>matplotlib</code>、<code>scikit-learn</code>、<code>einops</code>、<code>tqdm</code>、<code>pyyaml</code>、<code>sounddevice/soundfile</code></td> <td>训练、绘图、聚类式码本、音频相关模块</td> <td class="good">CPU 版 torch 就够本章用；GPU 只是把 Step 5 的挂机时间换短</td></tr>
+            </tbody>
+        </table>
+
+        <h3>数据选哪一份</h3>
+
+        <p>
+            README 的公开数据集一节列了几组可直接下载的动作库与角色：Cranberry（FBX 与 GLB）、
+            100Style retargeted / LaFan / lafan1-resolved / ZeroEggs / Motorica（Geno，BVH 或 FBX）、
+            NSM（Anubis，BVH）、MANN（Dog，BVH）。本章默认走 <strong>Geno + BVH</strong>，理由不是偏好，是代码事实：
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（节选，签名逐一核对过）
+@classmethod
+def LoadFromBVH(cls, absolute_path, names=None, scale=1.0, operation=None): ...
+
+@classmethod
+def LoadFromGLB(cls, absolute_path, names=None, scale=1.0, operation=None): ...
+# Motion.py:291 处 scale 上标着 TODO: not yet supported
+
+@classmethod
+def LoadFromFBX(cls, absolute_path, names=None, scale=1.0, operation=None): ...
+# Motion.py:321 处同样标着 TODO: not yet supported</code></pre>
+
+        <p>
+            也就是说：<strong>只有 BVH 路线能靠 <code>scale</code> 一个参数把厘米单位拉回米</strong>
+            （动捕文件几乎都存厘米，README 的示例也写的是 <code>scale=0.01</code>，见 README.md:104-111）。
+            用 GLB/FBX 起步，比例错了你只能回头改建模软件里的导出设置，或者在 Step 3 才发现角色「高 170 米」。
+            这就是 BVH 放前面的原因。
+        </p>
+
+        <p>
+            角色资产在 <code>Demos/_ASSETS_/</code> 下，实际内容比想象得少——三个目录，每个都只有模型文件加一份骨架定义：
+        </p>
+
+        <pre><code class="language-bash">ls Demos/_ASSETS_/Cranberry   Demos/_ASSETS_/Geno   Demos/_ASSETS_/Quadruped
+# Cranberry :  Definitions.py  Model.fbx  Model.glb  Motions/
+# Geno      :  Definitions.py  Model.fbx  Model.glb  Motions/
+# Quadruped :  Definitions.py  Dog.fbx  Dog.glb  Wolf.fbx  Wolf.glb  Motions/</code></pre>
+
+        <p>
+            两点值得记住。一是 <code>Quadruped</code> 里有 <code>Dog</code> 与 <code>Wolf</code> 两套模型、<em>没有</em> <code>Model.*</code> 这个统一名字，
+            直接把双足 demo 的路径抄过去必然报文件不存在。二是每个目录的 <code>Definitions.py</code> 才是骨架契约：
+            demo 一律通过 <code>Utility.LoadModule</code> 读它，再取 <code>Definitions.FULL_BODY_NAMES</code>
+            （如 <code>Demos/MotionImport/BVH/Program.py:12-14</code>）。动捕数据用哪套命名，就得配哪份 <code>Definitions.py</code>。
+        </p>
+
+        <h2>Step 2　导入与转换：把动捕变成 npz</h2>
+
+        <p>
+            这一步的唯一目标是产出 <code>.npz</code>。原因是 <code>Dataset</code> 只认 npz：
+            <code>Dataset(directory, modules=None, operation=None, max_files=None)</code>（<code>Dataset.py:18</code>）
+            会递归扫目录找 npz 文件（同文件 :23 的注释就写着这件事），你喂它 .bvh 它不会报错，只会给你一个空池子。
+        </p>
+
+        <pre><code class="language-python"># 本教程编写（API 与行为来自 Motion.py:301 与 :213-219）
+from ai4animation import Motion
+
+motion = Motion.LoadFromBVH("walking.bvh", scale=0.01)
+motion.SaveToNPZ("out/walking")          # 不写 .npz 会自动补（:218-219）
+print(motion.Name, motion.Framerate)
+print(motion.Frames.shape)               # [num_frames, num_joints, 4, 4]（:16 的注释）</code></pre>
+
+        <p>
+            npz 里存的就是第 02 章那套世界矩阵：一份 <code>Hierarchy</code>（骨名与父骨名，见 <code>Hierarchy.py:7-11</code>）
+            加逐帧逐骨的 4×4 变换。<code>LoadFromNPZ(absolute_path, operation=None)</code>（<code>Motion.py:259</code>）
+            读回来时正是用这份层级重建骨架，所以「层级丢了」的问题一定会在这一步暴露成骨名找不到，而不是到训练才崩。
+        </p>
+
+        <p>批量转换用装包时生成的命令：</p>
+
+        <pre><code class="language-bash"># README.md:115-117 的用法；入口 setup.py:14-18 指向 ai4animation.Import.BatchConverter:main
+convert --input_dir ./raw_bvh --output_dir ./out_npz
+
+# 命令找不到？说明包装的不是当前解释器，回到 Step 1 用同一个前缀重装
+py -3.12 -m pip install .</code></pre>
+
+        <div class="callout callout-tip">
+            <div class="callout-title">实操建议：第一轮只转 3 个文件</div>
+            <p>
+                别一上来把整库几百个动作转完。挑三段风格差异大的（一条原地、一条直线走、一条带转向），
+                转成 npz 走完 Step 3-5，拿到第一个能动的角色，再扩到全库。
+                <code>Dataset</code> 有 <code>max_files</code> 参数（<code>Dataset.py:18</code>），
+                所以连「转 3 个」都可以省——全库转好、用 <code>max_files=3</code> 截断即可。
+                理由是返工成本：转换本身很快，但对特征定义来说 3 段和 300 段的错误一模一样，
+                而小样本一轮只要几分钟，全库一轮是一晚上。
+            </p>
+        </div>
+
+        <pre><code class="language-python"># 文件：ai4animation/Animation/Dataset.py:18（节选）
+class Dataset:
+    def __init__(self, directory, modules=None, operation=None, max_files=None):
+        self.Directory = directory if isinstance(directory, list) else [directory]
+        self.Modules = modules
+        self.Operation = operation
+        self.Pool = []
+        ...</code></pre>
+
+        <p>
+            <code>directory</code> 可以是列表，意味着你可以把「走」和「跑」放在两个目录里同时挂上；
+            <code>modules</code> 是逐条特征的构造函数列表，这正是 Step 4 的主题。
+        </p>
+
+        <h2>Step 3　先肉眼过一遍数据，再谈训练</h2>
+
+        <p>
+            这一段的产物是<em>判断</em>：动作到底是多少帧率、多高的人、朝哪个方向前进。
+            三个 demo 各管一件事，注意它们不是同一个入口——<code>MotionImport</code> 在仓库里是三个子目录
+            （<code>BVH/</code>、<code>GLB/</code>、<code>FBX/</code>），各自一份 <code>Program.py</code>，没有顶层那一份。
+        </p>
+
+        <pre><code class="language-bash"># 以仓库根为工作目录执行；每个 demo 自己算资产路径
+py -3.12 Demos/MotionImport/BVH/Program.py
+py -3.12 Demos/MotionImport/GLB/Program.py
+py -3.12 Demos/SplineInterpolation/Program.py
+py -3.12 Demos/MotionEditor/Program.py</code></pre>
+
+        <pre><code class="language-python"># 文件：Demos/MotionImport/BVH/Program.py:9-31（节选）
+SCRIPT_DIR = Path(__file__).parent
+ASSETS_PATH = str(SCRIPT_DIR.parent.parent / "_ASSETS_/Geno")
+Definitions = Utility.LoadModule(os.path.join(ASSETS_PATH, "Definitions.py"), "Definitions")
+
+MOTION_FILE = "WalkingStickLeft_BR"
+...
+bvh_path = os.path.join(str(SCRIPT_DIR), self.Filename + ".bvh")
+self.BVHMotion = Motion.LoadFromBVH(bvh_path, scale=0.01)
+self.BVHMotion.Debug()</code></pre>
+
+        <p>
+            这段代码交代了三件你做实战时必须知道的事：
+            第一，<code>ASSETS_PATH</code> 是<em>相对脚本位置</em>算的（:10），而 .bvh 是从<em>脚本所在目录</em>找的（:26），
+            所以要么把你的文件丢进 <code>Demos/MotionImport/BVH/</code>，要么改这一行——两个坑在这里合成一个。
+            第二，<code>scale=0.01</code> 就写死在调用处（:31），这就是厘米转米的实际做法。
+            第三，<code>Debug()</code>（:34）会把这条动作的元信息打出来，帧率与帧数先从这儿确认，别看屏幕猜。
+        </p>
+
+        <table class="comparison">
+            <thead><tr><th>看什么</th><th>用哪个 demo</th><th>不对的话回哪一步</th></tr></thead>
+            <tbody>
+                <tr><td>比例与地面高度（脚是否贴地、人头是否穿天花板）</td><td><code>Demos/MotionImport/BVH|GLB|FBX/Program.py</code></td><td>Step 2 的 <code>scale</code>；GLB/FBX 不支持 scale，回导出端改</td></tr>
+                <tr><td>前进方向与朝向（角色是往前还是横着飘）</td><td>同上，配合第 03 章的欧拉角约定</td><td>导入端的轴序；不要靠旋转常量硬掰</td></tr>
+                <tr><td>插值与时间（慢动作／抽搐）</td><td><code>Demos/SplineInterpolation/Program.py</code></td><td>帧率设置（Step 4 的 <code>framerate</code>）</td></tr>
+                <tr><td>逐帧挑错、按骨名查位置</td><td><code>Demos/MotionEditor/</code>（组件形式，见 <code>SequencePrediction/Program.py:101-106</code>）</td><td>Step 2 的层级/骨名映射</td></tr>
+                <tr><td>特征层是否真有值（接触、根轨迹）</td><td>Step 4 用 <code>Module</code> 的可视化开关逐个打开</td><td>Step 4 模块参数</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <div class="callout-title">没有窗口 / 不能弹窗的机器上怎么看</div>
+            <p>
+                demo 的运行模式在入口那一行选，写法是
+                <code>AI4Animation(Program("Hello World"), mode=AI4Animation.Mode.HEADLESS)</code>
+                （<code>Demos/Empty/Program.py:28</code>；其它 demo 如 <code>Demos/SplineInterpolation/Program.py:92</code> 用的是
+                <code>mode=AI4Animation.Mode.STANDALONE</code>）。
+                在纯命令行机器上把这一行的 <code>STANDALONE</code> 改成 <code>HEADLESS</code>，
+                用 <code>Motion.Debug()</code> 和 <code>print(Frames.shape)</code> 代替眼睛；
+                想留在窗口里但不让它自动跑完，用 Manual 模式手动逐步。
+                回链第 01 章：HEADLESS 分支的循环行为在 <code>AI4Animation.py:79-88</code> 附近，
+                那里没有窗口事件可以退出，长跑任务要靠超时或 Ctrl+C，别指望有个关闭按钮。
+            </p>
+        </div>
+
+        <h2>Step 4　定义特征：全章最贵的一步</h2>
+
+        <p>
+            框架里没有「数据集类」让你继承。特征是一条<em>拼接规则</em>：
+            <code>Dataset</code> 拿到 npz 后按 <code>modules</code> 列表逐条构造模块，每个模块把世界矩阵换成自己要吐出的量，
+            再由 <code>DataSampler</code> 按 <code>framerate</code> 采样、按你给的 <code>function</code> 拼成张量。
+            下面这段是仓库里真实可用的最小配置。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:48-65（节选）
+self.Dataset = Dataset(
+    os.path.join(ASSETS_PATH, "Motions"),
+    [
+        lambda x: RootModule(
+            x, Definitions.HipName, Definitions.LeftHipName, Definitions.RightHipName,
+            Definitions.LeftShoulderName, Definitions.RightShoulderName, Definitions.NeckName,
+        ),
+        lambda x: MotionModule(x),
+        lambda x: MirrorModule(x, Vector3.Axis.ZPositive, Vector3.Create(0, 0, 180)),
+    ],
+)</code></pre>
+
+        <p>四个模块各自负责什么、少一个会怎样：</p>
+
+        <ul>
+            <li><strong><code>RootModule</code></strong>（<code>RootModule.py:21-35</code>）把世界矩阵换成根的位置/朝向，并靠六个骨名搭出骨盆平面；
+                它还有 <code>Topology.BIPED / QUADRUPED</code>（:22-24）之分——把双足的拓扑套到狗上，根轨迹会歪。
+                少放这个模块，模型就没有「要去哪」的量，控制输入无从对齐。</li>
+            <li><strong><code>MotionModule</code></strong>（<code>MotionModule.py:22-23</code>）出局部旋转与派生的速度类量。少放它，只剩根轨迹，角色会「滑行」。</li>
+            <li><strong><code>ContactModule</code></strong>（<code>ContactModule.py:14-19</code>）签名是
+                <code>(motion, configs, proportional=False)</code>，每个 config 是 <code>(boneName, velocityThreshold)</code> 元组——
+                阈值就是脚滑的开关，注释里明写。少放它，Step 7 的滑步检查没有客观依据。</li>
+            <li><strong><code>MirrorModule</code></strong>（<code>MirrorModule.py:19-24</code>）沿指定轴镜像扩数据，
+                示例里用的是 <code>Vector3.Axis.ZPositive</code> 加 <code>Vector3.Create(0, 0, 180)</code> 的修正角。
+                少放它，只有左转数据的模型右转就废。</li>
+            <li><strong><code>GuidanceModule</code></strong>（<code>GuidanceModule.py:17-23</code>）注意它 <code>Initialize()</code> 里
+                <code>self.Motion.GetModule(RootModule)</code>——<em>必须在 RootModule 之后</em>才能取到，模块顺序错了这里就断言失败。</li>
+        </ul>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 1000 300" role="img" aria-label="从世界矩阵到一条训练特征的拼接过程">
+                <text x="20" y="24" fill="var(--text-strong)" font-size="15">一条特征是怎么拼出来的</text>
+                <rect x="20" y="50" width="150" height="46" rx="6" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="95" y="70" fill="var(--text-strong)" font-size="12.5" text-anchor="middle">npz 世界矩阵</text>
+                <text x="95" y="88" fill="var(--text-muted)" font-size="11.5" text-anchor="middle">[F, J, 4, 4]</text>
+
+                <g font-size="12" text-anchor="middle">
+                    <rect x="220" y="40" width="150" height="40" rx="6" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                    <text x="295" y="64" fill="var(--text-strong)">RootModule</text>
+                    <rect x="220" y="90" width="150" height="40" rx="6" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                    <text x="295" y="114" fill="var(--text-strong)">MotionModule</text>
+                    <rect x="220" y="140" width="150" height="40" rx="6" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                    <text x="295" y="164" fill="var(--text-strong)">ContactModule</text>
+                    <rect x="220" y="190" width="150" height="40" rx="6" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                    <text x="295" y="214" fill="var(--text-strong)">MirrorModule</text>
+                </g>
+                <g stroke="var(--text-muted)" stroke-width="1.4" fill="none">
+                    <path d="M170 73 H195 V60 H220"/>
+                    <path d="M170 73 H195 V110 H220"/>
+                    <path d="M170 73 H195 V160 H220"/>
+                    <path d="M170 73 H195 V210 H220"/>
+                    <path d="M370 60 H400 V132 H430"/>
+                    <path d="M370 110 H400 V132 H430"/>
+                    <path d="M370 160 H400 V132 H430"/>
+                    <path d="M370 210 H400 V132 H430"/>
+                </g>
+                <rect x="430" y="110" width="170" height="46" rx="6" fill="var(--bg-muted)" stroke="var(--danger)" stroke-width="2"/>
+                <text x="515" y="130" fill="var(--text-strong)" font-size="12.5" text-anchor="middle">DataSampler 的 function</text>
+                <text x="515" y="148" fill="var(--text-muted)" font-size="11.5" text-anchor="middle">GetTrainingFeatures</text>
+
+                <rect x="650" y="70" width="150" height="46" rx="6" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="725" y="90" fill="var(--text-strong)" font-size="12" text-anchor="middle">当前帧输入</text>
+                <text x="725" y="108" fill="var(--text-muted)" font-size="11.5" text-anchor="middle">12 × 骨数</text>
+
+                <rect x="650" y="150" width="150" height="46" rx="6" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="725" y="170" fill="var(--text-strong)" font-size="12" text-anchor="middle">未来 k 帧目标</text>
+                <text x="725" y="188" fill="var(--text-muted)" font-size="11.5" text-anchor="middle">k×4 + k×9×骨数</text>
+
+                <g stroke="var(--text-muted)" stroke-width="1.4" fill="none">
+                    <path d="M600 133 H625 V93 H650"/>
+                    <path d="M600 133 H625 V173 H650"/>
+                </g>
+                <g font-size="11.5" fill="var(--text-muted)">
+                    <text x="830" y="93">FeedTensor 按固定顺序写入</text>
+                    <text x="830" y="173">ReadTensor 必须同序读回</text>
+                    <text x="20" y="262">镜像扩的是数据量，不是维度；接触标签量纲是 0/1，与角度混拼时先归一化。</text>
+                </g>
+            </svg>
+            <figcaption>图 3：维度写法直接对应 <code>SequencePrediction/Program.py:40-41</code> 的 <code>INPUT_DIM</code> 与 <code>OUTPUT_DIM</code>。输入输出走的是同一套拼接协议。</figcaption>
+        </figure>
+
+        <p>
+            训练目标怎么设：示例用的是「未来 0.5 秒、6 帧」。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:34-41, 95（节选）
+EPOCH_COUNT = 150
+BATCH_SIZE = 32
+FRAMERATE = 30
+FUTURE_SAMPLES = 6
+INPUT_DIM = 12 * len(BONES)
+OUTPUT_DIM = FUTURE_SAMPLES * 4 + FUTURE_SAMPLES * len(BONES) * 9
+...
+self.FutureSeries = TimeSeries(start=0.0, end=0.5, samples=FUTURE_SAMPLES)</code></pre>
+
+        <p>
+            这里的 <code>4</code> 与 <code>9</code> 不是魔法数：前者是根轨迹的二维位置加两维方向类量，后者是每骨一个 3×3 旋转矩阵。
+            把它们写成 <code>len(BONES)</code> 的函数而不是硬编码数字，是因为换角色（骨数变了）时
+            <code>INPUT_DIM</code>／<code>OUTPUT_DIM</code> 必须跟着变——硬编码的话你会得到一个尺寸不匹配的报错，
+            而报错点在 <code>FeedTensor</code> 里面，看起来像是网络的锅。
+        </p>
+
+        <div class="callout callout-warning">
+            <div class="callout-title">帧率是这个环节最隐蔽的错</div>
+            <p>
+                <code>DataSampler(self.Dataset, framerate=FRAMERATE, batch_size=BATCH_SIZE, function=...)</code>
+                （<code>Program.py:67-72</code>）里的 <code>framerate</code> 是<em>重采样目标</em>，不是文件原始帧率。
+                动捕常见 120/60 帧，训练目标 30 帧，两者不匹配时采样器会插值，速度类特征跟着一起被改。
+                后果不是崩，而是角色整体「快一倍」或「慢一倍」，且 loss 一切正常。
+                回链第 12 章：所有派生量（速度、接触阈值）都建立在时间步长上，帧率错则全错。
+                做法：Step 3 先用 <code>Motion.Debug()</code> 读出真实帧率，再决定这个 <code>FRAMERATE</code>。
+            </p>
+        </div>
+
+        <div class="sidebar-note">
+            <h4>为什么镜像模块要放在最后</h4>
+            <p>
+                <code>modules</code> 列表是依次构造的，镜像在数据层扩样本，放在前面会让后续模块在「原样 + 镜像」两套数据上都跑一遍，
+                耗时翻倍但结果一样。示例把 <code>MirrorModule</code> 排在 <code>RootModule</code>、<code>MotionModule</code> 之后（<code>:61-63</code>）就是这个顺序逻辑。
+            </p>
+        </div>
+
+        <h2>Step 5　训练：把配置降下来，把眼睛挂上去</h2>
+
+        <p>
+            不要新写训练脚本。从 <code>Demos/AI/SequencePrediction/Program.py</code>（序列预测，最贴近本章目标）
+            或 <code>Reconstruction/Program.py</code>（只想先看自编码器能不能重建你的数据）复制一份改。
+            两者的入口写法一样：<code>AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)</code>
+            （<code>SequencePrediction/Program.py:244</code>、<code>Reconstruction/Program.py:338</code>）。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:67-93（节选）
+self.DataSampler = DataSampler(
+    self.Dataset, framerate=FRAMERATE, batch_size=BATCH_SIZE,
+    function=self.GetTrainingFeatures,
+)
+
+self.Network = Tensor.ToDevice(MultiLayerPerceptron.Model(
+    input_dim=INPUT_DIM, output_dim=OUTPUT_DIM, hidden_dim=1024,
+))
+
+self.Optimizer = CosineAnnealingOptimizer(
+    self.Network.parameters(), self.DataSampler.BatchSize, self.DataSampler.BatchCount,
+)
+
+self.LossHistory = Plotting.LossHistory(
+    "Loss History", self.DataSampler.BatchCount, drawInterval=DRAW_INTERVAL, yScale="log",
+)</code></pre>
+
+        <p>
+            这四块的关系值得说清，因为实战时你会分别调它们：<code>DataSampler</code> 决定<em>一轮有多少批</em>
+            （<code>BatchSize</code>／<code>BatchCount</code> 都是从它身上读出来的，不是你自己填的常数），
+            优化器拿这两个数去安排余弦退火的周期，所以你把 <code>BATCH_SIZE</code> 改了，调度曲线会<em>自动</em>跟着变长或变短——
+            这是好事，但也意味着「我改了 batch 却忘了改 epoch」不会有报错。回链第 13 章的调度推导。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:112-118（节选）
+def Update(self):
+    if self.Paused:
+        return
+    try:
+        next(self.Trainer)
+    except StopIteration:
+        pass</code></pre>
+
+        <p>
+            训练循环是个生成器（<code>self.Trainer = self.Training()</code>，<code>:98</code>），每帧 <code>Update</code> 推进一步。
+            这样做的收益在实战里很直接：窗口里同时挂着 <code>MotionEditor</code>（<code>:101-106</code>）在播你的数据集，
+            左上还有 <code>Plotting.LossHistory</code> 的曲线，你是一边看角色一边看 loss 的；
+            <code>PauseButton</code> 那个 <code>AI4Animation.GUI.Button("Pause Training", 0.4, 0.90, 0.2, 0.04, False, True)</code>（<code>:108-110</code>）
+            就是给你随时踩刹车用的。想纯命令行跑，把模式换成 HEADLESS，用 loss 数字代替眼睛。
+        </p>
+
+        <table class="comparison">
+            <thead><tr><th>旋钮</th><th>示例默认值</th><th>实战建议</th></tr></thead>
+            <tbody>
+                <tr><td><code>EPOCH_COUNT</code></td><td><code>150</code>（<code>:34</code>）</td><td class="good">第一轮砍到 20-30，先看趋势再决定挂机时长</td></tr>
+                <tr><td><code>BATCH_SIZE</code></td><td><code>32</code>（<code>:35</code>）</td><td class="good">CPU 或显存紧就 8/16；注意会连带改变调度周期</td></tr>
+                <tr><td><code>FRAMERATE</code></td><td><code>30</code>（<code>:36</code>）</td><td class="bad">别照抄——先读你数据的真实帧率再定，见 Step 4 的警告框</td></tr>
+                <tr><td><code>DRAW_INTERVAL</code></td><td><code>500</code>（<code>:37</code>）</td><td class="good">小样本第一轮调到 50，不然曲线一直不刷新</td></tr>
+                <tr><td><code>FUTURE_SAMPLES</code>（未来 k 帧）</td><td><code>6</code>，配 <code>TimeSeries(0.0, 0.5, 6)</code>（<code>:39, 95</code>）</td><td class="good">k 越大越看长程风格，也越难收敛；本章保持 6</td></tr>
+                <tr><td><code>hidden_dim</code></td><td><code>1024</code>（<code>:78</code>）</td><td class="good">先不动。数据只有 3 段时，缩小它比加大它更常是对的</td></tr>
+                <tr><td>随机种子</td><td><code>Utility.SetSeed(23456)</code>（<code>:46</code>）</td><td class="good">保留，方便比较两次特征改动</td></tr>
+                <tr><td>loss 曲线纵轴</td><td><code>yScale="log"</code>（<code>:92</code>）</td><td class="good">几何量与角度量混拼时，对数轴才看得出谁在主导</td></tr>
+            </tbody>
+        </table>
+
+        <pre><code class="language-bash"># 训练入口：以仓库根为工作目录
+py -3.12 Demos/AI/SequencePrediction/Program.py
+
+# 想改配置就别直接改仓库文件——复制一份到自己的工作目录
+cp -r Demos/AI/SequencePrediction MyTrain
+py -3.12 MyTrain/Program.py</code></pre>
+
+        <p>
+            复制一份这件事不只是洁癖：<code>ASSETS_PATH</code> 是用 <code>SCRIPT_DIR.parent.parent / "_ASSETS_/Cranberry"</code>
+            算出来的（<code>Program.py:28-29</code>）。你把 <code>Program.py</code> 挪走一层，这行就指到别处去了，
+            报错会是「找不到 Definitions.py」这种跟真实原因隔了一层的消息。要么保持目录深度，要么改这一行。
+        </p>
+
+        <div class="callout callout-tip">
+            <div class="callout-title">边训边看：三个必须盯的东西</div>
+            <p>
+                一是 <code>LossHistory</code> 是否在头几批就掉到平台——是的话先看特征里有没有常量列（比如全 0 的接触）。
+                二是 <code>MotionEditor</code> 里的重播是否跟你预期一致，它播的是<em>数据</em>不是预测，用来排除 Step 2 的导入问题。
+                三是 loss 各分项（若你按第 14 章加了几何损失）里谁在主导；本章最小配置只有一个混合 loss，
+                等到你能看出「姿态对但轨迹错」时再加权重。
+            </p>
+        </div>
+
+        <h2>Step 6　推理与接入控制器</h2>
+
+        <p>
+            第 15 章讲过控制器长什么样，现在把你训出来的权重插进去。以 <code>Demos/Locomotion/Biped/Program.py</code> 为模板，
+            它已经把「权重加载 → 控制序列 → 引导风格 → 骨骼」这条链写好了。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py:50-66（节选）
+self.Actor = AI4Animation.Scene.AddEntity("Actor").AddComponent(
+    Actor, os.path.join(ASSETS_PATH, "Model.glb"), Definitions.FULL_BODY_NAMES, True,
+)
+AI4Animation.Standalone.Camera.SetTarget(self.Actor.Entity)
+
+self.Model = torch.load(os.path.join(SCRIPT_DIR, "Network.pt"), weights_only=False)
+self.Model.eval()
+
+self.PostProcessor = torch.load(
+    os.path.join(SCRIPT_DIR, "PostProcessor.pt"), weights_only=False
+)
+self.PostProcessor.eval()</code></pre>
+
+        <p>
+            两个 <code>torch.load</code> 都带 <code>weights_only=False</code>——说明存进去的不只是张量，而是整个模块对象。
+            这条事实对实战有两个直接后果：一是<em>你的类结构必须和训练时一致</em>，改了 <code>hidden_dim</code>
+            或换模型类再加载旧权重会炸；二是 <code>weights_only=False</code> 意味着加载的是<em>可信来源</em>的文件，
+            别从网上随手拉一个 .pt 就跑。保存就用同样的 <code>torch.save(self.Model, path)</code> 形状，
+            路径写在你自己的 demo 目录里（示例里的 <code>Network.pt</code>、<code>PostProcessor.pt</code> 就躺在 demo 目录旁边）。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py:78-96（节选）
+self.ControlSeries = TimeSeries(0.0, SEQUENCE_WINDOW, SEQUENCE_LENGTH)
+self.RootControl = RootModule.Series(self.ControlSeries)
+
+directory = "Guidances"
+for path in sorted(os.listdir(directory)):
+    with np.load(directory + "/" + path, allow_pickle=True) as data:
+        id = Path(path).stem
+        self.GuidanceTemplates[id] = GuidanceModule.Guidance(
+            id, data["Names"], data["Positions"]
+        )</code></pre>
+
+        <div class="callout callout-danger">
+            <div class="callout-title">这五行里藏了两个必踩的坑</div>
+            <p>
+                其一，<code>directory = "Guidances"</code> 是<em>裸相对路径</em>（<code>:88</code>），它相对的是<em>当前工作目录</em>而不是脚本目录。
+                你在仓库根执行 <code>py -3.12 Demos/Locomotion/Biped/Program.py</code> 就会 <code>FileNotFoundError</code>；
+                必须先 <code>cd Demos/Locomotion/Biped</code> 再跑。同一个文件里其它路径都走 <code>SCRIPT_DIR</code>，很容易误以为都安全。
+                其二，双足目录里的文件名是 <code>PostProcessor.pt</code>，四足那份是 <code>Postprocessor.pt</code>——大小写差一个字母，
+                在 Windows 上「碰巧」都能加载，在 Linux/WSL 上就找不到文件。跨平台复制代码前先 <code>ls</code> 一下。
+            </p>
+        </div>
+
+        <pre><code class="language-bash"># 正确姿势：先切到 demo 目录（Guidances 是相对工作目录找的）
+cd Demos/Locomotion/Biped
+py -3.12 Program.py
+
+# 同理适用于四足
+cd ../Quadruped
+py -3.12 Program.py</code></pre>
+
+        <p>
+            控制输入是怎么进去的：程序里那几个常量定义了整条实时链路——
+            <code>SEQUENCE_WINDOW = 0.5</code>、<code>SEQUENCE_LENGTH = 16</code>、<code>SEQUENCE_FPS = 30</code>、
+            <code>PREDICTION_FPS = 10</code>、<code>CONTACT_POWER = 3.0</code>，外加
+            <code>MIN_TIMESCALE = 1.0</code>／<code>MAX_TIMESCALE = 1.5</code> 与两个敏感度
+            （<code>Program.py:36-44</code>）。你换成自己权重时要对齐的是<em>时间口径</em>：
+            <code>SEQUENCE_FPS</code> 得等于 Step 4 的 <code>FRAMERATE</code>，
+            <code>TimeSeries</code> 的窗口长度得等于你训练时的未来时长，否则 ReadTensor 读回来的东西是按错误节奏解释的。
+            <code>SEQUENCE_FPS</code> 与 <code>PREDICTION_FPS</code> 不同（30 与 10）是刻意的：
+            姿态每帧出、预测低频出，中间靠 <code>Sequence.py</code> 与 <code>LegIK.py</code>（<code>:33-34</code> 导入）补齐。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 1000 250" role="img" aria-label="推理时控制输入到画面的通路">
+                <text x="20" y="24" fill="var(--text-strong)" font-size="15">推理通路：换权重时每一环要对齐的量</text>
+                <g font-size="12.5" text-anchor="middle">
+                    <rect x="20" y="52" width="130" height="48" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="85" y="72" fill="var(--text-strong)">控制输入</text>
+                    <text x="85" y="90" fill="var(--text-muted)">方向 / 风格引导</text>
+
+                    <rect x="196" y="52" width="130" height="48" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                    <text x="261" y="72" fill="var(--text-strong)">ControlSeries</text>
+                    <text x="261" y="90" fill="var(--text-muted)">0.5s / 16 帧</text>
+
+                    <rect x="372" y="52" width="130" height="48" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                    <text x="437" y="72" fill="var(--text-strong)">FeedTensor</text>
+                    <text x="437" y="90" fill="var(--text-muted)">12 × 骨数</text>
+
+                    <rect x="548" y="52" width="130" height="48" rx="8" fill="var(--bg-muted)" stroke="var(--danger)" stroke-width="2"/>
+                    <text x="613" y="72" fill="var(--text-strong)">Network.pt</text>
+                    <text x="613" y="90" fill="var(--text-muted)">你的权重</text>
+
+                    <rect x="724" y="52" width="130" height="48" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                    <text x="789" y="72" fill="var(--text-strong)">ReadTensor</text>
+                    <text x="789" y="90" fill="var(--text-muted)">k×4 + k×9J</text>
+
+                    <rect x="884" y="52" width="96" height="48" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)"/>
+                    <text x="932" y="72" fill="var(--text-strong)">Actor</text>
+                    <text x="932" y="90" fill="var(--text-muted)">骨骼 / 蒙皮</text>
+                </g>
+                <g stroke="var(--text-muted)" stroke-width="1.5" fill="none">
+                    <path d="M150 76 H196"/><path d="M326 76 H372"/><path d="M502 76 H548"/>
+                    <path d="M678 76 H724"/><path d="M854 76 H884"/>
+                </g>
+                <g font-size="11.5" fill="var(--text-muted)">
+                    <text x="20" y="140">下游还挂着：PostProcessor.pt（姿态修正）、Sequence.py（30fps 与 10fps 之间的补间）、LegIK.py（脚贴地）。</text>
+                    <text x="20" y="162">Guidances/ 里每个 npz 只有两样东西：Names 与 Positions，对应 GuidanceModule.Guidance(id, names, positions)。</text>
+                    <text x="20" y="184">所以换风格数据时你重做的应该是这些 npz，而不是重新训一个控制器网络。</text>
+                </g>
+                <text x="20" y="220" fill="var(--danger)" font-size="12">红框＝唯一需要你自己产出的文件；其余都是既有通路。</text>
+            </svg>
+            <figcaption>图 4：接入新权重时，改的只有 <code>Network.pt</code>（以及它的输入输出尺寸约定），其它环节保持原样，问题才归得清。</figcaption>
+        </figure>
+
+        <h2>把七步串起来：一份骨架脚本</h2>
+
+        <details>
+            <summary>本教程编写的最小骨架（不是仓库文件），import 与类名全部取自仓库里真实存在的写法</summary>
+            <div class="details-content">
+                <p>放在仓库根下运行，作用是把 Step 2→Step 4→Step 5 连成一条命令可复现的路径。分三段看。</p>
+                <pre><code class="language-python"># 本教程编写：a_convert.py —— Step 2
+from ai4animation import Motion
+
+for name in ["walk", "run", "turn"]:
+    m = Motion.LoadFromBVH(f"raw/{name}.bvh", scale=0.01)
+    m.Debug()
+    m.SaveToNPZ(f"out/{name}")</code></pre>
+                <pre><code class="language-python"># 本教程编写：b_train.py —— Step 4 与 Step 5 的最小骨架
+from ai4animation import (
+    CosineAnnealingOptimizer, DataSampler, Dataset, MirrorModule, MotionModule,
+    MultiLayerPerceptron, RootModule, Tensor, TimeSeries, Utility, Vector3,
+)
+
+Defs = Utility.LoadModule("Demos/_ASSETS_/Geno/Definitions.py", "Definitions")
+dataset = Dataset("out", modules=[
+    lambda x: RootModule(x, Defs.HipName, Defs.LeftHipName, Defs.RightHipName,
+                         Defs.LeftShoulderName, Defs.RightShoulderName, Defs.NeckName),
+    lambda x: MotionModule(x),
+    lambda x: MirrorModule(x, Vector3.Axis.ZPositive, Vector3.Create(0, 0, 180)),
+], max_files=3)</code></pre>
+                <pre><code class="language-python"># 接上一段：采样器、网络、优化器（参数名与默认值照抄示例）
+sampler = DataSampler(dataset, framerate=30, batch_size=8, function=get_features)
+net = Tensor.ToDevice(MultiLayerPerceptron.Model(
+    input_dim=12 * len(Defs.FULL_BODY_NAMES),
+    output_dim=6 * 4 + 6 * len(Defs.FULL_BODY_NAMES) * 9,
+    hidden_dim=1024,
+))
+opt = CosineAnnealingOptimizer(net.parameters(), sampler.BatchSize, sampler.BatchCount)</code></pre>
+                <p>
+                    这里刻意不含训练循环本体与 loss 计算——那部分请从
+                    <code>Demos/AI/SequencePrediction/Program.py</code> 的 <code>Training()</code> 生成器里拿，
+                    不要自己重写：<code>FeedTensor</code>／<code>ReadTensor</code> 的写入顺序必须和它逐字一致，
+                    这是第 12 章说过的「协议」，自己写就会不一致。
+                </p>
+            </div>
+        </details>
+
+        <h2>Step 7　验收清单：靠眼睛，也靠几个能算的量</h2>
+
+        <p>
+            验收不是「看着还行」。下面每一条都指定了一个可以先看的数据位置，顺序别打乱——
+            从数据到特征到权重，反过来查只会浪费时间。
+        </p>
+
+        <table class="comparison">
+            <thead><tr><th>现象</th><th>先在哪儿看</th><th>能算的量</th></tr></thead>
+            <tbody>
+                <tr><td>脚滑（支撑脚在地面上漂）</td> <td>Step 4：给 <code>ContactModule</code> 传上脚踝/脚趾的 <code>(boneName, velocityThreshold)</code>，把阈值调到你肉眼能对上支撑相</td> <td>接触标记为「着地」的帧里，该骨世界位移均值；非零偏大就是阈值错或帧率错</td></tr>
+                <tr><td>相位与姿态脱节（腿在摆但人不走）</td> <td>Step 5：<code>OUTPUT_DIM</code> 里根的那 <code>k×4</code> 是否真的进了 loss</td> <td>每帧根速度模长分布，对比数据原版；两条曲线分叉即根监督丢了</td></tr>
+                <tr><td>根轨迹漂移（慢慢走偏，刹不住）</td> <td>Step 1-2：<code>scale</code> 与 <code>RootModule</code> 的六个骨名是否来自同一份 <code>Definitions.py</code></td> <td>给定方向跑 10 秒，终点到理想直线的垂直距离</td></tr>
+                <tr><td>左右不对称／镜像后手脚反了</td> <td>Step 4：<code>MirrorModule</code> 的轴与修正角（示例 <code>Axis.ZPositive</code> + <code>Create(0, 0, 180)</code>）</td> <td>同一帧镜像回去与原始帧的逐骨角度差最大值</td></tr>
+                <tr><td>静止时抖动</td> <td>Step 6：<code>Timescale</code>／<code>Synchronization</code> 与两个敏感度常量（<code>:36-39, 73-74</code>）</td> <td>零输入 60 帧内各骨位置方差；抖动的量级就是补间强度</td></tr>
+                <tr><td>角色巨大或渺小</td> <td>Step 3：<code>Motion.Debug()</code> 打出的尺寸，配合 <code>Actor</code> 用的 <code>Model.glb</code></td> <td>骨盆到脚的世界距离，与数据 <code>Definitions.py</code> 的骨长对比</td></tr>
+            </tbody>
+        </table>
+
+        <pre><code class="language-bash"># 把「可算的量」变成命令：直接在解释器里量，别为了这两行写一个模块
+py -3.12 -c "import numpy as np; d = np.load('out/walk.npz', allow_pickle=True); print(list(d.keys()))"</code></pre>
+
+        <div class="steps">
+            <ol>
+                <li>数据层：用 <code>Demos/MotionImport/BVH/Program.py</code> 播一遍，比例、朝向、帧率三项打勾。</li>
+                <li>特征层：只开 <code>RootModule</code> 的可视化，看根轨迹是否跟画面里的走位对上；再开 <code>ContactModule</code>。</li>
+                <li>训练层：20 epoch 小样本一轮，loss 要动、且 <code>MotionEditor</code> 播的还是原数据。</li>
+                <li>推理层：只换 <code>Network.pt</code>，其它常量不动，先复现「能走」再谈风格。</li>
+                <li>验收层：上面那张表逐行打勾，任何一行不过就回到它指定的那一步。</li>
+            </ol>
+        </div>
+
+        <h2>返工成本排行榜</h2>
+
+        <ul>
+            <li><strong>一开始就转全库</strong>。转换本身快，但它让「3 段数据的一轮验证」变成「几百段的整晚验证」，
+                于是你不敢重跑 Step 4，特征里的错就被冻结到项目结束。解法：<code>Dataset(..., max_files=3)</code>。</li>
+            <li><strong>帧率不匹配</strong>。速度、接触、相位全建立在时间步长上，文件 60 帧、采样 30 帧时结果会<em>看起来合理</em>地错。
+                这是本章最难查的一条，因为它不会报错。</li>
+            <li><strong>用错角色骨架</strong>。<code>Geno</code> 与 <code>Cranberry</code> 的 <code>Definitions.py</code> 骨名不同，四足连模型名都不是
+                <code>Model.*</code>；<code>RootModule</code> 的 <code>Topology</code> 也分 BIPED/QUADRUPED（<code>RootModule.py:22-24</code>）。
+                症状是骨名找不到或根平面歪掉，但常年在 Step 5 才浮现。</li>
+            <li><strong>把研究线代码当模板抄</strong>。<code>E:\Projects\Study\AI4Animation\AI4Animation\SIGGRAPH_Asia_2019\Unity\Assets\Scripts\DataProcessing\</code>
+                下的 <code>Importer/</code>、<code>Modules/</code>、<code>Core/</code> 是研究线（TF1 风格、<code>tf.compat.v1</code> 那套，第 01 章对比过），
+                它的流程思路可以读，代码<em>不能</em>直接搬进重写版：命名、张量约定、模块注册方式全不一样，混用只会得到一堆尺寸错误。</li>
+            <li><strong>把 <code>PostProcessor.pt</code> 写成 <code>Postprocessor.pt</code></strong>。两套 demo 的大小写本来就不一致，
+                在 Windows 上侥幸能跑，换到 Linux/WSL 立刻找不到文件。</li>
+            <li><strong>工作目录混乱</strong>。demo 里既有 <code>SCRIPT_DIR</code> 系路径也有裸相对路径（<code>Biped/Program.py:88</code> 的
+                <code>"Guidances"</code>），同一份文件混两种基准；PowerShell 与 Git Bash 对 <code>./</code> 的不同处理再叠一层。</li>
+            <li><strong>改了模型结构还想加载旧权重</strong>。<code>torch.load(..., weights_only=False)</code> 恢复的是模块对象，
+                <code>hidden_dim</code>、骨数、输出维度任一变了都要重训（第 13、14 章都吃过这个亏）。</li>
+            <li><strong>复制 <code>Program.py</code> 换目录</strong>。<code>ASSETS_PATH</code> 靠 <code>parent.parent</code> 数层数，
+                挪一层就指错，而报的是「找不到 Definitions.py」。保持深度或改常量。</li>
+        </ul>
+
+        <div class="callout callout-warning">
+            <div class="callout-title">旧稿里对不上仓库的几处</div>
+            <p>
+                本章按现状重写时核实到：<code>Demos/MotionImport/</code> 下<em>没有</em>统一的 <code>Program.py</code>，
+                实际是 <code>BVH/</code>、<code>GLB/</code>、<code>FBX/</code> 三个子目录各一份；
+                因此「一条命令看完三种格式」的旧说法不成立，请分别运行。
+                另外 <code>SaveToNPZ</code> 与 <code>LoadFrom*</code> 的第一个参数名是 <code>absolute_path</code>，
+                示例传的是 <code>os.path.join(SCRIPT_DIR, ...)</code> 这种拼好的路径，直接传相对路径时请自己确认工作目录。
+            </p>
+        </div>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>这条路上最贵的不是训练，而是数据与特征的定义：Step 4 的错误会带着正常的 loss 一路走到 Step 6 才现形。</li>
+            <li>先 BVH 后其它格式，因为 <code>LoadFromBVH</code> 的 <code>scale</code> 真的生效，GLB/FBX 那两处标着 not yet supported。</li>
+            <li>第一轮只处理 3 段动作（<code>Dataset(..., max_files=3)</code>），把整晚的全库验证留到协议确认之后。</li>
+            <li>Step 3 的三个 demo 是判断帧率、比例、朝向的唯一低成本手段；<code>Motion.Debug()</code> 先给出数字，眼睛再确认。</li>
+            <li>特征 = 模块列表按顺序拼接，<code>GuidanceModule</code> 依赖 <code>RootModule</code> 先存在，镜像放在最后。</li>
+            <li>训练配置从 <code>SequencePrediction/Program.py:34-41</code> 的默认值起步，先把 epoch 砍到 20-30，挂机前先看趋势。</li>
+            <li>接入控制时只换 <code>Network.pt</code>，时间口径（<code>SEQUENCE_FPS</code> 与训练 <code>FRAMERATE</code>）必须对齐，其它常量不动。</li>
+            <li>验收是「现象 → 指定那一步的数据 → 一个可算的量」三段式；相对路径与文件名大小写是 Windows/WSL 混用时的两个经典陷阱。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <div class="callout-title">延伸阅读</div>
+            <p>
+                回看 <a href="02-运动数据与世界矩阵.html">第 02 章</a>（npz 里的 <code>[F, J, 4, 4]</code> 与派生量）、
+                <a href="03-数学层变换四元数与样条.html">第 03 章</a>（欧拉角与轴序约定，Step 3 的朝向判断依据）、
+                第 12 章（<code>FeedTensor</code>／<code>ReadTensor</code> 的协议，Step 4 的维度来源）、
+                第 13 章（优化器与调度，Step 5 的默认值出处）、
+                第 14 章（几何损失，验收阶段拆分 loss 时用）、
+                <a href="15-实时角色控制器.html">第 15 章</a>（Step 6 那条实时链路的完整推导）。
+            </p>
+        </div>
+
+        <p>
+            走完这一章，你手里应该有一个跟着控制输入走的角色，外加一份属于你自己的「哪一步容易错」的清单。
+            下一章把这份清单反过来用：把全课出现过的报错原文、异常堆栈和它们对应的工序集中成一本排错手册，
+            并顺手讲一下当你真的跑慢时该先看哪几个计时点。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="15-实时角色控制器.html">← 上一章：实时角色控制器</a>
+            <a href="17-排错手册与性能剖析.html">下一章：排错手册与性能剖析 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-bash.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

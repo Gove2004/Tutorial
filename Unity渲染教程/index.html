@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Unity 渲染教程</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div class="page-toolbar">
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
+    <main>
+        <h1>Unity 渲染教程</h1>
+        <p class="intro">从网格到像素、从内置管线到自研 SRP：一门把 Unity 渲染彻底讲透的系统课程。基于 Catlike Coding 渲染四部曲（基础 20 篇 / 进阶 7 篇 / SRP 12 篇 / Flow 4 篇）与 Cyan 的 URP Shader 教程重组重写，按知识依赖而非原文顺序编排。</p>
+
+        <div class="callout callout-info">
+            <strong>关于本教程</strong>：
+            <ul>
+                <li><strong>前置知识</strong>：熟悉 Unity 编辑器与 C#；了解向量点积/叉积的基本含义（第 1 章会补齐矩阵直觉）</li>
+                <li><strong>学习深度</strong>：系统掌握——每章含原理推导、可运行代码、真实陷阱与调试思路</li>
+                <li><strong>主题风格</strong>：技术蓝（tech），适合代码密集型内容，深浅双主题</li>
+                <li><strong>选材说明</strong>：原始收藏的知乎翻译系列屏蔽了自动抓取，本教程改以其原文源站（catlikecoding.com / cyanilux.com）为内容基准，章节结构为学习导向重组，非逐篇翻译</li>
+            </ul>
+        </div>
+
+        <div class="version-info">
+            代码基准：第 1–13 章为 Built-in 管线（Unity 2022.3 LTS，概念对 URP 同样成立，具体差异见第 17 章迁移表）；第 14–16 章为自定义 SRP（Unity 2022.3 + Core RP 14）；第 17 章为 URP 14；第 18 章技巧两管线通用。原系列中已过时的技术（几何着色器等）在正文中明确标注并给出当代替代。
+        </div>
+
+        <h2>课程目录</h2>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-渲染管线与空间变换.html">01 - 渲染管线与空间变换</a></h3>
+                <p>GPU 流水线全景、四个坐标空间、MVP 矩阵推导、法线逆转置、透视除法与深度非线性</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-Shader基础.html">02 - Shader 基础</a></h3>
+                <p>ShaderLab 三层结构、语义接线、插值器、第一个纹理 Shader、渲染状态与洋红排查</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="03-纹理与材质合成.html">03 - 纹理与材质合成</a></h3>
+                <p>采样/过滤/mip 原理、sRGB 与数据贴图、细节纹理、Splat 四通道混合地形材质</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="04-光照基础.html">04 - 光照基础</a></h3>
+                <p>Lambert 漫反射、Blinn-Phong 高光与半程向量、能量守恒、ForwardBase 接入</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-多光源渲染.html">05 - 多光源渲染</a></h3>
+                <p>三种光源统一公式、平方反比与平滑窗口衰减、ForwardAdd 多 Pass、光源分级预算</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="06-法线贴图与表面细节.html">06 - 法线贴图与表面细节</a></h3>
+                <p>切线空间 TBN、DXT5nm 解码、tangent.w 手性、Whiteout 细节混合、视差映射与 POM</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="07-阴影.html">07 - 阴影</a></h3>
+                <p>Shadow Mapping 两遍结构、粉刺与悬浮、级联阴影、PCF 软阴影、半透明抖动阴影</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="08-反射与PBR材质.html">08 - 反射与 PBR 材质</a></h3>
+                <p>环境 Cubemap 与反射探针、菲涅尔、金属工作流、GGX、AO/Emission/通道打包</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="09-透明渲染.html">09 - 透明渲染</a></h3>
+                <p>渲染队列与排序方向、Blend 数学、ZWrite Off 连锁后果、深度预写入两 Pass 方案</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="10-延迟着色与雾效.html">10 - 延迟着色与雾效</a></h3>
+                <p>G-Buffer 布局、Light Pass 深度重建世界坐标、延迟的四个硬边界、三种雾曲线</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="11-烘焙光照与渲染性能.html">11 - 烘焙光照与渲染性能</a></h3>
+                <p>Lightmap/探针/球谐、Mixed 四模式决策、LOD Group、GPU Instancing 与 MPB 冲突</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="12-高级几何与映射.html">12 - 高级几何与映射</a></h3>
+                <p>导数面法线与重心线框、细分管线与裂缝防治、顶点位移、三平面映射</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="13-后处理效果.html">13 - 后处理效果</a></h3>
+                <p>全屏 Blit 骨架、Bloom 金字塔与 HDR、景深 CoC、FXAA、色调映射与效果顺序</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="14-自定义SRP管线.html">14 - 自定义 SRP：管线骨架与绘制</a></h3>
+                <p>Asset/Pipeline/CameraRenderer 三件套、剔除排序提交、SRP Batcher 铁律、四种批处理</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="15-SRP光照与阴影.html">15 - SRP 光照与阴影</a></h3>
+                <p>光源数据上传、手写平行光阴影图集、纹素对齐、级联混合、烘焙与 Shadowmask 接入</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="16-SRP进阶特性.html">16 - SRP 进阶特性</a></h3>
+                <p>光源数组与逐物体索引、Forward+ 思想、点光/聚光阴影、后处理 RT 链、HDR 与 LUT</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="17-URPShader实战.html">17 - URP Shader 实战</a></h3>
+                <p>LightMode 全表、SRP Batcher 兼容骨架、SurfaceData/InputData 光照组装、迁移速查</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="18-水面与流动效果.html">18 - 水面与流动效果</a></h3>
+                <p>UV 扰动、双相位流动、Gerstner 波与解析法线、深度差驱动的泡沫/透明/折射</p>
+            </div>
+
+            <div class="chapter-item">
+                <h3><a href="conclusion.html">课程总结 — 快速复习</a></h3>
+                <p>知识地图、18 章复习卡片、概念与 API 速查表、全课程陷阱清单，单独打开即可复习整门课程</p>
+            </div>
+        </div>
+
+        <h2>学习路线建议</h2>
+        <ul>
+            <li><strong>Shader 入门</strong>：01 → 02 → 03 → 04 → 06，能独立写带法线贴图的受光材质</li>
+            <li><strong>画面表现</strong>：05 → 07 → 08 → 09 → 13，覆盖光照、阴影、材质与后处理的完整表现链</li>
+            <li><strong>管线方向</strong>：10 → 11 → 14 → 15 → 16 → 17，从理解管线到自研管线再到 URP 工程化</li>
+            <li><strong>实战收官</strong>：18 章综合运用，建议动手把四节效果拼成一片完整水面</li>
+        </ul>
+
+        <h2>学习资源</h2>
+        <ul>
+            <li><a href="https://catlikecoding.com/unity/tutorials/" target="_blank">Catlike Coding Unity Tutorials（原始英文系列，含可下载工程）</a></li>
+            <li><a href="https://www.cyanilux.com/tutorials/" target="_blank">Cyanilux Shader Tutorials（URP/Shader Graph）</a></li>
+            <li><a href="https://docs.unity3d.com/Manual/SL-Reference.html" target="_blank">Unity ShaderLab 官方参考</a></li>
+            <li>知乎中文翻译目录：<a href="https://zhuanlan.zhihu.com/p/137429554" target="_blank">基础渲染</a> · <a href="https://zhuanlan.zhihu.com/p/151807778" target="_blank">进阶渲染</a> · <a href="https://zhuanlan.zhihu.com/p/164858999" target="_blank">SRP</a> · <a href="https://zhuanlan.zhihu.com/p/196758925" target="_blank">Flow</a> · <a href="https://zhuanlan.zhihu.com/p/333275514" target="_blank">URP</a></li>
+        </ul>
+    </main>
+
+    <script src="assets/script.js"></script>
+</body>
+</html>

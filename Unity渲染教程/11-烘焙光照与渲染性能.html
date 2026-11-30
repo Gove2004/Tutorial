@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>烘焙光照与渲染性能 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="10-延迟着色与雾效.html">← 上一章</a>
+        <a href="12-高级几何与映射.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>烘焙光照与渲染性能</h1>
+
+        <p>实时光照算的是"直接光"，真实感的一半来自<strong>间接光</strong>：墙面把红光弹到地板上、天光渗进屋檐下。逐帧算全局光照（GI）太贵，于是离线烘焙。本章讲光照贴图、光照探针、混合光照模式的选择逻辑，以及 LOD 与 GPU Instancing 两项几何侧的性能手段。对应原系列第 16–19 篇。</p>
+
+        <h2>烘焙的产物：三种数据</h2>
+
+        <table>
+            <thead><tr><th>产物</th><th>给谁用</th><th>存什么</th></tr></thead>
+            <tbody>
+                <tr><td>Lightmap（光照贴图）</td><td>静态物体</td><td>按 UV2 展开烘焙的辐照度，含间接光（Shadowmask 模式还含阴影遮罩）</td></tr>
+                <tr><td>Light Probes（光照探针）</td><td>动态物体</td><td>空间采样点上的球谐系数（L2，27 个数），运行时插值</td></tr>
+                <tr><td>Reflection Probes</td><td>所有光滑材质</td><td>环境镜面反射 Cubemap（第 8 章）</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <strong>为什么动态物体用探针而不是光照贴图</strong>：光照贴图按表面位置烘焙，物体一动就错了。探针烘焙的是"空间中某点的光照环境"，与物体无关——动态物体走到哪，就插值附近探针的球谐系数，一次求值几乎免费。探针要布在光照变化处：门口、阴影边界、色墙旁边，而不是均匀撒网。
+        </div>
+
+        <h3>在 Shader 里接入烘焙数据</h3>
+
+<pre><code class="language-hlsl">// 静态物体：采样光照贴图（需要 uv2）
+#pragma multi_compile_fwdbase    // 含 LIGHTMAP_ON 变体
+struct v2f {
+    // ...
+    #ifdef LIGHTMAP_ON
+        float2 lightmapUV : TEXCOORD5;
+    #else
+        half3 sh : TEXCOORD5;    // 动态物体：顶点级 SH
+    #endif
+};
+v2f vert (appdata_full v) {
+    // ...
+    #ifdef LIGHTMAP_ON
+        o.lightmapUV = v.texcoord1.xy * unity_LightmapST.xy + unity_LightmapST.zw;
+    #else
+        o.sh = ShadeSHPerVertex(normalWS, 0);
+    #endif
+    return o;
+}
+// frag 中：
+#ifdef LIGHTMAP_ON
+    half3 bakedGI = DecodeLightmap(UNITY_SAMPLE_TEX2D(unity_Lightmap, i.lightmapUV));
+#else
+    half3 bakedGI = ShadeSH9(half4(normalWS, 1));
+#endif
+float3 color = realtimeLighting + albedo * bakedGI;</code></pre>
+
+        <ul>
+            <li><strong>UV2 是光照贴图专用展开</strong>：不能重叠（每个表面要独占纹素），Import 时 Generate Lightmap UVs 或 DCC 里手工展。UV1 可以平铺复用，UV2 不行——这是两套 UV 的根本原因。</li>
+            <li>光照贴图是 HDR 编码（dLDR/RGBM 等平台格式），必须 DecodeLightmap，直接当颜色用会灰蒙蒙。</li>
+        </ul>
+
+        <h2>混合光照：静态阴影与动态物体的和解</h2>
+
+        <p>灯设成 Mixed 后，静态物体吃烘焙光，动态物体怎么办？四种模式的选择是项目级决策：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A["Mixed 灯光模式选择"] --> B{需要实时直接光吗?<br>灯会变色/移动/开关?}
+    B -->|会变化| C["直接光不能烘<br>→ Realtime 灯 + 只烘间接"]
+    B -->|完全静态| D{动态物体要投阴影到静态场景?}
+    D -->|要且质量要求高| E["Shadowmask<br>静态阴影烘焙进遮罩图<br>动态阴影实时，远处合并"]
+    D -->|要但预算紧| F["Baked Indirect<br>直接光全实时，只烘间接<br>阴影全实时，最贵但最灵活"]
+    D -->|不要/低端机| G["Subtractive<br>全烘焙，动态物体阴影<br>用主灯实时阴影近似"]
+</pre>
+            <figcaption>混合模式决策：Shadowmask 是画质/性能平衡点，Subtractive 是移动端兜底</figcaption>
+        </figure>
+
+        <ul>
+            <li><strong>Shadowmask</strong>：静态物体的阴影存在 shadowmask 贴图（RGBA 四通道支持四盏灯重叠），Shader 里 <code>UnityShadowMask</code> 采样后与实时阴影按距离合并。近处实时、远处烘焙，过渡带平滑。</li>
+            <li><strong>Distance Shadowmask</strong>：Quality Settings 里设阴影距离，距离外自动切纯烘焙——开放世界的标配。</li>
+            <li><strong>Subtractive</strong> 的坑：动态物体在烘焙阴影里不会被二次压暗（纸片人问题），需要用 Light Probe Proxy Volume 或接受瑕疵。</li>
+        </ul>
+
+        <h2>LOD 与 GPU Instancing</h2>
+
+        <h3>LOD Group：按屏占比换模型</h3>
+
+<pre><code class="language-csharp">// LOD Group 组件的核心配置（也可代码构建）
+var lodGroup = gameObject.AddComponent&lt;LODGroup&gt;();
+var lods = new LOD[3];
+lods[0] = new LOD(0.6f, new[] { highDetailRenderer });   // 屏占比 > 60%
+lods[1] = new LOD(0.3f, new[] { midDetailRenderer });    // 30% ~ 60%
+lods[2] = new LOD(0.05f, new[] { billboardRenderer });   // 5% ~ 30%，再小剔除
+lodGroup.SetLODs(lods);
+lodGroup.RecalculateBounds();</code></pre>
+
+        <p>切换瞬间会"跳变"。Cross-fade 模式用抖动透明在两档间过渡（需要 Shader 支持 <code>unity_LODFade</code>），代价是过渡期两档都画。屏占比阈值按<strong>包围盒高度/屏幕高度</strong>算，细长物体的阈值要单独调。</p>
+
+        <h3>GPU Instancing：一次提交画一千个</h3>
+
+        <p>同网格同材质的大量物体（草、树、子弹、人群），Draw Call 的 CPU 开销远超 GPU 本身。Instancing 把每实例数据（矩阵、颜色）打包进缓冲，一次 Draw Call 画整批：</p>
+
+<pre><code class="language-hlsl">#pragma multi_compile_instancing
+
+struct VertexData {
+    float4 position : POSITION;
+    UNITY_VERTEX_INPUT_INSTANCE_ID          // 声明实例 ID
+};
+struct v2f {
+    float4 pos : SV_POSITION;
+    UNITY_VERTEX_INPUT_INSTANCE_ID
+};
+
+UNITY_INSTANCING_BUFFER_START(PerInstance)
+    UNITY_DEFINE_INSTANCED_PROP(float4, _Color)
+UNITY_INSTANCING_BUFFER_END(PerInstance)
+
+v2f vert (VertexData v) {
+    v2f o;
+    UNITY_SETUP_INSTANCE_ID(v);
+    UNITY_TRANSFER_INSTANCE_ID(v, o);
+    // instancing 开启时 unity_ObjectToWorld 按实例 ID 从缓冲取
+    o.pos = UnityObjectToClipPos(v.position);
+    return o;
+}
+float4 frag (v2f i) : SV_TARGET {
+    UNITY_SETUP_INSTANCE_ID(i);
+    return UNITY_ACCESS_INSTANCED_PROP(PerInstance, _Color);
+}</code></pre>
+
+        <p>三种批处理的适用边界（第 14 章会加入 SRP Batcher 凑齐四种）：</p>
+
+        <table>
+            <thead><tr><th>手段</th><th>合并什么</th><th>限制</th></tr></thead>
+            <tbody>
+                <tr><td>静态批处理</td><td>构建期合并静态网格</td><td>内存换 CPU；物体不能动；合并后剔除粒度变粗</td></tr>
+                <tr><td>动态批处理</td><td>运行时合并小网格</td><td>顶点数上限（约 300）、材质必须完全相同；CPU 合并本身有开销</td></tr>
+                <tr><td>GPU Instancing</td><td>一次 Draw 画多实例</td><td>同网格同材质；MaterialPropertyBlock 会打断（SRP Batcher 同样）</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-danger">
+            <strong>陷阱：MaterialPropertyBlock 与批处理的冲突</strong>。给每个 Renderer 设不同颜色（MPB）会打断 GPU Instancing 与 SRP Batcher——per-object 数据必须走 instanced buffer（<code>UNITY_DEFINE_INSTANCED_PROP</code>）或 DrawMeshInstanced 的显式数组。"用了 MPB 反而更卡"是性能排查的高频案例，Frame Debugger 里看批次断开原因即可确认。
+        </div>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>烘焙后动态物体死黑</strong>：场景没有探针或探针没烘焙；查 Gizmos 里探针插值四面体是否覆盖物体活动范围。</li>
+            <li><strong>光照贴图漏光/黑斑</strong>：UV2 重叠或纹素密度不足；Lighting 面板的 Baked Lightmaps 预览逐 texel 检查。</li>
+            <li><strong>LOD 闪烁</strong>：阈值附近屏占比抖动，开 cross-fade 或加滞回。</li>
+            <li><strong>Instancing 没生效</strong>：材质没勾 Enable Instancing、Shader 缺 multi_compile_instancing、或 MPB 打断；Frame Debugger 显示 "Draw Mesh (instanced)" 才算成功。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>间接光离线烘焙：静态用 Lightmap（UV2 不可重叠），动态用 Light Probes（球谐插值）</li>
+            <li>Mixed 四模式按"灯是否变化、动态阴影需求、预算"决策；Shadowmask 是平衡点</li>
+            <li>LOD 按屏占比换档，cross-fade 消跳变；Instancing 解决同网格大量重复的 CPU 开销</li>
+            <li>MPB 打断批处理；per-object 数据走 instanced buffer</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-16/" target="_blank">16 - Static Lighting</a> · <a href="https://catlikecoding.com/unity/tutorials/rendering/part-17/" target="_blank">17 - Mixed Lighting</a> · <a href="https://catlikecoding.com/unity/tutorials/rendering/part-18/" target="_blank">18 - Realtime GI, LOD</a> · <a href="https://catlikecoding.com/unity/tutorials/rendering/part-19/" target="_blank">19 - GPU Instancing</a></li>
+                <li><a href="https://docs.unity3d.com/Manual/LightMode-Mixed.html" target="_blank">Unity 官方：Mixed 灯光模式详解</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="10-延迟着色与雾效.html">← 上一章：延迟着色与雾效</a>
+            <a href="12-高级几何与映射.html">下一章：高级几何与映射 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

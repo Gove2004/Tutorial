@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>光照基础 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="03-纹理与材质合成.html">← 上一章</a>
+        <a href="05-多光源渲染.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>光照基础：漫反射与高光</h1>
+
+        <p>光照模型回答一个问题：给定光线方向、表面朝向、观察方向，这个片元应该多亮？本章手写 Unity 经典光照模型的两个组成部分——Lambert 漫反射与 Blinn-Phong 高光，并解释每个公式项的物理含义。这是理解 Standard Shader 与 PBR（第 8 章）的地基。</p>
+
+        <h2>漫反射：Lambert 余弦定律</h2>
+
+        <p>粗糙表面把入射光均匀散射到各方向，亮度只取决于<strong>表面正对光源的程度</strong>：法线 N 与光线方向 L 的夹角余弦。正对最亮，侧对变暗，背对为零：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 340" role="img" aria-label="漫反射与高光的几何关系：法线 N 垂直表面，光线方向 L 与 N 夹角决定漫反射亮度，观察方向 V 与 L 的半程向量 H 决定高光">
+                <line x1="80" y1="260" x2="640" y2="260" stroke="var(--text-muted)" stroke-width="2"/>
+                <text x="645" y="285" text-anchor="end" fill="var(--text-muted)" font-size="13">表面</text>
+                <circle cx="360" cy="260" r="4" fill="var(--text-strong)"/>
+                <line x1="360" y1="260" x2="360" y2="88" stroke="var(--primary)" stroke-width="2.5"/>
+                <polygon points="355,88 360,80 365,88" fill="var(--primary)"/>
+                <text x="372" y="92" fill="var(--text-strong)" font-size="15">N 法线</text>
+                <line x1="200" y1="110" x2="354" y2="254" stroke="var(--callout-warning-bar)" stroke-width="2.5"/>
+                <polygon points="348,244 360,260 344,252" fill="var(--callout-warning-bar)"/>
+                <text x="188" y="100" text-anchor="end" fill="var(--text-strong)" font-size="15">L 指向光源</text>
+                <line x1="360" y1="260" x2="540" y2="130" stroke="var(--callout-tip-bar)" stroke-width="2.5"/>
+                <polygon points="532,130 544,126 538,140" fill="var(--callout-tip-bar)"/>
+                <text x="552" y="122" fill="var(--text-strong)" font-size="15">V 指向相机</text>
+                <line x1="360" y1="260" x2="430" y2="96" stroke="var(--callout-danger-bar)" stroke-width="2" stroke-dasharray="6 4"/>
+                <polygon points="424,98 432,88 434,102" fill="var(--callout-danger-bar)"/>
+                <text x="444" y="86" fill="var(--text-strong)" font-size="15">H = normalize(L + V)</text>
+                <path d="M 328 231 A 45 45 0 0 1 360 215" fill="none" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <text x="316" y="212" text-anchor="end" fill="var(--text-muted)" font-size="13">θ：cos θ = N·L</text>
+                <text x="120" y="315" fill="var(--text-muted)" font-size="14">漫反射 = max(0, N·L)　　高光 = pow(max(0, N·H), 光泽度)</text>
+            </svg>
+            <figcaption>光照计算的四个向量：N、L 决定漫反射；N 与半程向量 H 的贴合度决定高光</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">// 片元着色器内，均为世界空间单位向量
+float3 normal = normalize(i.normal);
+float3 lightDir = _WorldSpaceLightPos0.xyz;   // 平行光：方向；点光：位置（第 5 章区分）
+float3 lightColor = _LightColor0.rgb;         // 光源颜色 × 强度
+
+float ndotl = max(0, dot(normal, lightDir));
+float3 diffuse = albedo * lightColor * ndotl;</code></pre>
+
+        <div class="callout callout-warning">
+            <strong>两个必须 normalize 的理由</strong>：①法线经过插值后长度不再是 1（三角形三个顶点法线的线性平均会缩短）；②<code>max(0, …)</code> 不能省——背向面点积为负，不 clamp 会出现"负光照"把颜色减黑。这两个错误都表现为诡异的暗斑，且只在特定角度出现。
+        </div>
+
+        <h2>高光：从 Phong 到 Blinn-Phong</h2>
+
+        <p>光滑表面像模糊的镜子：视线越接近反射方向越亮。Phong 模型直接算反射向量 R 与 V 的点积；Blinn-Phong 改用<strong>半程向量</strong> H = normalize(L + V)，算 N·H。Unity 采用后者，原因不只是省一次 <code>reflect</code>：</p>
+
+        <ul>
+            <li>Phong 在掠射角下高光会被过早截断（R 与 V 夹角超过 90° 直接归零），出现难看的硬边；Blinn-Phong 的 H 变化更平缓，掠射角高光形状更自然。</li>
+            <li>N·H 正是微表面理论中"朝向恰能把光反射进眼睛的微面元比例"的输入，与第 8 章 PBR 的法线分布函数（NDF）一脉相承。</li>
+        </ul>
+
+        <p>两种模型的衰减曲线差异可以直接画出来（同一光泽度下按角度采样）：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-specular" style="height:380px">
+                <p class="chart-fallback">光泽度 32 时：Blinn-Phong（N·H^32）在偏角 0° 为 1.0、20° 约 0.42、40° 约 0.02；Phong（R·V^32）衰减更快，10° 约 0.43、20° 约 0.02。Blinn 高光更宽更柔和（按公式计算的示例数据）。</p>
+            </div>
+            <script type="application/json" id="spec-specular">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 42, "bottom": 60 },
+                "xAxis": { "type": "category", "name": "视线偏离理想反射方向（度）", "nameLocation": "middle", "nameGap": 32, "boundaryGap": false,
+                    "data": ["0", "5", "10", "15", "20", "25", "30", "35", "40", "45"] },
+                "yAxis": { "type": "value", "name": "高光强度", "min": 0, "max": 1 },
+                "series": [
+                    { "name": "Blinn-Phong (N·H)^32", "type": "line", "smooth": true, "symbol": "none",
+                      "data": [1.0, 0.85, 0.62, 0.42, 0.26, 0.15, 0.08, 0.04, 0.02, 0.01] },
+                    { "name": "Phong (R·V)^32", "type": "line", "smooth": true, "symbol": "none",
+                      "data": [1.0, 0.75, 0.43, 0.19, 0.06, 0.015, 0.003, 0.0005, 0.0, 0.0] }
+                ]
+            }
+            </script>
+            <figcaption>同指数下 Blinn-Phong 的高光更宽、拖尾更长（按公式计算的示例数据）；换算关系约为 Blinn 指数 ≈ 4 × Phong 指数</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">Properties {
+    _Smoothness ("Smoothness", Range(0, 1)) = 0.5
+    _SpecColor ("Specular Color", Color) = (1, 1, 1, 1)
+}
+// ...
+float3 viewDir = normalize(_WorldSpaceCameraPos - i.worldPos);
+float3 halfVec = normalize(lightDir + viewDir);
+float nh = max(0, dot(normal, halfVec));
+// 平滑度映射到指数：Unity 用 100 倍指数空间
+float specPower = exp2(10 * _Smoothness + 1);
+float3 specular = _SpecColor.rgb * lightColor * pow(nh, specPower);
+
+float3 color = diffuse + specular;</code></pre>
+
+        <div class="sidebar-note">
+            <strong>为什么高光要乘光源颜色而漫反射乘 albedo？</strong>非金属（电介质）的高光是表面直接反射，不带材质颜色，所以用白色/光源色；金属的高光带材质颜色（第 8 章金属工作流会把 _SpecColor 换成 albedo）。塑料红球的高光是白的，红铜球的高光是红的——这是区分金属与非金属最直观的视觉线索。
+        </div>
+
+        <h2>接入 Unity 光照管线</h2>
+
+        <p>要让 <code>_LightColor0</code>、<code>_WorldSpaceLightPos0</code> 有值，Pass 必须声明 LightMode 并引入光照库：</p>
+
+<pre><code class="language-hlsl">Pass {
+    Tags { "LightMode" = "ForwardBase" }   // 主平行光 + 环境光在这个 Pass
+    HLSLPROGRAM
+    #pragma vertex vert
+    #pragma fragment frag
+    #include "UnityCG.cginc"
+    #include "Lighting.cginc"      // _LightColor0 在这里声明
+    // ...
+    ENDHLSL
+}</code></pre>
+
+        <ul>
+            <li><code>ForwardBase</code>：每物体一次，处理最亮的平行光、环境光、光照贴图。场景没有平行光时 <code>_LightColor0</code> 为黑——物体全黑先查场景灯光，别急着改 Shader。</li>
+            <li><code>ForwardAdd</code>：每个额外逐像素光源再画一遍物体，加法混合。这是下一章的主题。</li>
+            <li>环境光兜底：<code>ShadeSH9(float4(normal, 1))</code> 采样球谐环境光，避免背光面死黑。生产 Shader 几乎总要加这一项。</li>
+        </ul>
+
+        <details>
+            <summary>点击展开：能量守恒——为什么 diffuse + specular 直接相加不严谨</summary>
+            <div class="details-content">
+                <p>反射的光不能多于入射的光。高光拿走一部分能量后，漫反射应该相应减少。Blinn-Phong 直接相加，光滑材质会偏亮。Unity 内置管线用 <code>UnityEnergyConservationBetweenDiffuseAndSpecular</code> 之类的函数按高光色削减漫反射；PBR 则用 ks/kd 分配（金属 kd=0）。写风格化 Shader 可以不管守恒，写写实材质必须管——否则打光越多的场景越"过曝"。</p>
+            </div>
+        </details>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>背光面全黑</strong>：正常（没加环境光）。加 SH 环境光或补光，而不是给 N·L 加偏移。</li>
+            <li><strong>高光随距离闪烁</strong>：高指数 pow 在低精度 half 下溢出，高光计算用 float；或降低指数改用规范化高光（乘 (n+2)/2π）。</li>
+            <li><strong>高光形状被拉成条状</strong>：法线插值未归一化，或模型法线本身有问题（导入设置 Calculate Normals 检查）。</li>
+            <li><strong>逐项输出调试</strong>：<code>return float4(ndotl.xxx, 1)</code> 单看漫反射项，再单看高光项，最后合成。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>漫反射 = albedo × 光色 × max(0, N·L)；法线与方向向量必须归一化</li>
+            <li>Blinn-Phong 用半程向量 N·H，掠射角表现优于 Phong，且与 PBR 理论衔接</li>
+            <li>非金属高光不带材质色；高光与漫反射之间要考虑能量守恒</li>
+            <li>ForwardBase 拿主光，环境光用 ShadeSH9 兜底</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-4/" target="_blank">Catlike Coding: Rendering 4 - The First Light</a></li>
+                <li><a href="https://zhuanlan.zhihu.com/p/137429554" target="_blank">知乎中文翻译系列目录</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="03-纹理与材质合成.html">← 上一章：纹理与材质合成</a>
+            <a href="05-多光源渲染.html">下一章：多光源渲染 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

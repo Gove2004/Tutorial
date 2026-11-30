@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>延迟着色与雾效 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="09-透明渲染.html">← 上一章</a>
+        <a href="11-烘焙光照与渲染性能.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>延迟着色与雾效</h1>
+
+        <p>第 5 章算过前向渲染的账：O(物体 × 灯)。延迟着色把"算材质"和"算光照"拆成两个阶段，复杂度降为 O(物体 + 灯 × 覆盖像素)，代价是 G-Buffer 的带宽与显存。本章讲清 G-Buffer 的布局、光照 Pass 的工作方式、延迟的适用边界，顺带实现雾效——它是理解"深度重建世界坐标"的第一个实战。</p>
+
+        <h2>把光照推迟到逐像素</h2>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    subgraph G["阶段 1：Geometry Pass（每物体一次）"]
+        A[物体网格] --> B["Deferred Pass：只写材质属性，不算光照"]
+        B --> C[G-Buffer]
+    end
+    subgraph L["阶段 2：Light Pass（每灯一次，全屏或体积）"]
+        C --> D["读 G-Buffer + 深度重建世界坐标"]
+        D --> E["逐像素算 BRDF，加法叠加到光照缓冲"]
+    end
+    E --> F["Forward Pass：透明物体、天空盒（延迟处理不了）"]
+    F --> G[最终画面]
+</pre>
+            <figcaption>延迟着色三段式：先存材质，再逐灯算光，最后前向补透明——灯数与物体数解耦</figcaption>
+        </figure>
+
+        <h3>G-Buffer 里存什么</h3>
+
+        <p>Built-in 延迟管线的四张渲染目标（每像素约 16 字节，1080p 约 33MB，开 MSAA 翻倍再翻倍）：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 880 250" role="img" aria-label="G-Buffer 布局：RT0 存漫反射颜色与遮挡，RT1 存高光色与粗糙度，RT2 存世界法线与用途标记，RT3 存自发光与光照累积，另有独立深度缓冲">
+                <rect x="20" y="50" width="200" height="120" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="120" y="80" text-anchor="middle" fill="var(--text-strong)" font-size="15">RT0 (ARGB32)</text>
+                <text x="120" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="13">RGB: 漫反射色</text>
+                <text x="120" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">A: 遮挡 (Occlusion)</text>
+                <rect x="240" y="50" width="200" height="120" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="340" y="80" text-anchor="middle" fill="var(--text-strong)" font-size="15">RT1 (ARGB32)</text>
+                <text x="340" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="13">RGB: 高光色 F0</text>
+                <text x="340" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">A: 粗糙度</text>
+                <rect x="460" y="50" width="200" height="120" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="560" y="80" text-anchor="middle" fill="var(--text-strong)" font-size="15">RT2 (ARGB2101010)</text>
+                <text x="560" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="13">RGB: 世界法线</text>
+                <text x="560" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">A: 材质用途标记</text>
+                <rect x="680" y="50" width="180" height="120" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="770" y="80" text-anchor="middle" fill="var(--text-strong)" font-size="15">RT3 (HDR)</text>
+                <text x="770" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="13">自发光 + 环境光</text>
+                <text x="770" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">灯光累积目标</text>
+                <text x="440" y="210" text-anchor="middle" fill="var(--text-muted)" font-size="14">另有深度缓冲：Light Pass 用它重建每个像素的世界坐标</text>
+                <text x="440" y="235" text-anchor="middle" fill="var(--callout-warning-bar)" font-size="13">带宽是延迟的主要成本：每帧写入 + 读出这 16+ 字节/像素</text>
+            </svg>
+            <figcaption>G-Buffer 是"材质属性的像素快照"：光照阶段不再需要任何几何信息</figcaption>
+        </figure>
+
+        <p>自定义 Deferred Pass 的片元输出多目标：</p>
+
+<pre><code class="language-hlsl">Pass {
+    Tags { "LightMode" = "Deferred" }
+    HLSLPROGRAM
+    #pragma vertex vert
+    #pragma fragment frag
+    #pragma exclude_renderers nomrt      // 需要 MRT 支持
+    #include "UnityCG.cginc"
+    #include "UnityPBSLighting.cginc"
+
+    void frag (v2f i,
+        out half4 outDiffuse   : SV_Target0,
+        out half4 outSpec      : SV_Target1,
+        out half4 outNormal    : SV_Target2,
+        out half4 outEmission  : SV_Target3)
+    {
+        // ... 采样材质贴图，算 diffuseColor / specularColor / roughness
+        outDiffuse  = half4(diffuseColor, occlusion);
+        outSpec     = half4(specularColor, roughness);
+        outNormal   = half4(worldNormal * 0.5 + 0.5, 1);
+        outEmission = half4(emission + ambientIBL, 1);
+    }
+    ENDHLSL
+}</code></pre>
+
+        <h3>Light Pass：从深度重建位置</h3>
+
+        <p>光照阶段只有一个全屏三角形（或灯的体积网格），每个像素的世界坐标从深度反推：</p>
+
+<pre><code class="language-hlsl">// 屏幕 UV + 深度 → 世界坐标（延迟光照的核心三步）
+float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
+float4 clipPos = float4(uv * 2 - 1, depth, 1);
+float4 viewPos = mul(unity_CameraInvProjection, clipPos);
+viewPos /= viewPos.w;                          // 透视除法逆运算
+float3 worldPos = mul(unity_CameraToWorld, viewPos).xyz;</code></pre>
+
+        <p>点光/聚光只画<strong>灯的体积</strong>（球/锥），体积外的像素根本不进片元着色器——这是"灯数 × 覆盖像素"而非"灯数 × 全屏像素"的原因。平行光覆盖全屏，用全屏 Pass。</p>
+
+        <div class="callout callout-warning">
+            <strong>延迟的四个硬边界</strong>：①透明物体没有 G-Buffer 位置（一个像素只能存一层材质），必须回到前向；②MSAA 下 G-Buffer 按样本存储，带宽爆炸，通常改用后处理 AA（FXAA，第 13 章）；③材质模型被 G-Buffer 布局锁死（各向异性、清漆、次表面塞不进去，URP 的 Forward+ 因此回归前向）；④移动端带宽敏感，TBDR 架构上延迟优势缩水。选型时先问：灯多吗？材质统一吗？目标平台带宽够吗？
+        </div>
+
+        <h2>雾效：深度重建的第一个应用</h2>
+
+        <p>雾按距离把物体颜色混向雾色。距离从深度来，公式有三种：</p>
+
+        <p>\[\text{线性：} f = \frac{d_{end} - d}{d_{end} - d_{start}} \qquad \text{指数：} f = e^{-\rho d} \qquad \text{指数平方：} f = e^{-(\rho d)^2}\]</p>
+
+<pre><code class="language-hlsl">// Built-in 雾宏体系
+#pragma multi_compile_fog
+struct v2f {
+    // ...
+    UNITY_FOG_COORDS(5)
+};
+v2f vert (...) {
+    // ...
+    UNITY_TRANSFER_FOG(o, o.pos);
+    return o;
+}
+float4 frag (v2f i) : SV_TARGET {
+    float4 color = /* 光照结果 */;
+    UNITY_APPLY_FOG(i.fogCoord, color);   // 按 Lighting 面板的雾设置混合
+    return color;
+}</code></pre>
+
+        <ul>
+            <li>指数雾没有明确起点，近处也有一层薄雾，更自然；线性雾适合精确控制"多少米外全白"。</li>
+            <li>雾在<strong>透明物体之后</strong>应用会连雾一起混合两次——透明 Shader 里雾要乘 alpha 或手动控制。</li>
+            <li>延迟管线的雾在全屏光照阶段统一算（有深度就能算距离），不需要每个材质写雾代码——这是延迟的又一个隐性收益。</li>
+        </ul>
+
+        <details>
+            <summary>点击展开：高度雾与体积感</summary>
+            <div class="details-content">
+                <p>均匀雾让山顶和山谷一样白，缺乏层次。高度雾把密度做成高度的函数（指数衰减），距离积分沿视线做解析近似：<code>fogAmount = density * exp(-camY * falloff) * (1 - exp(-dist * rayDirY * falloff)) / rayDirY</code>。再进一步是体积雾（Froxel 网格 + 光照注入），URP/HDRP 的 Volumetric 系效果属于第 16 章之后的进阶方向。屏幕空间深度重建是这一切的地基，务必先把它写熟。</p>
+            </div>
+        </details>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>延迟下物体全黑</strong>：Shader 没有 Deferred Pass，被当成不支持直接跳过或回退前向失败。</li>
+            <li><strong>光照位置错位/随相机漂移</strong>：深度重建忘了除 w，或 UV 没处理平台翻转（_ProjectionParams.x）。</li>
+            <li><strong>法线有噪点</strong>：RT2 精度（10 位）不够或法线没归一化就编码。</li>
+            <li><strong>雾把天空盒也染了</strong>：天空盒 Shader 不该应用雾；深度为远平面时 fog 因子应归零。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>延迟 = Geometry Pass 存材质 + Light Pass 逐像素算光；复杂度与物体数解耦</li>
+            <li>G-Buffer 约 16 字节/像素，带宽是主要成本；透明、MSAA、特殊材质是硬边界</li>
+            <li>深度重建世界坐标：UV+深度 → 裁剪 → 逆投影 → 逆视图，三步固定套路</li>
+            <li>雾按距离混色，线性/指数/指数平方三种曲线；延迟管线雾统一在光照阶段算</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-13/" target="_blank">Rendering 13 - Deferred Shading</a> · <a href="https://catlikecoding.com/unity/tutorials/rendering/part-14/" target="_blank">14 - Fog</a> · <a href="https://catlikecoding.com/unity/tutorials/rendering/part-15/" target="_blank">15 - Deferred Lights</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="09-透明渲染.html">← 上一章：透明渲染</a>
+            <a href="11-烘焙光照与渲染性能.html">下一章：烘焙光照与渲染性能 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

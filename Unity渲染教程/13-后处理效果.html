@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>后处理效果 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="12-高级几何与映射.html">← 上一章</a>
+        <a href="14-自定义SRP管线.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>后处理效果</h1>
+
+        <p>后处理把整帧画面当一张图再加工：泛光（Bloom）、景深（DoF）、抗锯齿（FXAA）、色调映射。它们的共同底座是<strong>全屏 Blit + 降采样金字塔 + 深度/亮度采样</strong>。本章手写三个效果的原理与核心代码（对应进阶渲染 4–6 篇），并讲清 HDR 与色调映射为什么是 Bloom 的前提。</p>
+
+        <h2>全屏效果的骨架</h2>
+
+        <p>后处理 = 拿源 RenderTexture 画一个全屏三角形到目标 RT。<code>Graphics.Blit(src, dst, material)</code> 是入口，Shader 只需采样 <code>_MainTex</code>：</p>
+
+<pre><code class="language-hlsl">Shader "Hidden/SimplePostFX" {
+    Properties { _MainTex ("Source", 2D) = "white" {} }
+    SubShader {
+        Cull Off ZWrite Off ZTest Always
+        Pass {
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+            sampler2D _MainTex; float4 _MainTex_TexelSize; // xy=1/宽高, zw=宽高
+
+            struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+            v2f vert (appdata_img v) {
+                v2f o;
+                o.pos = UnityObjectToClipPos(v.vertex);
+                o.uv = v.texcoord;
+                #if UNITY_UV_STARTS_AT_TOP
+                if (_MainTex_TexelSize.y &lt; 0) o.uv.y = 1 - o.uv.y; // 平台翻转
+                #endif
+                return o;
+            }
+            float4 frag (v2f i) : SV_TARGET { return tex2D(_MainTex, i.uv); }
+            ENDHLSL
+        }
+    }
+}</code></pre>
+
+        <div class="callout callout-tip">
+            <strong>_MainTex_TexelSize 是后处理的瑞士军刀</strong>：任何"偏移 N 像素采样"都写成 <code>uv + float2(dx, dy) * _MainTex_TexelSize.xy</code>。模糊、边缘检测、FXAA 全靠它。
+        </div>
+
+        <h2>Bloom：亮部溢出</h2>
+
+        <p>真实镜头对强光产生散射光晕。模拟流程四步，成本大头在降采样金字塔：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A["HDR 源图<br>亮度可 > 1"] --> B["预过滤：阈值提取亮部<br>软膝盖过渡"]
+    B --> C["逐级降采样 + 模糊<br>1/2 → 1/4 → 1/8 …"]
+    C --> D["逐级升采样叠加<br>小图贡献大光晕"]
+    D --> E["与原图相加<br>强度系数控制"]
+    E --> F["色调映射 → LDR 输出"]
+</pre>
+            <figcaption>Bloom 流水线：金字塔让"大半径模糊"只需对数级成本；HDR 是前提，LDR 图提不出真亮部</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">// 预过滤：软阈值（knee）避免亮部边界硬切
+float brightness = Max3(c.r, c.g, c.b);
+float soft = brightness - _Threshold + _Knee;
+soft = clamp(soft, 0, 2 * _Knee);
+soft = soft * soft / (4 * _Knee + 0.0001);
+float contribution = max(soft, brightness - _Threshold) / max(brightness, 0.0001);
+return c * contribution;</code></pre>
+
+        <ul>
+            <li><strong>为什么必须 HDR</strong>：LDR 里最亮就是 1，太阳和白纸一样亮，Bloom 分不清。HDR 渲染目标（R11G11B10 或 RGBA16F）让发光材质写 5、10 的亮度，阈值 1.1 只提取真光源。Emission 强度（第 8 章）在这里兑现。</li>
+            <li><strong>金字塔 vs 单次大核模糊</strong>：半径 64 像素的高斯要 128+ taps；降 6 级再升回来只要 ~24 taps，光晕还更柔和。现代 Bloom（COD 方案）用 13-tap 降采样 + 9-tap 帐篷升采样，兼顾稳定与性能。</li>
+            <li><strong>闪烁问题</strong>：亚像素亮点在降采样时忽有忽无。Karis 平均（按亮度加权）抑制 firefly，是生产 Bloom 的标配。</li>
+        </ul>
+
+        <h2>景深：按深度模糊</h2>
+
+        <p>相机只有一个对焦平面清晰。实现分两档：</p>
+
+        <ul>
+            <li><strong>简化版（原系列方案）</strong>：按深度算弥散圈（CoC）大小，CoC 决定采样模糊金字塔的哪一级。快，但前景物体边缘会"渗色"到清晰背景上。</li>
+            <li><strong>分离式（生产方案）</strong>：前景/背景分开处理——背景按 CoC 散射（gather 时只接受 CoC ≥ 自己的样本），前景单独降采样模糊再按 CoC 合成，避免渗色。</li>
+        </ul>
+
+<pre><code class="language-hlsl">// CoC：薄透镜模型的工程近似
+float depth = LinearEyeDepth(SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv));
+float coc = abs(depth - _FocusDistance) / depth * _Aperture;
+coc = clamp(coc, 0, _MaxCoC);
+// 用 coc 选模糊级别（简化版）
+float4 blurred = tex2Dlod(_BlurPyramid, float4(uv, 0, log2(coc + 1)));
+return lerp(sharp, blurred, saturate(coc));</code></pre>
+
+        <div class="callout callout-warning">
+            <strong>透明物体在 DoF 里是清晰的鬼影</strong>：深度纹理没有透明物体（第 9 章），它们的像素按背景深度算 CoC。这是深度系后处理（DoF/SSAO/雾）的共同盲区，接受或给透明物体单独深度 Pass。
+        </div>
+
+        <h2>FXAA：在最终图上找边缘</h2>
+
+        <p>MSAA 在光栅化阶段多样本覆盖，延迟管线用不起（第 10 章）；FXAA 是纯后处理：找亮度对比大的边缘，沿边缘方向做定向混合。核心步骤：</p>
+
+        <ol>
+            <li>采样自身与四邻的亮度（luma），算局部对比度；低于阈值直接返回（大部分像素走这条早退路径）。</li>
+            <li>判断边缘是水平还是垂直（上下差 vs 左右差）。</li>
+            <li>沿边缘两端步进搜索端点，算出亚像素偏移量。</li>
+            <li>在垂直于边缘的方向按偏移量采样混合——本质是"把锯齿台阶抹成斜坡"。</li>
+        </ol>
+
+<pre><code class="language-hlsl">// FXAA 的早退判断（完整实现约百行，此处为骨架）
+float lumaM = Luma(rgbM);
+float lumaRange = max(max(lumaN, lumaS), max(lumaE, lumaW)) - min(...);
+if (lumaRange &lt; max(_ContrastThreshold, lumaM * _RelativeThreshold))
+    return float4(rgbM, 1);   // 非边缘，零成本
+// ... 边缘方向判断 + 端点搜索 + 定向混合</code></pre>
+
+        <ul>
+            <li>FXAA 便宜（每像素 ~10 taps）、全屏统一处理（含透明物体），代价是<strong>整体轻微变糊</strong>，高频纹理细节受损。</li>
+            <li>当代替代：SMAA（边缘检测更准）、TAA（时域累积，画质最好但有鬼影）。URP 内置 FXAA/SMAA，TAA 在 Unity 6 起提供。理解 FXAA 的"亮度找边"思路是理解所有后处理 AA 的起点。</li>
+        </ul>
+
+        <h2>色调映射：HDR 到屏幕的最后一步</h2>
+
+        <p>Bloom 之后画面仍是 HDR，直接 clamp 会大面积死白。色调映射压缩动态范围：Reinhard（\(c/(1+c)\)，简单但灰）、ACES 拟合（电影感对比，业界默认）、Neutral（保色相）。<strong>顺序必须是 Bloom → 色调映射 → 色彩分级 → AA</strong>，AA 放最后是因为它要在最终显示空间找边缘。</p>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>Bloom 没效果</strong>：相机没开 HDR / RT 格式是 LDR；或 Emission 强度没超过阈值。</li>
+            <li><strong>Bloom 闪烁</strong>：缺 Karis 平均，亚像素亮点不稳定。</li>
+            <li><strong>DoF 前景渗色</strong>：用了简化版 gather，换分离式前景处理。</li>
+            <li><strong>后处理上下颠倒</strong>：Blit 链中某级 RT 翻转标记没处理（UNITY_UV_STARTS_AT_TOP）。</li>
+            <li><strong>画面越来越糊</strong>：RT 尺寸在 Blit 链中被反复减半后没恢复；检查 GetTemporary 的尺寸参数。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>后处理骨架 = 全屏 Blit + TexelSize 偏移采样；平台翻转必须处理</li>
+            <li>Bloom 四步：软阈值预过滤 → 降采样金字塔 → 升采样叠加 → 色调映射；HDR 是前提</li>
+            <li>DoF 按深度算 CoC；生产方案前景背景分离防渗色</li>
+            <li>FXAA 亮度找边 + 定向混合，便宜但糊；顺序上 AA 永远最后</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/advanced-rendering/bloom/" target="_blank">Bloom</a> · <a href="https://catlikecoding.com/unity/tutorials/advanced-rendering/depth-of-field/" target="_blank">Depth of Field</a> · <a href="https://catlikecoding.com/unity/tutorials/advanced-rendering/fxaa/" target="_blank">FXAA</a></li>
+                <li><a href="https://learnopengl.com/Guest-Articles/2022/Phys.-Based-Bloom" target="_blank">LearnOpenGL: Physical Bloom（COD 金字塔方案详解）</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="12-高级几何与映射.html">← 上一章：高级几何与映射</a>
+            <a href="14-自定义SRP管线.html">下一章：自定义 SRP 管线 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

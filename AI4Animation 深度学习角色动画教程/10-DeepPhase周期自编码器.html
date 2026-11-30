@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>周期自编码器：把相位画成一个圆 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="09-局部运动相位与神经动力.html">← 上一章</a>
+        <a href="11-码本匹配与离散潜空间.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>周期自编码器：把相位画成一个圆</h1>
+
+        <p class="intro">
+            前面九章里，相位一直是个标量。PFNN 把它当作一个 <code>[0,1)</code> 的特征喂进网络，
+            LMP 把它当作一个差分出来的累加量，NDO 把它当作动力系统的自变量。它们都能工作，
+            但都在同一个地方打补丁：周期这件事没有出现在表示里，只出现在数据处理里。
+            本章讲的 DeepPhase（SIGGRAPH 2022）把补丁撤掉，改成一句话的设计决定——
+            <em>相位是周期量，所以潜空间的拓扑就应该是圆</em>。
+            这一支是 Python 重写版真正继承下来的血脉：
+            <code>ai4animation/AI/Models/PeriodicAutoencoder.py</code> 里那 152 行，
+            是研究线 <code>SIGGRAPH_2022/PyTorch/PAE/PAE.py</code> 的直接后代。
+        </p>
+
+        <h2>为什么标量相位不够：一个数字例子</h2>
+
+        <p>
+            把相位记作 <code>φ ∈ [0,1)</code>，一圈是一个步态周期。取真值 <code>φ = 0.98</code>，
+            网络预测了 <code>φ̂ = 0.02</code>。动画上这是不是错的？
+            差 0.04 圈——不到 15°，脚还没落地，重心几乎一致。这在周期意义上是「几乎正确」。
+            但如果你把 φ 当成普通特征、用 MSE 回归，损失是：
+        </p>
+
+        <p>
+            <code>(0.98 − 0.02)² = 0.96² = 0.9216</code>
+        </p>
+
+        <p>
+            而一个真正差得远的预测 <code>φ̂ = 0.50</code>（半步差，迈错脚），损失只有
+            <code>(0.98 − 0.50)² = 0.2304</code>。<strong>损失把「基本正确」判成了「错得离谱」，
+            比真正的错误还大四倍。</strong>这不是精度问题，是度量空间选错了。
+        </p>
+
+        <p>
+            更糟的是梯度方向。真值在边界 <code>0.98</code> 附近时，最优预测应该在 0.98 附近；
+            但只要网络输出跨过 1.0 被 wrap 回 [0,1)，损失函数在 <code>φ̂ = 0</code> 处产生一个
+            指向「继续减小」的梯度——把预测往 0.01 推，而不是往 0.99 推。
+            网络要靠自己的权重把这条人为的裂缝绕过去，代价是分出一部分容量去学「绕回来」。
+        </p>
+
+        <p>
+            下面这张图把这条论证钉死。真值固定为 <code>φ = 0.98</code>，
+            沿周期方向逐步增大真实误差 δ（<code>φ̂ = (0.98 + δ) mod 1</code>），
+            横轴是 δ，纵轴是四种损失值。全部按公式手算，不是训练日志。
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-wrap" style="height:420px">
+                <p class="chart-fallback">数值对照（示例数据，按公式手算，非训练日志）。真值 φ=0.98，预测 φ̂=(0.98+δ) mod 1，纵轴对数刻度：
+                    原始标量 MSE = (φ̂−φ)²，随真实误差增大而<em>下降</em>：δ=0.01 时 1e-4、δ=0.02 时 0.9604、δ=0.15 时 0.7225；
+                    最短弧标量 MSE = δ²：1e-4 → 0.0225；
+                    圆上弦长平方 = 2−2cos(2πδ)：0.00395 → 0.82443；
+                    角度损失 = 1−cos(2πδ)：0.00197 → 0.41221。
+                    后三条随 δ 单调上升，第一条在 δ≥0.02 后单调下降——这就是标量表示的反例。</p>
+            </div>
+            <script type="application/json" id="spec-wrap">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "bottom": 0, "type": "scroll" },
+                "grid": { "left": 62, "right": 24, "top": 52, "bottom": 58 },
+                "xAxis": {
+                    "type": "category",
+                    "name": "真实周期误差 δ（圈）",
+                    "nameLocation": "middle",
+                    "nameGap": 28,
+                    "data": ["0.01", "0.02", "0.03", "0.05", "0.08", "0.10", "0.12", "0.15"]
+                },
+                "yAxis": {
+                    "type": "log",
+                    "name": "损失值（对数刻度）",
+                    "nameLocation": "middle",
+                    "nameGap": 46,
+                    "min": 0.0001,
+                    "max": 1
+                },
+                "series": [
+                    { "name": "原始标量 MSE (φ̂−φ)²", "type": "bar", "data": [0.0001, 0.9604, 0.9409, 0.9025, 0.8464, 0.81, 0.7744, 0.7225] },
+                    { "name": "最短弧标量 MSE δ²", "type": "bar", "data": [0.0001, 0.0004, 0.0009, 0.0025, 0.0064, 0.01, 0.0144, 0.0225] },
+                    { "name": "圆上弦长² 2−2cos(2πδ)", "type": "bar", "data": [0.003947, 0.015771, 0.035425, 0.097887, 0.247387, 0.381966, 0.542063, 0.824429] },
+                    { "name": "角度损失 1−cos(2πδ)", "type": "bar", "data": [0.001973, 0.007885, 0.017713, 0.048944, 0.123693, 0.190983, 0.271031, 0.412215] }
+                ]
+            }
+            </script>
+        </figure>
+        <figcaption>示例数据：δ 从 0.01 到 0.15 的八组手算值。看点只有一条——红色那根柱子（原始标量 MSE）在 δ=0.02 处突然跳到 0.96，
+            之后一路下跌，而真实误差正在一路上升。标量轴上的「距离」在跨过边界后与语义反号。</figcaption>
+
+        <div class="callout callout-danger">
+            <p><strong>别把这条留给「数据预处理」。</strong>常见补救是先把 φ 乘 2π 再取弧度差、或者把误差 wrap 到
+            [−0.5, 0.5) 再算平方。它能修好损失，修不好特征：只要 φ 还是一个标量维度，
+            网络内部的所有全连接层看到的仍然是一条<em>有端点的线段</em>，
+            而不是一个闭合的圈。端点处的连续性要靠权重近似，不是由结构保证。</p>
+        </div>
+
+        <details>
+            <summary>上面八组数字是怎么算的（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+                <pre><code class="language-python"># 本教程编写，不是仓库文件
+import numpy as np
+
+phi = 0.98                      # 真值，固定在边界附近
+for d in [0.01, 0.02, 0.03, 0.05, 0.08, 0.10, 0.12, 0.15]:
+    pred = (phi + d) % 1.0      # 沿周期方向前进 d 圈
+    raw = (pred - phi) ** 2                 # 标量 MSE：在数轴上量
+    arc = d ** 2                            # 人工 wrap 后的标量 MSE
+    z_t = np.array([np.cos(2*np.pi*phi), np.sin(2*np.pi*phi)])
+    z_p = np.array([np.cos(2*np.pi*pred), np.sin(2*np.pi*pred)])
+    chord = float(((z_p - z_t) ** 2).sum()) # 圆上弦长平方 = 2 - 2cos(2*pi*d)
+    ang = 1.0 - np.cos(2*np.pi*(pred - phi))# 角度损失
+    print(d, raw, arc, chord, ang)
+</code></pre>
+                <p>
+                    关键恒等式是 <code>|z_p − z_t|² = 2 − 2cos(2πδ)</code>，
+                    因为两个向量都是单位长度。所以「圆上欧氏距离」和「角度损失」只差一个常数 2，
+                    梯度方向完全一致——这一点后面讲损失时会反复用到。
+                </p>
+            </div>
+        </details>
+
+        <h2>周期表示：把 φ 折成二维向量 z</h2>
+
+        <div class="definition">
+            <h4>周期潜变量（periodic latent）</h4>
+            <p>
+                给定周期相位 <code>φ ∈ [0,1)</code>（单位：圈），定义
+                <code>z = (cos(2πφ), −sin(2πφ)) ∈ ℝ²</code>，满足约束 <code>‖z‖₂ = 1</code>。
+                映射 <code>φ ↦ z</code> 把半开区间 [0,1) 的两端粘在一起，
+                因此它不是「一种编码技巧」，而是把周期性写进了潜空间的拓扑：
+                1 圈 ≡ 0 圈在 <code>z</code> 上是同一个点，而不是两个相距 2 的点。
+                重写版 <code>PeriodicAutoencoder.py:148</code> 用的正是带负号的
+                <code>torch.stack([torch.cos(angle), -torch.sin(angle)], dim=-1)</code>，
+                负号让 z 随时间顺时针旋转（见该文件 :146 的注释）。
+            </p>
+        </div>
+
+        <p>
+            图上是本章唯一必须记住的一张图。左边是标量轴：0.01 与 0.99 是两个端点附近的刻度，
+            直线距离 0.98。右边是圆：同两个相位落在几乎重合的位置上，弦长只有
+            <code>2·sin(π·0.02) ≈ 0.1256</code>。数值距离与语义距离在左边是反号关系，在右边是同向关系。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 300" role="img" aria-label="标量相位轴与单位圆的对照">
+                <!-- 左：标量轴 -->
+                <text x="30" y="34" fill="var(--text-strong)" font-size="15" font-weight="700">标量 φ ∈ [0,1)</text>
+                <line x1="40" y1="150" x2="300" y2="150" stroke="var(--text-muted)" stroke-width="2"/>
+                <line x1="40" y1="140" x2="40" y2="160" stroke="var(--text-muted)" stroke-width="2"/>
+                <line x1="220" y1="140" x2="220" y2="160" stroke="var(--text-muted)" stroke-width="2"/>
+                <line x1="300" y1="140" x2="300" y2="160" stroke="var(--text-muted)" stroke-width="2"/>
+                <text x="34" y="180" fill="var(--text-muted)" font-size="12">0.0</text>
+                <text x="214" y="180" fill="var(--text-muted)" font-size="12">0.98</text>
+                <text x="288" y="180" fill="var(--text-muted)" font-size="12">→1.0（断裂）</text>
+                <circle cx="42" cy="150" r="6" fill="var(--danger)"/>
+                <circle cx="220" cy="150" r="6" fill="var(--primary)"/>
+                <text x="60" y="120" fill="var(--danger)" font-size="12">φ̂=0.02</text>
+                <text x="196" y="120" fill="var(--primary)" font-size="12">φ=0.98</text>
+                <line x1="42" y1="205" x2="220" y2="205" stroke="var(--danger)" stroke-width="2" stroke-dasharray="5 3"/>
+                <text x="80" y="225" fill="var(--danger)" font-size="13">数值距离 0.96</text>
+                <text x="40" y="255" fill="var(--text-muted)" font-size="12">语义距离 0.04 圈</text>
+
+                <!-- 右：单位圆 -->
+                <text x="420" y="34" fill="var(--text-strong)" font-size="15" font-weight="700">周期 z = (cos2πφ, −sin2πφ)</text>
+                <circle cx="540" cy="150" r="95" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <line x1="445" y1="150" x2="635" y2="150" stroke="var(--border)" stroke-width="1"/>
+                <line x1="540" y1="55" x2="540" y2="245" stroke="var(--border)" stroke-width="1"/>
+                <!-- φ=0.98 -> angle 352.8deg ；φ=0.02 -> 7.2deg（负 y 因带负号） -->
+                <line x1="540" y1="150" x2="634.5" y2="138.4" stroke="var(--primary)" stroke-width="2"/>
+                <line x1="540" y1="150" x2="634.5" y2="161.6" stroke="var(--danger)" stroke-width="2"/>
+                <circle cx="634.5" cy="138.4" r="6" fill="var(--primary)"/>
+                <circle cx="634.5" cy="161.6" r="6" fill="var(--danger)"/>
+                <line x1="634.5" y1="138.4" x2="634.5" y2="161.6" stroke="var(--text-strong)" stroke-width="2" stroke-dasharray="4 3"/>
+                <text x="596" y="120" fill="var(--primary)" font-size="12">φ=0.98</text>
+                <text x="596" y="196" fill="var(--danger)" font-size="12">φ̂=0.02</text>
+                <path d="M 570 150 A 30 30 0 0 1 566 165" fill="none" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <text x="470" y="266" fill="var(--text-muted)" font-size="12">同一点在圆上相邻：弦长 0.126，且 δ→0 时弦长→0</text>
+            </svg>
+            <figcaption>左：半开区间上的 MSE 在边界处与语义反号。右：单位圆上「接近」与「夹角小」是同一件事。
+                右图两点实际张角 7.2°（对应 δ=0.02 圈），此处按可见性放大绘制，标签里的弦长是真值。</figcaption>
+        </figure>
+
+        <p>
+            这个表示换来三件具体的东西，它们决定了后面所有的实现细节：
+        </p>
+
+        <div class="steps">
+            <div class="step"><strong>没有边界。</strong><code>φ=0</code> 与 <code>φ=1</code> 在 ℝ² 里是同一个点，损失函数与网络都不需要「绕回来」这个概念。</div>
+            <div class="step"><strong>距离有意义。</strong>两个相位的接近程度直接就是 <code>‖z₁−z₂‖ = 2|sin(πδ)|</code>，检索、插值、平均都能用现成的欧氏工具。</div>
+            <div class="step"><strong>代价是多一倍维度，且需要约束半径。</strong>一旦允许 <code>‖z‖ ≠ 1</code>，「距离小」就不再等于「角度对」。这正是下一节的内容。</div>
+        </div>
+
+        <h2>角度损失：代码里其实没有 angle()</h2>
+
+        <p>
+            先纠正一件旧账。第 8 章那份稿子提到过一个 <code>PyTorch/Phase/</code> 目录和一个
+            <code>angle(...)</code> 函数。<strong>它们在当前仓库里不存在。</strong>
+            本章实际读到的范围是 <code>SIGGRAPH_2022/PyTorch/</code> 下的
+            <code>PAE/PAE.py</code>、<code>PAE/Network.py</code>、<code>PAE/Plotting.py</code>、
+            <code>GNN/Network.py</code>、<code>Library/Utility.py</code>、
+            <code>Library/AdamWR/</code>；重写版这边，<code>AI/Library/Losses.py</code> 整个文件只有三行有效代码。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/Library/Losses.py（全文）
+import torch.nn as nn
+
+MSE = nn.MSELoss()
+</code></pre>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/PAE/Network.py（节选，:132-135）
+optimizer = adamw.AdamW(network.parameters(), lr=learning_rate, weight_decay=weight_decay)
+scheduler = cyclic_scheduler.CyclicLRWithRestarts(optimizer=optimizer, batch_size=batch_size,
+    epoch_size=sample_count, restart_period=restart_period, t_mult=restart_mult,
+    policy="cosine", verbose=True)
+loss_function = torch.nn.MSELoss()
+# loss_function = utility.GMSELoss()
+</code></pre>
+
+        <p>
+            两侧都是 MSE。原因不是作者忘了写角度损失，而是 <strong>周期一致性已经在网络结构里被构造出来了，
+            不需要再用损失去惩罚它</strong>。研究线 <code>PAE.py:83</code> 用解析公式重建信号：
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/PAE/PAE.py（节选，:70-83）
+p = torch.empty((y.shape[0], self.embedding_channels), dtype=torch.float32, device=y.device)
+for i in range(self.embedding_channels):
+    v = self.fc[i](y[:,i,:])                      # 每通道一个二维向量
+    p[:,i] = torch.atan2(v[:,1], v[:,0]) / self.tpi
+...
+p = p.unsqueeze(2); f = f.unsqueeze(2); a = a.unsqueeze(2); b = b.unsqueeze(2)
+params = [p, f, a, b]
+y = a * torch.sin(self.tpi * (f * self.args + p)) + b   # 重建：sin 天生以 1 为周期
+</code></pre>
+
+        <p>
+            <code>sin(2π(f·t + p))</code> 对 <code>p → p + 1</code> 完全不变。所以「相位差整数圈」这一类错误
+            在数值上根本不存在——网络无法表达它，也就无需惩罚它。这就是「几何结构 vs 需要归一化的标量」
+            的实际落地形式：<code>p</code> 只在 atan2 之后短暂存在，之后立刻被塞进正弦函数里。
+        </p>
+
+        <p>
+            那角度损失还要不要写？要，但只在你要直接监督 <code>p</code> 的时候（例如和外部动捕相位对齐）。
+            形式选择的原因如下：
+        </p>
+
+        <div class="definition">
+            <h4>为什么是 1 − cos(Δθ)，不是 |Δθ|</h4>
+            <p>
+                <code>Δθ = 2π(φ̂ − φ)</code>。<code>|Δθ|</code> 在 0 处不可微（左导 −1、右导 +1，
+                优化器在收敛点附近反复弹跳）；<code>Δθ²</code> 需要对 Δθ 先做 wrap，否则又回到边界反号问题。
+                <code>L = 1 − cos(Δθ)</code> 处处光滑、以 2π 为周期、最小值恰在 Δθ=0，
+                梯度 <code>∂L/∂φ̂ = 2π·sin(Δθ)</code>：误差大时梯度先增后减，在 Δθ=π（半步差）处最大，
+                在 Δθ→0 时线性衰减——即「越接近越温柔」，不会在收敛点抖动。
+                并且 <code>½‖z_p − z_t‖² = 1 − cos(Δθ)</code>，所以「对单位圆上的 z 做 MSE」
+                与「用角度损失」是同一个目标函数的两种写法。
+            </p>
+        </div>
+
+        <p>
+            于是「两维都接近但夹角错」这件事需要重新表述：<strong>只有当半径不受约束时，
+            z 上的 MSE 才会对角度错误变钝。</strong>极端例子：把 <code>‖z‖</code> 学到很小，
+            那么任何方向的错误都便宜，网络用「输出接近零向量」这条捷径绕过全部相位监督。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 260" role="img" aria-label="半径塌缩使角度错误免费">
+                <circle cx="200" cy="130" r="95" fill="none" stroke="var(--border)" stroke-width="2"/>
+                <circle cx="200" cy="130" r="9" fill="none" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+                <line x1="200" y1="130" x2="206" y2="124" stroke="var(--primary)" stroke-width="2"/>
+                <line x1="200" y1="130" x2="194" y2="124" stroke="var(--danger)" stroke-width="2"/>
+                <circle cx="206" cy="124" r="4" fill="var(--primary)"/>
+                <circle cx="194" cy="124" r="4" fill="var(--danger)"/>
+                <text x="120" y="40" fill="var(--text-strong)" font-size="14">半径塌缩（危险）</text>
+                <text x="110" y="250" fill="var(--text-muted)" font-size="12">z=(0.01,0.01) 与 z=(−0.01,0.01)：MSE=2e-4，但夹角差 90°</text>
+
+                <circle cx="520" cy="130" r="95" fill="none" stroke="var(--border)" stroke-width="2"/>
+                <line x1="520" y1="130" x2="587" y2="63" stroke="var(--primary)" stroke-width="2"/>
+                <line x1="520" y1="130" x2="453" y2="63" stroke="var(--danger)" stroke-width="2"/>
+                <circle cx="587" cy="63" r="5" fill="var(--primary)"/>
+                <circle cx="453" cy="63" r="5" fill="var(--danger)"/>
+                <text x="470" y="40" fill="var(--text-strong)" font-size="14">约束在单位圆上（正确）</text>
+                <text x="440" y="250" fill="var(--text-muted)" font-size="12">同样 90° 误差：½‖z₁−z₂‖² = 1 − cos(π/2) = 1.0</text>
+            </svg>
+            <figcaption>同一个 90° 角度错误，未归一化时损失 0.0002，归一化后损失 1.0——相差 5000 倍。
+                这就是重写版 <code>PeriodicAutoencoder.py:121</code> 那行 <code>F.normalize(..., eps=1e-8)</code> 存在的全部理由。</figcaption>
+        </figure>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/Models/PeriodicAutoencoder.py（节选，:121-133）
+# Normalize before atan2 so a near-zero vector can't produce NaN gradients.
+phase = F.normalize(phase.reshape(-1, self.Channels, 2), dim=-1, eps=1e-8)
+# Compute phase angle
+phase = -torch.atan2(phase[..., 1], phase[..., 0]) / (
+    2.0 * torch.pi
+)  # (B, C), in cycles
+...
+frequency = F.softplus(frequency)  # >= 0 Hz, (B, C)
+# Amplitude scales each phase vector's magnitude, constrained to [0, 1].
+amplitude = torch.sigmoid(amplitude)  # in [0, 1], (B, C)
+</code></pre>
+
+        <p>
+            注意这里的分工比研究线更干净：<strong>半径被拆成了两件事</strong>——方向由
+            <code>F.normalize</code> 强制为单位（只留角度自由度），幅度由 <code>sigmoid</code> 单独回归并限制在 [0,1]
+            （<code>:150</code> 再乘回去）。研究线 <code>PAE.py</code> 则把幅度交给 FFT 谱算出来（<code>:45</code>
+            <code>amp = 2 * torch.sqrt(torch.sum(power, dim=dim)) / self.time_range</code>），
+            是个解析量而不是网络头。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>可复核结论。</strong>本节没有任何一条「仓库里的角度损失公式」，因为不存在。
+            两侧仓库里出现的损失只有 <code>torch.nn.MSELoss()</code>
+            （<code>PAE/Network.py:134</code> 与 <code>PAE/Network.py:151</code>；
+            另一变体在 <code>GNN/Network.py:165</code>，它对预测和真值先做
+            <code>utility.Normalize(y, network.Ynorm)</code> 再算 MSE）。
+            <code>PAE/Network.py:135</code> 那行被注释掉的 <code>utility.GMSELoss()</code>
+            在 <code>Library/Utility.py</code> 里找不到定义——取消注释会直接 AttributeError。
+            角度一致性由 sin/cos 生成器保证，这是本章最重要的一个「读代码读出真相」的例子。</p>
+        </div>
+
+        <h2>PAE 的完整结构：两份实现并排读</h2>
+
+        <p>
+            两个文件里的类都叫 <code>Model</code>（不是旧稿记的 <code>PeriodicAutoencoder</code>；
+            后者是<em>模块名</em>）。它们的骨架一致：特征 → 时间窗压缩 → 三个头（相位/频率/幅度）→
+            解析生成周期流形 → 解码回特征。差异全在「怎么得到频率」和「主干是什么层」。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    X[特征序列 x, B x S x F] --> N[Statistics.Normalize z-score]
+    N --> C[Compressor SpaceTimeBlock]
+    C --> E[embedding B x H]
+    E --> PE[PhaseEncoder 输出 2C]
+    E --> FE[FrequencyEncoder 输出 C]
+    E --> AE[AmplitudeEncoder 输出 C]
+    PE --> T[transform: F.normalize 后 atan2 得圈数]
+    FE --> T2[softplus 得非负 Hz]
+    AE --> T3[sigmoid 得 0 到 1 的幅度]
+    T --> M[manifold: cos 与负 sin 乘幅度 B x S x C x 2]
+    T2 --> M
+    T3 --> M
+    M --> D[Decoder 到 feature_dim]
+    D --> Y[Denormalize 得重建 Y]
+    Y --> L[Losses.MSE 对归一化特征]
+    M --> LAT[流形 M 同时作为潜变量返回]
+            </div>
+            <figcaption>重写版 PeriodicAutoencoder 的数据流。两条关键性质：MSE 在归一化特征空间计算（不是 z 空间），
+                返回给下游的潜变量是解析生成的 manifold，而不是任何头的原始输出。</figcaption>
+        </figure>
+
+        <h3>研究线：卷积 + FFT 估频</h3>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/PAE/PAE.py（节选，:16-28）
+self.tpi = Parameter(torch.from_numpy(np.array([2.0*np.pi], dtype=np.float32)), requires_grad=False)
+self.args = Parameter(torch.from_numpy(np.linspace(-self.window/2, self.window/2, self.time_range, dtype=np.float32)), requires_grad=False)
+self.freqs = Parameter(torch.fft.rfftfreq(time_range)[1:] * time_range / self.window, requires_grad=False) #Remove DC frequency
+
+intermediate_channels = int(input_channels/3)
+self.conv1 = nn.Conv1d(input_channels, intermediate_channels, time_range, ...)
+self.norm1 = utility.LN_v2(time_range)
+self.conv2 = nn.Conv1d(intermediate_channels, embedding_channels, time_range, ...)
+self.fc = torch.nn.ModuleList()
+for i in range(embedding_channels):
+    self.fc.append(nn.Linear(time_range, 2))   # 每个相位通道一个 2D 向量
+</code></pre>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/PAE/PAE.py（节选，:38-50 FFT 估频/幅/偏）
+rfft = torch.fft.rfft(function, dim=dim)
+magnitudes = rfft.abs()
+spectrum = magnitudes[:,:,1:] #Spectrum without DC component
+power = spectrum**2
+#Frequency
+freq = torch.sum(self.freqs * power, dim=dim) / torch.sum(power, dim=dim)
+#Amplitude
+amp = 2 * torch.sqrt(torch.sum(power, dim=dim)) / self.time_range
+#Offset
+offset = rfft.real[:,:,0] / self.time_range #DC component
+return freq, amp, offset
+</code></pre>
+
+        <p>
+            这段是整个 2022 实现里最容易被读漏的地方：频率 <code>f</code> 与幅度 <code>a</code> 不是网络头，
+            而是对卷积嵌入 <code>latent</code> 做 rfft 之后按功率加权的谱质心（<code>:42</code>）。
+            它可微（rfft 与 abs 都在计算图里），但它把「窗口内只有一个主频」这个假设硬编进了结构——
+            一个通道只能表达一个正弦，多频耦合要靠通道数去换。
+            训练脚本 <code>PAE/Network.py:22-35</code> 给出的真实配置是：
+            <code>window = 2.0</code> 秒、<code>fps = 60</code>、<code>joints = 26</code>、
+            于是 <code>frames = 121</code>、<code>input_channels = 3*joints = 78</code>、
+            <code>phase_channels = 5</code>，学习率 1e-4、weight_decay 1e-4、batch 32、10 个 epoch。
+            中间通道数按 <code>int(input_channels/3)</code> 得到 26。
+        </p>
+
+        <h3>重写版：三个头 + 显式 Nyquist 上限</h3>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/Models/PeriodicAutoencoder.py（节选，:30-49）
+# Nyquist limit for the sampled window ... frequencies above this alias.
+max_frequency = (sequence_length - 1) / (2.0 * sequence_window)
+print(f"Maximum resolvable frequency: {max_frequency} Hz")
+
+self.Compressor = SpaceTimeBlock(feature_dim, hidden_dim, hidden_dim, sequence_length, 1, dropout)
+self.PhaseEncoder = LinearBlock(hidden_dim, phase_channels * 2, hidden_dim, dropout, activation)
+self.FrequencyEncoder = LinearBlock(hidden_dim, phase_channels, hidden_dim, dropout, activation)
+</code></pre>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/Models/PeriodicAutoencoder.py（节选，:136-151）
+t = torch.linspace(
+    -self.SequenceWindow / 2.0, self.SequenceWindow / 2.0, self.SequenceLength, device=phase.device,
+).reshape(1, self.SequenceLength, 1)  # (1, S, 1), seconds
+
+# Compute phases across the window
+sequence = phase.unsqueeze(1) + frequency.unsqueeze(1) * t  # (B, S, C), cycles
+# Negated sine => clockwise forward rotation.
+angle = 2.0 * torch.pi * sequence  # (B, S, C)
+manifold = torch.stack([torch.cos(angle), -torch.sin(angle)], dim=-1)
+# Scale unit phase vectors by per-channel amplitude in [0, 1].
+manifold = amplitude.reshape(-1, 1, self.Channels, 1) * manifold
+return manifold
+</code></pre>
+
+        <p>
+            两边对照着看，第 144 行那句 <code>sequence = phase + frequency * t</code> 就是
+            研究线 <code>sin(2π(f·args + p))</code> 的同一件事，只不过重写版<em>停在 z 上</em>：
+            它不展开成标量正弦，而是生成 (cos, −sin) 对，把 2C 维的周期流形直接喂给 Decoder
+            （<code>:88</code> 与 <code>:104</code> 的 <code>manifold.reshape(..., self.Channels * 2)</code>）。
+            Decoder 的输入维度因此是 <code>phase_channels * 2</code>，
+            <code>embedding_dim()</code>（<code>:77-79</code>）读的就是 <code>Decoder.L1.InputSize</code>。
+        </p>
+
+        <p class="sidebar-note">
+            重写版的 <code>learn()</code>（<code>:92-113</code>）多了一件事：<code>update_statistics</code>
+            参数控制是否把本批特征累积进 <code>RunningStatistics</code>。归一化统计量是模型的一部分——
+            它跟着 <code>Statistics.Normalize</code>（<code>:81</code>、<code>:96</code>）出现在 forward 的第一行，
+            导出 ONNX 时漏掉它，尺度立刻不对。
+        </p>
+
+        <table class="comparison">
+            <caption>同一份设计在两条线上的落点</caption>
+            <thead>
+                <tr><th>概念</th><th>SIGGRAPH_2022/PyTorch/PAE</th><th>ai4animation/AI/Models</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>类名</td>
+                    <td><code>Model</code>（<code>PAE.py:8</code>）</td>
+                    <td><code>Model</code>（<code>PeriodicAutoencoder.py:11</code>，旧稿记成 PeriodicAutoencoder 是错的）</td>
+                </tr>
+                <tr>
+                    <td>主干</td>
+                    <td class="bad">Conv1d(kernel=time_range) + LN_v2 + 反卷积（<code>:22-32</code>）</td>
+                    <td class="good">SpaceTimeBlock + LinearBlock（<code>:35-66</code>），来自 <code>AI/Library/Blocks.py</code></td>
+                </tr>
+                <tr>
+                    <td>相位头</td>
+                    <td>每通道 <code>Linear(time_range→2)</code>，<code>atan2/two_pi</code>（<code>:26-28, :73</code>）</td>
+                    <td>单个 <code>LinearBlock(hidden→2C)</code> + <code>F.normalize</code> + 负号 <code>atan2</code>（<code>:43, :121-123</code>）</td>
+                </tr>
+                <tr>
+                    <td>频率来源</td>
+                    <td class="bad">对 latent 做 rfft、按功率加权（<code>:42</code>），单主频假设</td>
+                    <td class="good">独立回归头 + <code>softplus</code>（<code>:50, :130</code>），并打印 Nyquist 上限（<code>:32-33</code>）</td>
+                </tr>
+                <tr>
+                    <td>幅度</td>
+                    <td>FFT 解析量（<code>:45</code>）</td>
+                    <td><code>sigmoid</code> ∈ [0,1] 后乘到单位向量上（<code>:133, :150</code>）</td>
+                </tr>
+                <tr>
+                    <td>输入归一化</td>
+                    <td class="bad">PAE 变体只有 LN_v2（时间维层归一）；另一变体在损失处 Normalize（<code>GNN/Network.py:165</code>）</td>
+                    <td class="good"><code>RunningStatistics</code> z-score（<code>:24</code>；实现见 <code>Library/Statistics.py:48,103,132,148</code>）</td>
+                </tr>
+                <tr>
+                    <td>损失</td>
+                    <td><code>torch.nn.MSELoss()</code> 打平后与输入比（<code>Network.py:134,151</code>）</td>
+                    <td><code>Losses.MSE(prediction, features)</code> 在归一化特征上（<code>:108</code>）——同样是 MSE</td>
+                </tr>
+                <tr>
+                    <td>周期一致性由谁保证</td>
+                    <td class="good"><code>sin</code> 的周期性（<code>:83</code>）</td>
+                    <td class="good">cos/sin 流形本身（<code>:148</code>）</td>
+                </tr>
+            </tbody>
+        </table>
+        <h2>训练与调度：为什么周期潜空间要循环学习率</h2>
+
+        <p>
+            研究线的训练脚本不是「Adam + 阶梯衰减」，而是 AdamW 配一个<em>按 batch 更新</em>的
+            余弦退火＋热重启调度器。三行装配代码就是全部证据：
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/PAE/Network.py（节选，:138-155）
+I = np.arange(sample_count)
+for epoch in range(epochs):
+    scheduler.step()                    # 每个 epoch 只推进周期状态
+    rng.shuffle(I)
+    for i in range(0, sample_count, batch_size):
+        train_indices = I[i:i+batch_size]
+        network.train()
+        train_batch = LoadBatches(train_indices)
+        yPred, latent, signal, params = network(train_batch)
+        loss = loss_function(yPred, train_batch)
+        optimizer.zero_grad(); loss.backward(); optimizer.step()
+        scheduler.batch_step()          # 学习率实际在这里变
+</code></pre>
+
+        <p>
+            <code>Network.py:34-35</code> 给的参数是 <code>restart_period = 10</code>、
+            <code>restart_mult = 2</code>、<code>policy="cosine"</code>。按倍增周期算，
+            四个周期的 epoch 覆盖区间是 0–10、10–30、30–70、70–150——
+            第 13 章会用到这条曲线，这里只记结论：<strong>周期越往后越长，前期探索、后期精修。</strong>
+            这套库自带的说明文档给出了选择它的理由（原文在
+            <code>Library/AdamWR/README.md:4-5</code>）：每次重启让模型收敛到「一个可能不同的局部极小」，
+            并且按重启周期长度归一化 weight decay 的有效值；与 PyTorch 标准调度器不同的是，
+            它在每个<em>batch</em> 而不是每个 epoch 调整学习率。
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/Library/AdamWR/README.md（用法节选，:21-22）
+optimizer = AdamW(model.parameters(), lr=1e-3, weight_decay=1e-5)
+scheduler = CyclicLRWithRestarts(optimizer, batch_size, epoch_size, restart_period=5, t_mult=1.2, policy="cosine")
+</code></pre>
+
+        <p>
+            把这条设计和本章的几何放在一起看，<strong>为什么偏偏是周期潜空间更需要重启</strong>：
+            潜变量在圆上，梯度里必然带一个三角函数的雅可比——
+            研究线 <code>PAE.py:83</code> 对 <code>p</code> 的梯度正比于
+            <code>cos(2π(f·t + p))</code>，重写版 <code>:148</code> 的流形对 <code>phase</code> 的梯度同理。
+            这意味着在正交位置（余弦为零）附近，损失曲面沿相位方向是平的：
+            小学习率会停在那条平谷底不动，大学习率又会在幅度/频率与相位之间来回甩。
+            循环学习率正好治这个——高温阶段把参数从平谷底冲出去，
+            低温阶段让相位、频率、幅度三个量互相精修。
+            这一句是机制推断，代码里没有对应的注释，请把它当作「为什么要读调度器」的理由而不是事实引用。
+            工程细节（周期怎么算、weight decay 怎么归一化）留给第 13 章。
+        </p>
+
+        <p>
+            重写版把这套东西搬成了一个包，路径与旧稿记的不同：不是 <code>AI/Optimizers/AdamWR.py</code>，
+            而是 <code>AI/Optimizers/AdamWR/</code> 目录，里面 <code>AdamW.py:9</code> 是
+            <code>class AdamW(Optimizer)</code>，<code>CyclicScheduler.py:244</code> 是别名
+            <code>CyclicScheduler = CyclicLRWithRestarts</code>——
+            类名沿用研究线，说明移植时没打算换算法。上层封装在
+            <code>AI/Optimizers/CosineAnnealingOptimizer.py</code>：<code>:3-4</code> 直接 import 这两个，
+            <code>:7</code> 是 <code>class CosineAnnealingOptimizer</code>，<code>:19</code> 构造调度器，
+            <code>:31</code> 暴露一个 <code>Update(self, loss)</code>。
+            顶层 <code>ai4animation/__init__.py:25</code> 把 <code>AdamW, CyclicScheduler</code> 导出为公共 API。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>调度器的调用顺序是踩点敏感的。</strong>研究线把 <code>scheduler.step()</code> 放在
+            epoch 循环的第一行（<code>Network.py:139</code>），<code>scheduler.batch_step()</code> 放在
+            <code>optimizer.step()</code> <em>之后</em>（<code>:154-155</code>）。
+            写成先 <code>batch_step</code> 再 <code>step</code>，或者漏掉 <code>batch_step</code>，
+            症状都是「损失曲线看起来正常但重启没发生」——
+            去看日志里的学习率，如果它是一条单调下坡线，说明周期从来没被重置过。</p>
+        </div>
+
+        <h2>采样期的周期感知</h2>
+
+        <p>
+            这里要再纠一次旧账：第 8 章那份稿子说重写版有个
+            <code>PeriodicAutoencoder.Sample(...)</code>，做 z-score 归一化 + 最近邻 + softmax 权重。
+            <strong>这个函数不存在。</strong><code>PeriodicAutoencoder.py</code> 全文 152 行，
+            只有 <code>__init__</code>、<code>input_dim/output_dim/feature_dim/embedding_dim</code>、
+            <code>forward</code>（<code>:80-90</code>）、<code>learn</code>（<code>:92-113</code>）、
+            <code>transform</code>（<code>:115-151</code>）。归一化确实存在，但在
+            <code>RunningStatistics</code> 里（<code>Library/Statistics.py:48</code> 类，
+            <code>:103</code> Update、<code>:132</code> Normalize、<code>:148</code> Denormalize），
+            不是采样逻辑。
+        </p>
+
+        <p>
+            重写版真正的「潜空间离散化/采样工具箱」在 <code>AI/Library/Manifolds.py</code>，
+            它给的是通用流形操作而不是 PAE 专用逻辑：
+            <code>Softmax</code>（:17）、<code>Standardize</code>（:26）、<code>Gaussian</code>（:38）、
+            <code>UnitSphere</code>（:46）、<code>Argmax</code>（:57）、<code>OneHot</code>（:63）、
+            <code>Categorical</code>（:76）、<code>GumbelSoftmax</code>（:86）、<code>Gumbel</code>（:97）。
+            其中 <code>UnitSphere</code> 值得抄进你自己的周期代码，因为它处理了退化方向：
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/Library/Manifolds.py（节选，:46-54）
+def UnitSphere(logits, classes, eps=1e-6):
+    ValidateCategoricalShape(logits, classes)
+    grouped = logits.reshape(-1, classes)
+    lengths = torch.linalg.vector_norm(grouped, dim=-1, keepdim=True)
+    normalized = grouped / lengths.clamp_min(eps)
+    fallback = torch.zeros_like(grouped)
+    fallback[..., 0] = 1.0
+    return torch.where(lengths > eps, normalized, fallback).reshape(logits.shape)
+</code></pre>
+
+        <p>
+            注意一个真实的不一致：<code>PeriodicAutoencoder.transform</code> 没有调用
+            <code>Manifolds.UnitSphere</code>，它自己写了 <code>F.normalize(..., eps=1e-8)</code>
+            （<code>:121</code>）。两处的退化阈值差 100 倍（1e-8 对 1e-6），
+            而且 <code>F.normalize</code> 在向量恰好为零时返回零向量、<code>UnitSphere</code> 返回
+            <code>(1,0)</code>。前者会让 <code>atan2(0,0)</code> 得到一个确定但无意义的 0 相位，
+            后者给一个合法方向。这不是 bug 报告，是提醒：同一件事在仓库里有两条实现路径。
+        </p>
+
+        <p>
+            采样/检索期真正要小心的是<strong>距离度量</strong>。结论很干净：
+            <em>如果候选点已经是单位圆上的 z，那么欧氏最近邻天然是周期正确的</em>——
+            因为圆本身没有边界，绕不绕都是同一个几何。反过来说，只要距离是在
+            标量 φ 上算的，或者是在<em>未归一化</em>的 encoder 原始输出上算的，
+            最近邻就会在边界处选错。正确的做法是把标量差先折到 [−0.5, 0.5)：
+        </p>
+
+        <details>
+            <summary>周期距离的两行正确写法（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+                <pre><code class="language-python"># 本教程编写，不是仓库文件
+import numpy as np
+
+def cyclic_distance(phi_a, phi_b):
+    # 折到最短弧，返回 [0, 0.5] 圈；等价于 acos(1 - d_chord^2 / 2) / (2 pi)
+    d = (phi_a - phi_b + 0.5) % 1.0 - 0.5
+    return abs(d)
+
+# 验证：0.99 与 0.01 是 0.02 而不是 0.98
+print(cyclic_distance(0.99, 0.01), np.hypot(0.99 - 0.01, 0))
+</code></pre>
+                <p>
+                    输出 <code>0.020000000000000018 0.9799999999999999</code>——同一个样本对，
+                    wrap 后与 wrap 前差了近 50 倍，这就是「在圆上选最近邻」和「在数轴上选最近邻」的差别。
+                    浮点尾巴是因为 0.99 与 0.01 在二进制下不精确，与算法无关。
+                </p>
+            </div>
+        </details>
+
+        <p>
+            把这条和第 11 章接上：CxM（码本匹配）在检索时要在潜空间做最近邻，
+            而 PAE 的潜空间是圆。圆上检索的正确代价是「用弦长或角度，不要用标量差」；
+            一旦把 z 离散成码本，环绕这件事就被码本索引替掉了——
+            这正是下一章存在的理由。另外 PAE 的 <code>learn()</code> 只返回一个损失
+            （<code>"MSE Loss"</code>，<code>:111-113</code>），说明重写版没打算在损失里加周期正则项：
+            正则化责任全在 <code>transform</code> 的构造上。
+        </p>
+
+        <h2>七个会真实发生的坑</h2>
+
+        <h3>1. encoder 输出没归一化，尺度自由</h3>
+        <p>
+            <strong>症状：</strong>损失照降，但相位图上一团糊在圆心附近；重建的动作幅度对、节奏不对。
+            <strong>为什么：</strong>z 的半径没被约束时，MSE 主要由半径贡献，角度误差的相对代价被压扁——
+            前面那张图里 90° 错误只值 2e-4。<strong>怎么查：</strong>
+            把 <code>PhaseEncoder</code> 的输出 reshape 成 <code>(B, C, 2)</code> 直接画出来，
+            正常应该是一圈近似单位点；研究线的做法更快——<code>PAE/Network.py:179</code>
+            的 <code>plot.Circles(params[0], params[2], title="Learned Phase Timing")</code>
+            就是把每个通道的相位画成圆，半径塌缩一眼可见。
+        </p>
+
+        <h3>2. sin/cos 与 atan2 的符号约定不一致</h3>
+        <p>
+            <strong>症状：</strong>角色倒着走，或者相位随时间递减；训练收敛但检索结果总是半步偏。
+            <strong>为什么：</strong>两侧约定不同。<code>PAE.py:73</code> 是
+            <code>atan2(v[:,1], v[:,0]) / self.tpi</code>（正号），重建用
+            <code>sin(2π(f·args + p))</code>（<code>:83</code>，也是正号）——自洽。
+            重写版 <code>:123</code> 是 <code>-torch.atan2(...)</code>，
+            流形 <code>:148</code> 是 <code>[cos, -sin]</code>——<em>两处负号，顺时针，也自洽</em>
+            （<code>:146</code> 的注释写明 "Negated sine =&gt; clockwise forward rotation"）。
+            你只改一处，两个自洽就互相打架。<strong>怎么查：</strong>取一段已知匀速周期的数据，
+            打印中心帧相位在相邻两个窗口里的符号变化，看它是 + 还是 −。
+        </p>
+
+        <h3>3. 频率超过窗口 Nyquist 上限</h3>
+        <p>
+            <strong>症状：</strong>跑步被识别成走路、频率直方图在低频出现一条不该有的镜像。<strong>为什么：</strong>
+            一个窗口只能可靠估计一个主频，超出采样率的频率会混叠。
+            重写版把这条直接算出来并打印在构造时：<code>max_frequency = (sequence_length - 1) / (2.0 * sequence_window)</code>
+            （<code>:32</code>，打印在 <code>:33</code>）。
+            研究线在谱上做了等价处理——<code>rfftfreq(time_range)[1:]</code> 丢掉 DC
+            （<code>PAE.py:18</code>，注释 "Remove DC frequency"）。
+            按研究线配置代入：frames=121、window=2.0 秒，采样间隔是 2/(121−1)=0.0167 秒，
+            上限 = 120/(2×2) = <strong>30 Hz</strong>，而 <code>Network.py:23</code> 的 fps 也是 60——两者对齐不是巧合。
+            <strong>怎么查：</strong>把 softplus 之后的 <code>frequency</code>（<code>:130</code>）直方图
+            与打印出来的上限叠在一起看，尾部越界的通道就是混叠通道。
+        </p>
+
+        <h3>4. 想找一个并不存在的 angle() 损失</h3>
+        <p>
+            <strong>症状：</strong>照旧稿去 <code>PyTorch/Phase/</code> 找文件——该目录不存在；
+            或者取消 <code>PAE/Network.py:135</code> 的注释想用 <code>utility.GMSELoss()</code>，
+            立刻 AttributeError，因为 <code>Library/Utility.py</code> 里没有这个定义。<strong>为什么：</strong>
+            周期一致性由结构给出（<code>PAE.py:83</code> 的 sin、<code>:148</code> 的 cos/sin），
+            损失只需要 <code>torch.nn.MSELoss()</code>（<code>:134</code>）。
+            <strong>怎么查：</strong>要确认模型有没有「学到周期」，看的不是损失项列表，
+            而是相位向量的半径分布和 <code>params[0]</code>（相位，圈）的直方图是否铺满一圈。
+        </p>
+
+        <h3>5. 在标量相位或未归一化 z 上做最近邻检索</h3>
+        <p>
+            <strong>症状：</strong>切换动作时跳帧、每周期在同一处「卡顿」，且卡顿位置固定在 φ≈0。<strong>为什么：</strong>
+            边界处标量距离最大化——0.99 到 0.01 算成 0.98。<strong>怎么查：</strong>
+            把检索命中的索引按周期排开，若在 φ=0 附近出现系统性的重复命中，就是度量没 wrap。
+            正确做法：用单位 z 的弦长，或先 <code>(a−b+0.5) % 1.0 − 0.5</code>。
+        </p>
+
+        <h3>6. 相位分支与姿态分支共用一套损失，互相污染</h3>
+        <p>
+            <strong>症状：</strong>重建 MSE 降得很好，但潜变量 <code>M</code> 的相位不再单调推进；
+            或者相位很干净、姿态细节全糊。<strong>为什么：</strong>重写版 Decoder 的输入是
+            <code>manifold.reshape(..., Channels*2)</code>（<code>:88</code>、<code>:104</code>），
+            也就是姿态重建的梯度会一路回传到相位/频率/幅度三个头。
+            唯一的损失是 <code>Losses.MSE(prediction, features)</code>（<code>:108</code>），
+            没有任何项单独约束相位单调性——这是设计选择：<em>让姿态误差自己去定义什么样的周期有用</em>。
+            一旦你额外加一路「原始 z」进 decoder（绕过 <code>transform</code>），
+            周期性就不再由结构保证，你必须同时补一个角度损失，否则 1 圈与 0 圈在 decoder 眼里不同。<strong>怎么查：</strong>
+            对比 <code>learn()</code> 返回的 <code>Y</code> 与 <code>M</code>：把 M 沿时间轴画出来，
+            每个通道应该是一圈均匀铺开、随时间单向旋转的点。
+        </p>
+
+        <h3>7. 归一化统计量没跟着走</h3>
+        <p>
+            <strong>症状：</strong>Python 里指标正常，导出后角色抽搐或整体塌成平均姿态。<strong>为什么：</strong>
+            重写版 forward 第一行是 <code>x = self.Statistics.Normalize(x)</code>（<code>:81</code>），
+            最后一行是 <code>y = self.Statistics.Denormalize(z)</code>（<code>:89</code>）——
+            z-score 参数（<code>Library/Statistics.py:132/148</code>）是模型权重的一部分，
+            而 <code>learn()</code> 里 <code>Statistics.Update</code> 只在
+            <code>update_statistics</code> 为真时执行（<code>:93-94</code>）。
+            研究线没有这一步，另一变体只在损失侧归一（<code>GNN/Network.py:165</code> 的
+            <code>utility.Normalize(yPred, network.Ynorm)</code>，函数定义在
+            <code>Library/Utility.py:397</code>）——两条线的归一化位置不同，别互相抄。
+            <strong>怎么查：</strong>推理时喂一条均值/方差明显偏离训练分布的序列，如果输出尺度直接跟着漂，
+            说明统计量没被带过去。<strong>本章没有读 Unity 侧运行时文件，
+            相位特征导出维度与 C# 侧是否一致需要你在第 15 章自己核对。</strong>
+        </p>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>标量 <code>φ ∈ [0,1)</code> 的问题不是精度而是度量：0.98 对 0.02 的 MSE 是 0.9216，
+                比真正的半步错误（0.2304）还大四倍。</li>
+            <li>解法是把表示换成 <code>z = (cos 2πφ, −sin 2πφ)</code>，
+                让 1 圈与 0 圈成为同一个点——这是拓扑约束，不是特征工程技巧。</li>
+            <li>两侧仓库的损失都只有 <code>torch.nn.MSELoss()</code>（<code>PAE/Network.py:134,151</code>；
+                <code>Losses.py:5</code>）。周期一致性由 <code>PAE.py:83</code> 的 sin 与
+                <code>PeriodicAutoencoder.py:148</code> 的 cos/sin 流形构造出来。</li>
+            <li>角度损失 <code>1 − cos Δθ</code> 与「单位 z 上的½ MSE」是同一个目标；
+                选它而不是 <code>|Δθ|</code>，是因为它在 0 处梯度线性归零、不会在收敛点弹跳。</li>
+            <li>半径必须被约束：<code>F.normalize(..., eps=1e-8)</code>（<code>:121</code>）管方向，
+                <code>sigmoid</code>（<code>:133</code>）管幅度，两者分开——否则角度错误变得免费。</li>
+            <li>研究线用 rfft 的功率质心解析地估频率与幅度（<code>:42,45</code>，丢 DC <code>:18</code>）；
+                重写版改成 softplus / sigmoid 两个回归头，并显式打印 Nyquist 上限（<code>:32-33</code>）。</li>
+            <li>调度是 AdamW + 按 batch 更新的余弦热重启（<code>Network.py:132-133,139,155</code>），
+                重写版落在 <code>AI/Optimizers/AdamWR/</code> 包与
+                <code>CosineAnnealingOptimizer.py:7,19,31</code>。</li>
+            <li><code>PeriodicAutoencoder.py</code> 没有 <code>Sample()</code>；采样工具箱在
+                <code>AI/Library/Manifolds.py</code>，且它和 PAE 内部各有一份归一化实现（eps 分别 1e-6 与 1e-8）。</li>
+            <li>检索期只要候选点在单位圆上，欧氏最近邻就自动周期正确；在标量 φ 上算必须先折到 [−0.5, 0.5)。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <p><strong>延伸阅读。</strong>本章对应 DeepPhase（SIGGRAPH 2022）里的 Phase Autoencoder 一节，
+                核心对照只有两处源码：研究线
+                <code>E:\Projects\Study\AI4Animation\AI4Animation\SIGGRAPH_2022\PyTorch\PAE\PAE.py</code>（96 行有效类，
+                另有一份被注释掉的旧版本从 <code>:102</code> 起）与重写版
+                <code>E:\Projects\Study\AI4AnimationPy\ai4animation\AI\Models\PeriodicAutoencoder.py</code>（152 行）。
+                配套读 <code>Library/AdamWR/README.md</code>（调度器自述）与
+                <code>AI/Library/Manifolds.py</code>（潜空间流形操作清单）。
+                数学上想再往下走，去读「弦长—角度」那组恒等式：
+                <code>‖z₁−z₂‖² = 2 − 2cos(Δθ)</code>，它能让你在任何一版实现里手工验证损失对不对。</p>
+        </div>
+
+        <p>
+            本章结束时，相位已经是一个圆了。但一个圆只装得下一条一维循环：
+            一条腿的步态周期和另一条腿的、和呼吸的、和道具节拍的耦合，
+            需要多个通道各自转、还要保持相互间的相位差——圆开始变得不够用。
+            下一章把这个连续圆切成有限份：把 <code>z</code> 离散成一个码本，
+            用最近码字代替旋转点，换来可检索、可混合、可跨物种对齐的潜空间。
+            那也正是 CxM（码本匹配）的入口。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="09-局部运动相位与神经动力.html">← 上一章：局部运动相位与神经动力</a>
+            <a href="11-码本匹配与离散潜空间.html">下一章：码本匹配与离散潜空间 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

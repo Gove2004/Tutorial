@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>SRP 进阶特性 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="15-SRP光照与阴影.html">← 上一章</a>
+        <a href="17-URPShader实战.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>SRP 进阶特性</h1>
+
+        <p>本章把自定义管线补完到"能出片"的程度：多光源数组与逐物体光源索引、点光/聚光阴影、后处理栈、HDR 与色彩分级。对应 Custom SRP 系列第 7、9–12 篇，并概览 13–17 篇的方向。这些机制拼起来，就是 URP 的完整解剖图。</p>
+
+        <h2>多光源：数组 + 逐物体索引</h2>
+
+        <p>第 5 章的前向多 Pass 在 SRP 里被抛弃，改为<strong>单 Pass 循环光源数组</strong>。两个工程问题：GPU 怎么收到变长数组？每个物体怎么知道哪些灯照它？</p>
+
+<pre><code class="language-csharp">// CPU：光源数据打包进 StructuredBuffer（或 float4 数组）
+struct VisibleLightData { Vector4 color; Vector4 position; Vector4 direction; /* spot 参数等 */ }
+
+lightsBuffer.SetGlobalBuffer("_VisibleLights", buffer);
+buffer.SetGlobalInt("_VisibleLightCount", count);
+
+// 逐物体光源索引：Unity 剔除时已算好（cullingResults.GetLightIndexMap / 
+// per-renderer light list），SRP 通过 UnityPerDraw 的 unity_LightData/unity_LightIndices 上传
+// Core 库宏 GetPerObjectLightIndex(i) 负责读取</code></pre>
+
+<pre><code class="language-hlsl">// GPU：单 Pass 内循环
+#define MAX_VISIBLE_LIGHTS 32
+StructuredBuffer&lt;LightData&gt; _VisibleLights;
+
+float3 GetLighting (Surface surface, BRDF brdf) {
+    float3 color = DirectBRDF(surface, brdf, GetMainLight());
+    uint lightCount = GetPerObjectLightCount();
+    for (uint i = 0; i &lt; lightCount; i++) {
+        Light light = GetOtherLight(GetPerObjectLightIndex(i));
+        color += DirectBRDF(surface, brdf, light);
+    }
+    return color;
+}</code></pre>
+
+        <ul>
+            <li><strong>逐物体索引是前向的命脉</strong>：没有它，每个物体都要循环全部灯。Unity 剔除阶段按灯包围盒与 renderer 包围盒相交生成索引表，上限默认 8 盏/物体（URP 的 Additional Lights Per Object Limit）。</li>
+            <li><strong>聚光 = 点光 + 角度衰减</strong>：方向点积与内外锥角比较，<code>smoothstep</code> 过渡；cookie 用方向投到灯空间采样。</li>
+            <li><strong>Forward+ 的下一步</strong>：逐物体索引在物体很大时失效（一个Renderer罩住半个场景，8 盏灯不够）。URP 的 Forward+ 改按<strong>屏幕 tile</strong> 剔除光源——每 tile 一个光源列表，片元按屏幕坐标查表。原系列项目版 3.0 "Simple Tiled Forward+" 手把手实现了这套机制，是理解 URP Forward+ 的最佳材料。</li>
+        </ul>
+
+        <h2>点光与聚光阴影</h2>
+
+        <p>平行光阴影是 2D 图集，点光要<strong>全向</strong>——六个面（立方体阴影图），聚光一个面。全部塞进一张大图集：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 860 260" role="img" aria-label="阴影图集布局：左侧四个 tile 给四盏聚光各一面，右侧两行三列六个 tile 给一盏点光的立方体六个面，每 tile 记录各自的视口与变换矩阵">
+                <rect x="20" y="40" width="100" height="100" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="70" y="95" text-anchor="middle" fill="var(--text-strong)" font-size="14">聚光 0</text>
+                <rect x="120" y="40" width="100" height="100" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="170" y="95" text-anchor="middle" fill="var(--text-strong)" font-size="14">聚光 1</text>
+                <rect x="20" y="140" width="100" height="100" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="70" y="195" text-anchor="middle" fill="var(--text-strong)" font-size="14">聚光 2</text>
+                <rect x="120" y="140" width="100" height="100" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="170" y="195" text-anchor="middle" fill="var(--text-strong)" font-size="14">聚光 3</text>
+                <g fill="var(--bg-muted)" stroke="var(--callout-warning-bar)" stroke-width="2">
+                    <rect x="320" y="40" width="100" height="100"/>
+                    <rect x="420" y="40" width="100" height="100"/>
+                    <rect x="520" y="40" width="100" height="100"/>
+                    <rect x="320" y="140" width="100" height="100"/>
+                    <rect x="420" y="140" width="100" height="100"/>
+                    <rect x="520" y="140" width="100" height="100"/>
+                </g>
+                <g fill="var(--text-strong)" font-size="14" text-anchor="middle">
+                    <text x="370" y="95">+X</text><text x="470" y="95">−X</text><text x="570" y="95">+Y</text>
+                    <text x="370" y="195">−Y</text><text x="470" y="195">+Z</text><text x="570" y="195">−Z</text>
+                </g>
+                <text x="470" y="25" text-anchor="middle" fill="var(--text-muted)" font-size="13">点光 0：六个面各画一遍场景（6× DrawShadows）</text>
+                <rect x="660" y="60" width="180" height="140" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="750" y="95" text-anchor="middle" fill="var(--text-strong)" font-size="14">每 tile 配套数据</text>
+                <text x="750" y="125" text-anchor="middle" fill="var(--text-muted)" font-size="13">世界→阴影矩阵</text>
+                <text x="750" y="150" text-anchor="middle" fill="var(--text-muted)" font-size="13">视口 scale/bias</text>
+                <text x="750" y="175" text-anchor="middle" fill="var(--text-muted)" font-size="13">normal/slope bias</text>
+            </svg>
+            <figcaption>所有阴影共用一张图集：聚光占 1 tile，点光占 6 tile；采样时按灯索引取对应矩阵与视口</figcaption>
+        </figure>
+
+        <ul>
+            <li>点光采样不用投影矩阵：方向向量 <code>worldPos - lightPos</code> 直接查 cubemap 面（选主轴最大的分量决定面），深度比较用<strong>径向距离</strong>而非 z。</li>
+            <li>点光阴影成本是平行光的 6 倍起。预算控制：阴影灯数量上限、按距离/强度排序抢占 tile、远处灯降级无阴影。URP 的 Additional Light Shadows 开关就是这个预算闸门。</li>
+            <li>图集尺寸动态增长（4096 封顶），tile 分配用简单的行列打包即可；原系列的 ShadowSettings 提供了完整的分配与矩阵缓存实现。</li>
+        </ul>
+
+        <h2>后处理栈与 HDR</h2>
+
+        <p>SRP 里后处理不再靠 OnRenderImage（那是 Built-in 的相机回调），而是管线显式管理 RT 链：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A["相机颜色 RT<br>HDR 格式"] --> B["Bloom 金字塔"]
+    B --> C["色调映射<br>LUT 采样"]
+    C --> D["FXAA / 最终 Blit"]
+    D --> E["相机目标 / 屏幕"]
+</pre>
+            <figcaption>SRP 后处理链：管线自己 GetTemporary/Release RT，顺序与格式完全显式可控</figcaption>
+        </figure>
+
+<pre><code class="language-csharp">// PostFXStack.cs 骨架
+int colorBId = Shader.PropertyToID("_ColorBuffer");
+cmd.GetTemporaryRT(colorBId, width, height, 0, FilterMode.Bilinear,
+    allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
+Blit(colorSourceId, colorBId, bloomPrefilterPass);
+// ... 金字塔各级 ...
+Blit(colorBId, BuiltinRenderTextureType.CameraTarget, finalPass);
+cmd.ReleaseTemporaryRT(colorBId);</code></pre>
+
+        <ul>
+            <li><strong>HDR 格式选择</strong>：R11G11B10（无 alpha，省带宽）vs RGBA16F（有 alpha，精确）。后处理链中间 RT 与相机 RT 格式要一致，否则 Blit 时隐式转换丢精度。</li>
+            <li><strong>色彩分级用 LUT</strong>：把"任意颜色变换"烘进一张 32×32×32 的 2D 展开查找表（1024×32），运行时一次三线性插值采样完成全部调色。LUT 由美术在外部工具生成或用曲线参数离线烘焙——运行时算曲线是浪费。原系列 13 篇完整实现了 LUT 烘焙与采样。</li>
+            <li><strong>多相机</strong>：每相机独立 RT 链，栈相机（Stacked Camera）共享主相机的颜色目标。中间 RT 用完即还，GetTemporary 的池化让多相机不叠加显存。</li>
+            <li><strong>渲染缩放</strong>：低分辨率渲染 + 最终升采样（双线性/FSR），是移动端最有效的单点性能开关。注意 UI 要在全分辨率单独画，否则文字糊。</li>
+        </ul>
+
+        <div class="callout callout-danger">
+            <strong>陷阱：LUT 采样的半纹素偏移</strong>：LUT 的每个色块要采样中心而非边缘，UV 要加 <code>0.5 / lutSize</code> 并按块数缩放 <code>(size-1)/size</code>。漏掉这步，调色结果整体偏移、暗部出现色带——症状微妙，务必用恒等 LUT（输出=输入）先验证管线正确性。
+        </div>
+
+        <h2>剩余拼图（原系列 7、15–17 篇方向）</h2>
+
+        <table>
+            <thead><tr><th>主题</th><th>核心机制</th><th>关键坑</th></tr></thead>
+            <tbody>
+                <tr><td>LOD 与反射（7）</td><td>unity_LODFade 抖动 cross-fade；反射探针 box projection</td><td>LOD 抖动要进 ShadowCaster，否则影子跳变</td></tr>
+                <tr><td>复杂贴图（8）</td><td>MODS 打包、细节贴图、法线强度</td><td>打包图关 sRGB；SRP Batcher 布局全 Pass 一致</td></tr>
+                <tr><td>粒子（15）</td><td>软粒子（深度差淡出）、相机朝向、flipbook 混合</td><td>透明排序；深度纹理必须开</td></tr>
+                <tr><td>Render Scale / FXAA（16–17）</td><td>RT 尺寸缩放与最终 AA</td><td>缩放后 TexelSize 全链路要更新</td></tr>
+            </tbody>
+        </table>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>SRP 多光源 = 单 Pass 循环数组 + 逐物体索引；Forward+ 把索引粒度从物体换成 tile</li>
+            <li>点光阴影 6 面、聚光 1 面，共用图集；点光按径向距离比较</li>
+            <li>后处理是显式 RT 链：HDR 格式一致、LUT 半纹素偏移、用完即还</li>
+            <li>渲染缩放是移动端大杀器，UI 保持全分辨率</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/custom-srp/point-and-spot-lights/" target="_blank">9 - Point and Spot Lights</a> · <a href="https://catlikecoding.com/unity/tutorials/custom-srp/point-and-spot-shadows/" target="_blank">10 - Point and Spot Shadows</a> · <a href="https://catlikecoding.com/unity/tutorials/custom-srp/post-processing/" target="_blank">11 - Post Processing</a> · <a href="https://catlikecoding.com/unity/tutorials/custom-srp/hdr/" target="_blank">12 - HDR</a></li>
+                <li><a href="https://catlikecoding.com/unity/tutorials/custom-srp/" target="_blank">系列总目录（含 RenderGraph / Forward+ 项目版演进）</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="15-SRP光照与阴影.html">← 上一章：SRP 光照与阴影</a>
+            <a href="17-URPShader实战.html">下一章：URP Shader 实战 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

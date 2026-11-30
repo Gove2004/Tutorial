@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<title>Codebook Matching 与 CxM：离散潜空间 - AI4Animation 深度学习角色动画教程</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/theme-tech.css">
+<script>
+  (function () {
+    try {
+      var saved = localStorage.getItem('tutorial-theme');
+      var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', theme);
+    } catch (e) {
+      document.documentElement.setAttribute('data-theme', 'light');
+    }
+  })();
+</script>
+</head>
+<body>
+<nav class="chapter-nav">
+    <a href="index.html">目录</a>
+    <a href="10-DeepPhase周期自编码器.html">← 上一章</a>
+    <a href="12-特征工程与数据管线.html">下一章 →</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+</nav>
+<main>
+
+<h1>码本匹配：把动作切成可检索的离散单元</h1>
+
+<h2>1. 一个圆不够，一个连续 z 也认不出原帧</h2>
+
+<p>第 10 章结束时，我们手里有一个圆。圆解决了标量相位在 $ t=0 $ 处的断裂，也通过 PAE 把「相位」和「姿态」解耦了。但圆的表达能力只有一个维度：它只能描述<strong>会重复的东西</strong>。挥手可以，翻滚不行；起步—奔跑—急停—转身这一串里，翻滚和急停是一次性事件，它们没有周期，也就没有角度可言。</p>
+
+<p>更麻烦的是第二个问题：连续的潜向量 <code>z</code> 意味着解码出来的姿态永远是「插值出来的近似」。你没法回答「这段动画在数据库里的第几帧」，也就没法保证脚真正钉在地上。VAE 类方法一路走到这里，都会撞上这堵墙。</p>
+
+<p>码本匹配（Codebook Matching，SIGGRAPH 2024）换了一条路：<strong>潜空间不再是连续的，而是一张有限大的表</strong>。每一格是一段真实的、连续的动画片段。要生成动作，就先在表上选一格，再说清楚「这一格走到第几帧了」。因为格子来自原数据库，动作是可以逐帧精确复现的；因为选择是离散的，检索、过滤、加权混合都是可以直接写在运行时里的。</p>
+
+<div class="callout callout-info">
+<h4>本章要读的文件</h4>
+<p>可执行线（Python 重写版）：<code>E:\Projects\Study\AI4AnimationPy\ai4animation\AI\Models\CodebookMatching.py</code>、<code>...\AI\Models\CxM.py</code>、<code>...\AI\Library\Layers.py</code>、<code>...\AI\Library\Manifolds.py</code>。研究线（2024）：<code>E:\Projects\Study\AI4Animation\AI4Animation\SIGGRAPH_2024\PyTorch\Models\CodebookMatching\Network.py</code>。Unity 运行时：<code>SIGGRAPH_2024\Unity\Assets\Projects\CodebookMatching\MotionController\MotionController.cs</code>（实测 861 行）。</p>
+</div>
+
+<h2>2. 四个词先钉死</h2>
+
+<div class="definition">
+<h4>码本（Codebook）</h4>
+<p>一组有限个离散单元，形状为 <code>channels × classes</code> 的二维表。重写版里它由 <code>CodebookLayer(channels, classes)</code> 表示（<code>ai4animation/AI/Library/Layers.py:123</code>），表的总长度是 <code>Size = channels * classes</code>（同文件 <code>:131</code>）。每一格对应原数据库中一段连续动画。注意：码本在这套实现里<strong>不是向量字典</strong>，而是「概率单纯形上的一个分类分布」，格子身份由 one-hot 索引承载。</p>
+</div>
+
+<div class="definition">
+<h4>帧索引（Intra-entry index / timing）</h4>
+<p>选中格子之后，还需要知道该格内走到了哪。重写版没有查表，而是把一个归一化的时间标量喂给 FiLM 调制：<code>SequentialPrior.decode</code> 里 <code>t = self.TimeStatistics.Normalize(self.timing(x.device))</code>（<code>ai4animation/AI/Models/CodebookMatching.py:305</code>）。这是一个工程折中，后面第 4 节会讲它的代价。</p>
+</div>
+
+<div class="definition">
+<h4>混合（Hybrid / Blend）</h4>
+<p>切换格子的瞬间，两段动画不可能逐帧对齐，所以要一个过渡窗口，在窗口内对旧序列和新序列做加权。Unity 运行时把这个权重算成一个二次衰减：<code>HybridWeight = HybridBlend * (1 - (1 - HybridSteps/(2*TimeSeries.FutureSamples))^2)</code>（<code>.../MotionController/MotionController.cs:122</code>）。</p>
+</div>
+
+<div class="definition">
+<h4>离散检索（Discrete retrieval）</h4>
+<p>「在当前状态下，哪一格最合理」这个问题被写成一次分类：网络输出一串 logits，argmax（或被 Gumbel 扰动后的 argmax）给出格子身份，格子身份再映射回数据库里的原始帧区间。检索的结果是可枚举、可打分、可拒绝的——这是连续 <code>z</code> 给不了的。</p>
+</div>
+
+<h2>3. 三层结构：Prior / Sampler / 解码分支</h2>
+
+<p>重写版把整个模型切成两半，构造函数只有两个参数，非常克制：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py（节选，:13-44）
+class Model(nn.Module):
+    def __init__(self, prior, sampler):
+        super(Model, self).__init__()
+        self.Prior = prior
+        self.Sampler = sampler
+
+    def forward(self, x, iterations=1, sample=False, results=None):
+        if sample is False:
+            noise = torch.zeros(x.shape[0], self.Sampler.Codebook.Size, device=x.device)
+        elif sample is True:
+            noise = torch.rand(x.shape[0], self.Sampler.Codebook.Size, device=x.device)
+        else:
+            noise = sample
+        if results is None:
+            return self.Prior(self.Sampler(x, iterations, noise))
+        ...</code></pre>
+
+<p>读这段代码要抓住三件事。第一，<code>Prior</code> 是「特征 ↔ 码本」的双向映射：<code>target(y)</code> 把真实特征编码成 logits，<code>forward(codes)</code> 把码本向量解回特征。第二，<code>Sampler</code> 是「控制特征 → 码本向量」的单向预测器。第三，<code>sample</code> 参数被复用了：传布尔量时决定要不要加随机噪声，传张量时直接把你给的噪声当扰动用——运行时批量生成候选序列时正是靠这条路径（给每个候选不同的噪声底）。</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py（节选，:60-90）
+class Prior(nn.Module):
+    def __init__(self, encoder, decoder, codebook):
+        super(Prior, self).__init__()
+        self.Encoder = encoder
+        self.Decoder = decoder
+        self.Codebook = codebook
+        self.FeatureStatistics = RunningStatistics(decoder.output_dim())
+
+    def target(self, y):
+        y = self.FeatureStatistics.Normalize(y)
+        z = self.encode(y)
+        return z
+
+    def reconstruct(self, y, sample):
+        y = self.FeatureStatistics.Normalize(y)
+        z = self.encode(y)
+        c = self.Codebook(z, sample=sample)
+        ...</code></pre>
+
+<p><code>reconstruct</code> 就是「编码 → 量化 → 解码」三连，也是本章所有「离散化损失了多少」的实验入口。它旁边的 <code>learn</code>（<code>:92</code>）里有一处值得注意：<strong>同一次前向里跑了两个量化分支</strong>——<code>codes = self.Codebook(logits, sample=True)</code> 与 <code>probs = self.Codebook(logits, sample=False)</code>（<code>:97-98</code>）。前者带 Gumbel 扰动，是真正被解码的那一条；后者是纯 softmax，只用于统计。被注释掉的 <code>Coverage Loss</code> / <code>Sharpness Loss</code>（<code>:100-125</code>）说明这套代码作者试过显式惩罚「码字坍缩」，最终默认关闭，只留 MSE。</p>
+
+<h3>3.1 Sampler：预测 + 去噪两步</h3>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py（节选，:131-158）
+class Sampler(nn.Module):
+    def __init__(self, feature_dim, estimator_dim, codebook_channels,
+                 codebook_classes, dropout, learn_denoiser=True):
+        super(Sampler, self).__init__()
+        self.Projector = LinearBlock(
+            feature_dim, codebook_channels * codebook_classes, estimator_dim, dropout)
+        self.Denoiser = (
+            LinearBlock(codebook_channels * codebook_classes + feature_dim,
+                        codebook_channels * codebook_classes, estimator_dim, dropout)
+            if learn_denoiser else None)
+        self.Codebook = CodebookLayer(codebook_channels, codebook_classes)
+        self.FeatureStatistics = RunningStatistics(self.input_dim())</code></pre>
+
+<p>这个结构是本章最重要的设计决定，它把一次「检索」拆成了两个网络：</p>
+
+<ul>
+<li><strong>Projector</strong>（在 <code>learn</code> 里叫 estimate）：只看控制特征，猜一格。这一步必然带错——它是「意图」而非「事实」。</li>
+<li><strong>Denoiser</strong>：输入是 <em>被噪声污染的码本向量 + 控制特征</em>（<code>torch.cat((z, x), -1)</code>，<code>:190</code>），输出干净的码本向量。迭代 <code>iterations</code> 次，每次重新量化：<code>c = self.Codebook(self.denoise(c, x), sample=False)</code>（<code>:173</code>）。</li>
+</ul>
+
+<p>训练时怎么造「被污染的输入」？<code>Sampler.learn</code>（<code>:198-220</code>）里写得非常直白：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py（节选，:211-218）
+if self.Denoiser is not None:
+    U = torch.rand(targets.shape[0], 1, device=features.device)
+    source = self.Codebook(projection, sample=True)
+    seed = self.normalize((1 - U) * target + U * source)
+    denoised = self.Codebook(self.denoise(seed, features), sample=False)
+    result["N"] = denoised
+    loss["Denoising Loss"] = Losses.MSE(denoised, target)</code></pre>
+
+<p><code>U</code> 是每条样本独立的污染比例，<code>target</code> 是正确答案、<code>source</code> 是 Projector 自己的错答案，两者线性混合后重新归一化（<code>normalize</code> 按 <code>Classes</code> 分组做 L1 归一，<code>:192-196</code>）。这就是「扩散式训练」在离散空间里的等价写法：不是往高斯噪声里加，而是<strong>往真答案里掺模型自己的错误</strong>。好处是污染分布恰好就是运行时会出现的分布，去噪器学到的修正量可以直接用。代价是 Projector 的偏差会被固化进污染模型，早期训练不稳时 denoising loss 会抖。</p>
+
+<h3>3.2 数据流</h3>
+
+<figure class="diagram">
+<svg viewBox="0 0 900 300" role="img" aria-label="码本匹配的数据流">
+<defs>
+<marker id="arr11" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="var(--text-muted)"/></marker>
+</defs>
+<rect x="10" y="20" width="150" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+<text x="85" y="42" text-anchor="middle" fill="var(--text-strong)" font-size="13">控制特征 x</text>
+<text x="85" y="60" text-anchor="middle" fill="var(--text-muted)" font-size="11">Root / Contact / Target</text>
+
+<rect x="200" y="20" width="150" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+<text x="275" y="42" text-anchor="middle" fill="var(--text-strong)" font-size="13">Sampler.Projector</text>
+<text x="275" y="60" text-anchor="middle" fill="var(--text-muted)" font-size="11">x → logits [C*K]</text>
+
+<rect x="390" y="20" width="140" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+<text x="460" y="42" text-anchor="middle" fill="var(--text-strong)" font-size="13">CodebookLayer</text>
+<text x="460" y="60" text-anchor="middle" fill="var(--text-muted)" font-size="11">Gumbel / Softmax</text>
+
+<rect x="570" y="20" width="140" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+<text x="640" y="42" text-anchor="middle" fill="var(--text-strong)" font-size="13">Sampler.Denoiser</text>
+<text x="640" y="60" text-anchor="middle" fill="var(--text-muted)" font-size="11">迭代 iterations 次</text>
+
+<rect x="750" y="20" width="140" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+<text x="820" y="42" text-anchor="middle" fill="var(--text-strong)" font-size="13">Prior.Decoder</text>
+<text x="820" y="60" text-anchor="middle" fill="var(--text-muted)" font-size="11">FiLM(c, t)</text>
+
+<path d="M160,46 L198,46" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arr11)"/>
+<path d="M350,46 L388,46" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arr11)"/>
+<path d="M530,46 L568,46" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arr11)"/>
+<path d="M710,46 L748,46" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arr11)"/>
+
+<rect x="200" y="120" width="150" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+<text x="275" y="142" text-anchor="middle" fill="var(--text-strong)" font-size="13">Prior.Encoder</text>
+<text x="275" y="160" text-anchor="middle" fill="var(--text-muted)" font-size="11">真特征 → 目标码</text>
+
+<rect x="390" y="120" width="140" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+<text x="460" y="142" text-anchor="middle" fill="var(--text-strong)" font-size="13">learn 阶段</text>
+<text x="460" y="160" text-anchor="middle" fill="var(--text-muted)" font-size="11">MSE + Denoising</text>
+
+<rect x="570" y="120" width="150" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--danger)"/>
+<text x="645" y="142" text-anchor="middle" fill="var(--text-strong)" font-size="13">Model.learn</text>
+<text x="645" y="160" text-anchor="middle" fill="var(--text-muted)" font-size="11">prior_result["Z"] → sampler</text>
+
+<path d="M350,146 L388,146" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arr11)"/>
+<path d="M530,146 L568,146" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arr11)"/>
+
+<rect x="200" y="220" width="150" height="48" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)"/>
+<text x="275" y="240" text-anchor="middle" fill="var(--text-strong)" font-size="13">姿态混合 / 检索</text>
+<text x="275" y="258" text-anchor="middle" fill="var(--text-muted)" font-size="11">Unity HybridWeight</text>
+
+<rect x="390" y="220" width="140" height="48" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)"/>
+<text x="460" y="240" text-anchor="middle" fill="var(--text-strong)" font-size="13">输出特征 y</text>
+<text x="460" y="258" text-anchor="middle" fill="var(--text-muted)" font-size="11">Denormalize</text>
+
+<path d="M820,72 L820,244 L532,244" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arr11)"/>
+<path d="M350,244 L388,244" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arr11)"/>
+<path d="M275,72 L275,118" stroke="var(--text-muted)" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr11)"/>
+</svg>
+<figcaption>图 1：码本匹配的两条通路。上排是运行时（控制特征 → Projector 猜码 → CodebookLayer 量化 → Denoiser 修正 → Prior.Decoder 出特征），下排左侧是训练时的目标码生成，右侧 <code>Model.learn</code> 把 Prior 的 <code>Z</code> 当作 Sampler 的监督信号。注意 <code>iterations</code> 循环完全发生在 Sampler 内部，Prior 只在最后解码一次。</figcaption>
+</figure>
+
+<p>对应到真实代码，<code>Model.learn</code> 的耦合方向值得单独看一眼：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py（节选，:46-56）
+def learn(self, input, output, update_statistics, detach_gradients=False):
+    prior_result, prior_loss = self.Prior.learn(output, update_statistics)
+    sampler_targets = prior_result["Z"]
+    if detach_gradients:
+        sampler_targets = sampler_targets.detach()
+    sampler_result, sampler_loss = self.Sampler.learn(
+        input, sampler_targets, update_statistics)
+    result = prior_result | sampler_result
+    loss = prior_loss | sampler_loss
+    return result, loss</code></pre>
+
+<p>先训 Prior（把真实特征量化到码本上），再拿 Prior 吐出的 logits 当 Sampler 的标签。也就是说 <strong>码本的坐标系是 Prior 定义、Sampler 服从</strong>。那个 <code>detach_gradients</code> 开关是关键：不 detach 时，Sampler 的梯度会一路回传去改 Prior 的编码器，码本布局本身也在动；detach 时码本布局冻结，Sampler 只做检索学习。两套语义差别很大，第 13 章讲训练循环时会再碰到。</p>
+
+<table class="comparison">
+<caption>重写版 CodebookMatching.py 的类与职责（行号来自本次读取）</caption>
+<thead><tr><th>类</th><th>行号</th><th>职责</th><th>构造参数要点</th></tr></thead>
+<tbody>
+<tr><td><code>Model</code></td><td>:13</td><td>组装 Prior 与 Sampler</td><td><code>(prior, sampler)</code></td></tr>
+<tr><td><code>Prior</code></td><td>:60</td><td>特征 ↔ 码本，定义码本语义</td><td><code>(encoder, decoder, codebook)</code></td></tr>
+<tr><td><code>Sampler</code></td><td>:131</td><td>控制特征 → 码本，含去噪迭代</td><td><code>(feature_dim, estimator_dim, codebook_channels, codebook_classes, dropout, learn_denoiser)</code></td></tr>
+<tr><td><code>DensePrior</code></td><td>:230</td><td>单帧版 Prior，LinearBlock 编解码</td><td>帧内索引不进 FiLM</td></tr>
+<tr><td><code>SequentialPrior</code></td><td>:257</td><td>序列版 Prior</td><td>编码 <code>SpaceTimeBlock</code>，解码 <code>FiLMLinearBlock</code> + 归一化时间</td></tr>
+<tr><td><code>DenseModel</code></td><td>:319</td><td><code>[B, I] → [B, O]</code></td><td>直接拼 DensePrior + Sampler</td></tr>
+<tr><td><code>SequentialModel</code></td><td>:354</td><td><code>[B, I] → [B, S, O]</code></td><td>多一个 <code>sequence_length</code></td></tr>
+</tbody>
+</table>
+
+<h2>4. 码本的几何：一张网格 + 一个格内游标</h2>
+
+<p>把「码本」想成一维列表是错的。这套实现里码本是 <code>channels</code> 个<strong>并行的分类头</strong>，每个头有 <code>classes</code> 个类别。Unity 侧的默认值最能说明形状：</p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Projects/CodebookMatching/MotionController/MotionController.cs（节选，:21-22）
+public int CodebookChannels = 128;
+public int CodebookDim = 8;</code></pre>
+
+<p>128 个通道，每通道 8 类。一个码字因此是 128 个「八选一」的并联结果，编码长度 <code>128 * 8 = 1024</code> 维、其中每 8 维和为 1。为什么不直接做「1024 类单选」？因为并联分类头让每一步检索退化成 128 个独立的小分布，可以逐通道加噪、逐通道混合，也让 softmax 的数值条件好得多。这是这一代方法相比朴素「单头 VQ-VAE」最实际的差别。</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 900 340" role="img" aria-label="码本网格与帧索引">
+<rect x="20" y="20" width="200" height="280" rx="10" fill="var(--bg-muted)" stroke="var(--border)"/>
+<text x="120" y="44" text-anchor="middle" fill="var(--text-strong)" font-size="13">运动数据库</text>
+<g stroke="var(--border)" fill="none">
+<rect x="40" y="60" width="160" height="30" rx="4"/>
+<rect x="40" y="98" width="160" height="30" rx="4"/>
+<rect x="40" y="136" width="160" height="30" rx="4"/>
+<rect x="40" y="174" width="160" height="30" rx="4"/>
+<rect x="40" y="212" width="160" height="30" rx="4"/>
+<rect x="40" y="250" width="160" height="30" rx="4"/>
+</g>
+<text x="120" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="10">walk_forward 001</text>
+<text x="120" y="118" text-anchor="middle" fill="var(--text-muted)" font-size="10">run_turn_042</text>
+<text x="120" y="156" text-anchor="middle" fill="var(--text-muted)" font-size="10">punch_hook_007</text>
+<text x="120" y="194" text-anchor="middle" fill="var(--text-muted)" font-size="10">fall_getup_013</text>
+<text x="120" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="10">idle_breathe_002</text>
+<text x="120" y="270" text-anchor="middle" fill="var(--text-muted)" font-size="10">jump_land_019</text>
+<text x="120" y="312" text-anchor="middle" fill="var(--text-muted)" font-size="11">每段都是连续帧</text>
+
+<rect x="290" y="60" width="330" height="200" rx="10" fill="var(--bg-muted)" stroke="var(--primary)"/>
+<text x="455" y="42" text-anchor="middle" fill="var(--text-strong)" font-size="13">码本：channels × classes（运行时默认 128 × 8）</text>
+<g fill="var(--border)">
+<rect x="310" y="80" width="34" height="22" rx="3"/><rect x="350" y="80" width="34" height="22" rx="3"/><rect x="390" y="80" width="34" height="22" rx="3"/><rect x="430" y="80" width="34" height="22" rx="3"/><rect x="470" y="80" width="34" height="22" rx="3"/><rect x="510" y="80" width="34" height="22" rx="3"/><rect x="550" y="80" width="34" height="22" rx="3"/><rect x="566" y="80" width="34" height="22" rx="3"/>
+<rect x="310" y="110" width="34" height="22" rx="3"/><rect x="350" y="110" width="34" height="22" rx="3"/><rect x="390" y="110" width="34" height="22" rx="3"/><rect x="430" y="110" width="34" height="22" rx="3"/><rect x="470" y="110" width="34" height="22" rx="3"/><rect x="510" y="110" width="34" height="22" rx="3"/><rect x="550" y="110" width="34" height="22" rx="3"/><rect x="566" y="110" width="34" height="22" rx="3"/>
+<rect x="310" y="140" width="34" height="22" rx="3"/><rect x="350" y="140" width="34" height="22" rx="3"/><rect x="390" y="140" width="34" height="22" rx="3"/><rect x="430" y="140" width="34" height="22" rx="3"/><rect x="470" y="140" width="34" height="22" rx="3"/><rect x="510" y="140" width="34" height="22" rx="3"/><rect x="550" y="140" width="34" height="22" rx="3"/><rect x="566" y="140" width="34" height="22" rx="3"/>
+<rect x="310" y="170" width="34" height="22" rx="3"/><rect x="350" y="170" width="34" height="22" rx="3"/><rect x="390" y="170" width="34" height="22" rx="3"/><rect x="430" y="170" width="34" height="22" rx="3"/><rect x="470" y="170" width="34" height="22" rx="3"/><rect x="510" y="170" width="34" height="22" rx="3"/><rect x="550" y="170" width="34" height="22" rx="3"/><rect x="566" y="170" width="34" height="22" rx="3"/>
+<rect x="310" y="205" width="34" height="22" rx="3"/><rect x="350" y="205" width="34" height="22" rx="3"/><rect x="390" y="205" width="34" height="22" rx="3"/><rect x="430" y="205" width="34" height="22" rx="3"/><rect x="470" y="205" width="34" height="22" rx="3"/><rect x="510" y="205" width="34" height="22" rx="3"/><rect x="550" y="205" width="34" height="22" rx="3"/><rect x="566" y="205" width="20" height="22" rx="3"/>
+</g>
+<rect x="430" y="110" width="34" height="22" rx="3" fill="var(--primary)"/>
+<rect x="510" y="170" width="34" height="22" rx="3" fill="var(--primary)"/>
+<rect x="350" y="205" width="34" height="22" rx="3" fill="var(--danger)"/>
+<text x="455" y="248" text-anchor="middle" fill="var(--text-muted)" font-size="11">每格 = 一段语义连贯的动画；行=通道，列=类别</text>
+
+<rect x="680" y="60" width="200" height="200" rx="10" fill="var(--bg-muted)" stroke="var(--border)"/>
+<text x="780" y="84" text-anchor="middle" fill="var(--text-strong)" font-size="13">一帧的完整身份</text>
+<text x="700" y="112" fill="var(--text-muted)" font-size="11">码本条目 c</text>
+<text x="700" y="130" fill="var(--text-strong)" font-size="11">= [ch0=3, ch1=0, ...]</text>
+<line x1="700" y1="142" x2="860" y2="142" stroke="var(--border)"/>
+<text x="700" y="162" fill="var(--text-muted)" font-size="11">格内索引 t</text>
+<text x="700" y="180" fill="var(--text-strong)" font-size="11">= 归一化时间 ∈ [0,1]</text>
+<line x1="700" y1="192" x2="860" y2="192" stroke="var(--border)"/>
+<text x="700" y="212" fill="var(--text-muted)" font-size="11">输出</text>
+<text x="700" y="230" fill="var(--text-strong)" font-size="11">= Decoder(c, t)</text>
+
+<path d="M220,160 L288,160" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arr11b)"/>
+<defs><marker id="arr11b" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="var(--text-muted)"/></marker></defs>
+<path d="M620,160 L678,160" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arr11b)"/>
+<text x="255" y="330" text-anchor="middle" fill="var(--text-muted)" font-size="11">聚类 / 语义标注建表</text>
+<text x="720" y="330" text-anchor="middle" fill="var(--text-muted)" font-size="11">离散 + 连续两个自由度</text>
+<path d="M455,260 L455,290 L780,290 L780,262" stroke="var(--text-muted)" stroke-width="1.4" fill="none" marker-end="url(#arr11b)"/>
+</svg>
+<figcaption>图 2：数据库到码本，再到「单帧身份」。左侧每个色块是一段真实动画；高亮格表示被选中的通道/类别；右侧强调一个关键点——<strong>光有离散码字不够，还得有格内位置</strong>。红格代表被过度使用的码字，对应第 9 节的坍缩陷阱。</figcaption>
+</figure>
+
+<h3>4.1 连续 z 与离散码本的直接对比</h3>
+
+<figure class="diagram">
+<svg viewBox="0 0 900 250" role="img" aria-label="连续潜空间与离散码本对比">
+<rect x="20" y="20" width="410" height="200" rx="10" fill="var(--bg-muted)" stroke="var(--border)"/>
+<text x="225" y="44" text-anchor="middle" fill="var(--text-strong)" font-size="13">连续潜空间（第 9/10 章：相位、PAE 的 z）</text>
+<ellipse cx="150" cy="130" rx="70" ry="46" fill="none" stroke="var(--primary)" stroke-width="1.8"/>
+<circle cx="188" cy="112" r="5" fill="var(--danger)"/>
+<text x="200" y="108" fill="var(--text-muted)" font-size="10">解码结果不落在任何真实帧上</text>
+<circle cx="112" cy="140" r="4" fill="var(--primary)"/>
+<text x="150" y="200" text-anchor="middle" fill="var(--text-muted)" font-size="11">z ∈ R^d，可微、可插值</text>
+
+<rect x="470" y="20" width="410" height="200" rx="10" fill="var(--bg-muted)" stroke="var(--border)"/>
+<text x="675" y="44" text-anchor="middle" fill="var(--text-strong)" font-size="13">离散码本（本章）</text>
+<g fill="none" stroke="var(--primary)" stroke-width="1.4">
+<line x1="540" y1="90" x2="810" y2="90"/>
+<line x1="540" y1="125" x2="810" y2="125"/>
+<line x1="540" y1="160" x2="810" y2="160"/>
+<line x1="570" y1="70" x2="570" y2="175"/>
+<line x1="620" y1="70" x2="620" y2="175"/>
+<line x1="670" y1="70" x2="670" y2="175"/>
+<line x1="720" y1="70" x2="720" y2="175"/>
+<line x1="770" y1="70" x2="770" y2="175"/>
+</g>
+<rect x="622" y="92" width="46" height="31" fill="var(--primary)" opacity="0.55"/>
+<circle cx="595" cy="143" r="5" fill="var(--danger)"/>
+<text x="675" y="200" text-anchor="middle" fill="var(--text-muted)" font-size="11">c ∈ {一格}，每格=原动画区间</text>
+<path d="M432,120 L468,120" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arr11b)"/>
+<text x="450" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="10">量化</text>
+</svg>
+<figcaption>图 3：左边连续空间里的任意一点解码后谁也不像，好处是可微；右边只能落在格子上，落点即数据库里的真实帧区间，代价是「选择」这一步不可微。本章后半全部围绕这条鸿沟展开。</figcaption>
+</figure>
+
+<h2>5. 可微的采样：两套代码，两种答案</h2>
+
+<p>问题的根源用一句话说：argmax 的导数几乎处处为 0。你要是老老实实取 one-hot，梯度在采样处就断了，Prior 的编码器学不到东西。两套实现给出的答案不一样，而且这个不一样直接影响运行时表现。</p>
+
+<h3>5.1 研究线：温度 1.0 + 直通估计 + 可调噪声尺度</h3>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2024/PyTorch/Models/CodebookMatching/Network.py（节选，:33-61）
+def sample_gumbel(self, tensor, scale, eps=1e-20):
+    scale = scale.reshape(-1,1,1,1)   # noise scale between 0 and 1
+    noise = torch.rand_like(tensor) - 0.5
+    samples = scale * noise + 0.5      # 0.5 是无噪声时的默认值
+    return -torch.log(-torch.log(samples + eps) + eps)
+
+def gumbel_softmax_sample(self, logits, temperature, scale):
+    y = logits + self.sample_gumbel(logits, scale)
+    return F.softmax(y / temperature, dim=-1)</code></pre>
+
+<p>真正决定梯度怎么走的是紧接着的 <code>gumbel_softmax</code>：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2024/PyTorch/Models/CodebookMatching/Network.py（节选，:43-61）
+def gumbel_softmax(self, logits, temperature, scale):
+    """
+    ST-gumple-softmax
+    input: [*, n_class]
+    return: flatten --> [*, n_class] an one-hot vector
+    """
+    y = self.gumbel_softmax_sample(logits, temperature, scale)
+    y_soft = y.view(logits.shape)
+    shape = y.size()
+    _, ind = y.max(dim=-1)
+    y_hard = torch.zeros_like(y).view(-1, shape[-1])
+    y_hard.scatter_(1, ind.view(-1, 1), 1)
+    y_hard = y_hard.view(*shape)
+    y_hard = (y_hard - y).detach() + y   # 直通：前向 one-hot，反向走 soft
+    ...</code></pre>
+
+<p>这就是标准的 straight-through Gumbel-softmax：<code>(y_hard - y).detach() + y</code> 让前向拿到真正的 one-hot，反向把梯度换成 soft 分支的。它同时解决了两件事——训练可微、推理确定（解码器看到的永远是合法的码字，而不是几个码字的模糊加权）。</p>
+
+<p>另一个细节是 <code>scale</code>。注意它不是温度：<strong>温度恒为 1.0</strong>（<code>self.sample(target_logits, knn)</code> 调用处写死 <code>1.0</code>，<code>Network.py:66</code>），被调的是 Gumbel 噪声的幅度：<code>scale * (rand - 0.5) + 0.5</code> 先把扰动压到 [0,1]，再套两层 <code>-log</code> 变成 Gumbel 分布。这个 <code>scale</code> 一路传到运行时，就是 Unity 里名为 <code>K</code> 的网络输入。</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2024/PyTorch/Models/CodebookMatching/Network.py（节选，:63-105）
+def sample(self, z, knn):
+    z = z.reshape(-1, self.C, self.D)
+    z = z.unsqueeze(0).repeat(knn.size(0), 1, 1, 1)
+    z_soft, z_hard = self.gumbel_softmax(z, 1.0, knn)
+    ...
+
+def forward(self, x, knn, t=None): #x=input, knn=samples, t=output
+    if t is not None:            # 训练：编码 Y 得目标码，编码 X 得估计码
+        x = utility.Normalize(x, self.XNorm)
+        t = utility.Normalize(t, self.YNorm)
+        target_logits = self.Encoder(torch.cat((t,x), dim=1))
+        target_probs, target = self.sample(target_logits, knn)
+        estimate_logits = self.Estimator(x)
+        ...
+    else:                        # 推理：只用 Estimator
+        estimate_logits = self.Estimator(x)
+        estimate_probs, estimate = self.sample(estimate_logits, knn)
+        y = self.Decoder(estimate)</code></pre>
+
+<p>这里能看出 2024 研究与重写版的命名对应：<code>Estimator</code> ↔ <code>Sampler.Projector</code>，<code>Encoder</code> ↔ <code>Prior.Encoder</code>，<code>Decoder</code> ↔ <code>Prior.Decoder</code>，<code>z.reshape(-1, C, D)</code> 里的 <code>C</code>/<code>D</code> 就是 <code>codebook_channels</code>/<code>codebook_dim</code>，与 Unity 那两个字段一一对上。<strong>研究线里没有 Denoiser</strong>——一次前向直接出码，这是最大的结构差别。</p>
+
+<h3>5.2 重写版：默认不 hard</h3>
+
+<p>重写版把量化收进了 <code>CodebookLayer</code>，并用 <code>sample</code> 参数同时表达「要不要随机」和「用哪份随机数」：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Library/Layers.py（节选，:123-142）
+class CodebookLayer(torch.nn.Module):
+    def __init__(self, channels, classes):
+        ...
+        self.Channels = channels
+        self.Classes = classes
+
+    @property  # 见 :131
+    def Size(self):
+        return self.Channels * self.Classes
+
+    def forward(self, z, sample):
+        if sample is True:
+            return Manifolds.Gumbel(z, self.Classes)
+        elif sample is False:
+            return Manifolds.Softmax(z, self.Classes)
+        return Manifolds.Gumbel(z, self.Classes, noise=sample)</code></pre>
+
+<p>而 <code>Manifolds.Gumbel</code> 的默认 <code>hard=False</code>：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Library/Manifolds.py（节选，:97-116）
+def Gumbel(logits, classes, noise=None, temperature=1.0, hard=False, eps=1e-10):
+    """
+    ST-gumple-softmax
+    input: [*, n_class]
+    return: flatten --> [*, n_class] an one-hot vector
+    """
+    U = torch.rand_like(logits) if noise is None else noise
+    N = -torch.log(-torch.log(U + eps) + eps)
+    y = logits + N
+    y = y.reshape(-1, classes)
+    y = F.softmax(y / temperature, dim=-1)
+
+    if not hard:
+        return y.reshape(logits.shape)
+    ...
+    y_hard.scatter_(1, ind.view(-1, 1), 1)</code></pre>
+
+<div class="callout callout-warning">
+<h4>这是两套实现最容易被忽略的行为差异</h4>
+<p>直通 one-hot 的分支（<code>hard=True</code>）在 <code>CodebookLayer</code> 里<strong>从来没有被打开过</strong>（<code>Layers.py:139-142</code> 三个 return 都没传 <code>hard</code>）。也就是说 Python 重写版在训练和推理时，码本层输出的都是<strong>软概率向量</strong>，只是推理时走 <code>sample=False</code> 的纯 softmax、训练时用 <code>sample=True</code> 的 Gumbel 软样本。文件里同样存在 <code>Manifolds.OneHot(logits, classes, straight_through=False)</code>（<code>:63-73</code>）与 <code>Manifolds.Categorical(logits, classes, straight_through=False)</code>（<code>:76-83</code>）两个带直通开关的实现，但不在码本路径上。前向软、后向也软 → 梯度一致，训练更稳；但解码器拿到的是几个码字的混合，这正是运行时「姿态糊掉 / 落不到真实帧」的来源之一。要做真检索，得自己在 <code>CodebookLayer.forward</code> 之后补 argmax。</p>
+</div>
+
+<table class="comparison">
+<caption>Codebook Matching：2024 研究线 vs Python 重写版</caption>
+<thead><tr><th>维度</th><th>SIGGRAPH_2024/PyTorch/Models/CodebookMatching/Network.py</th><th>ai4animation/AI/Models/CodebookMatching.py</th></tr></thead>
+<tbody>
+<tr><td>顶层组织</td><td>单类 <code>Model(encoder, estimator, decoder, xNorm, yNorm, codebook_channels, codebook_dim)</code>（:20）</td><td><code>Model(prior, sampler)</code> 两层组合（:13-18）</td></tr>
+<tr><td>量化</td><td class="good">one-hot 前向 + 直通梯度（<code>hard</code> 分支实际启用，:56-59）</td><td class="bad">软 Gumbel-softmax（<code>hard</code> 未启用，Layers.py:139-142）</td></tr>
+<tr><td>随机度控制</td><td class="good"><code>scale</code>（即 <code>knn</code>）逐样本可调，运行时用 <code>K</code> 输入张量喂入</td><td>通过 <code>sample</code> 传 <code>False</code>/<code>True</code>/噪声张量三态（:30-35）</td></tr>
+<tr><td>修正机制</td><td class="bad">无，Estimator 一次出码</td><td class="good"><code>Denoiser</code> 迭代 <code>iterations</code> 次（:171-175）</td></tr>
+<tr><td>帧内时间</td><td class="bad">网络外部处理（Unity 侧做混合）</td><td class="good"><code>SequentialPrior</code> 用归一化 <code>timing()</code> 做 FiLM 调制（:293-307）</td></tr>
+<tr><td>统计归一化</td><td><code>utility.Normalize/Renormalize</code> + <code>xNorm/yNorm</code></td><td><code>RunningStatistics</code>，Prior 与 Sampler 各一份（:66、:159）</td></tr>
+</tbody>
+</table>
+
+<h2>6. CxM 在代码库里到底是什么</h2>
+
+<p>先说清楚定位边界，避免望文生义。<strong>Python 重写版里 CxM 是一个独立文件</strong>：<code>ai4animation/AI/Models/CxM.py</code>，类结构完整，可以单独导入使用。相反，<strong>研究线 `SIGGRAPH_2024/PyTorch` 下搜不到任何名为 CxM 的文件</strong>（本次以 <code>find -iname "*cxm*"</code> 全仓检索确认），那边的 <code>Models/CodebookMatching/Network.py</code> 是同一个模型家族的另一种组织方式。</p>
+
+<p>把两个文件的类签名并排放，差别一眼可见：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/CxM.py（节选，:35-134）
+class Model(nn.Module):
+    def __init__(self, prior, sampler):        # :36
+        ...
+    def forward(self, x, iterations=1, sample=False):   # :48
+    def learn(self, input, output, update_statistics):  # :51
+
+class Prior(nn.Module):
+    def __init__(self, encoder, decoder, codebook):     # :63
+class Sampler(nn.Module):
+    def __init__(self, estimator, denoiser, codebook):  # :134</code></pre>
+
+<p>三条真实差别：</p>
+
+<ul>
+<li><strong>依赖注入方向反了。</strong> <code>CodebookMatching.Sampler</code> 收的是超参（<code>feature_dim, estimator_dim, codebook_channels, codebook_classes, dropout, learn_denoiser</code>），自己在内部 <code>LinearBlock(...)</code> 造 Projector 和 Denoiser；<code>CxM.Sampler</code> 收的是<strong>已经造好的 <code>estimator</code> 和 <code>denoiser</code> 模块</strong>。后者才允许你把 estimator 换成时序网络、把 denoiser 换成别的东西而不改类定义。</li>
+<li><strong>子类体系更完整。</strong> CxM 里除了 <code>Model/Prior/Sampler</code> 基类，还有 <code>VanillaPrior</code>（<code>:194</code>）、<code>MotionPrior</code>（<code>:221</code>，带 <code>timing()</code>/<code>encode()</code>/<code>decode()</code> 覆写，<code>:257/:264/:267</code>）、<code>VanillaSampler</code>（<code>:281</code>）。CodebookMatching 那边对应的是 <code>DensePrior</code>/<code>SequentialPrior</code>/<code>DenseModel</code>/<code>SequentialModel</code>，命名思路不同但职责重叠。</li>
+<li><strong>自带诊断工具。</strong> CxM 文件顶部 <code>from sklearn.decomposition import PCA</code>（<code>:11</code>）与 <code>plot_pca(ax, tensor, title, labels=None)</code>（<code>:14</code>）——把码本的 probs 或 codes 投到二维散点、可按标签着色。这是冲著「码字坍缩有没有发生」去的。另外 CxM 还 import 了 <code>CategoricalEncoderDecoder</code>，说明它的类别分支走的是另一套编解码器。</li>
+</ul>
+
+<div class="callout callout-info">
+<h4>本章不对 CxM 与论文 CxM 的对应关系下结论</h4>
+<p>两个文件的 <code>Prior.learn</code> 里都留着同一份被注释掉的 <code>Coverage Loss</code> / <code>Sharpness Loss</code>（CodebookMatching <code>:100-125</code>，CxM <code>:114</code> 附近），差异集中在「模块怎么装配」而不是「损失怎么算」。<strong>两者在算法层面的确切取舍，请以 <code>CxM.py</code> 全文与论文为准</strong>；本节只给出可从签名验证的结构差别，不做超出代码的解释。</p>
+</div>
+
+<h2>7. 时序自回归：过去怎么决定现在这一格</h2>
+
+<p>第 2 节埋了个伏笔：<code>Model.forward</code> 里那个 <code>results</code> 参数。它不是调试用的，它是采样器：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py（节选，:39-44）
+if results is None:
+    return self.Prior(self.Sampler(x, iterations, noise))
+else:
+    z, r = self.Sampler(x, iterations, noise, [])
+    for i in range(len(r)):
+        r[i] = self.Prior(r[i])
+    y = self.Prior(z)
+    return y, r</code></pre>
+
+<p>配合 <code>Sampler.forward</code> 里两处 <code>results.append(c.clone())</code>（<code>:168-175</code>），你拿到的是<strong>去噪轨迹上每一步的码字及其解码结果</strong>：第一次是 Projector 的裸猜测，之后每次迭代一个更干净的答案。运行时可以在这条轨迹上做任何事——提前收手、给中间结果打分、比较第 1 步和第 N 步差多少来估计「这次预测有多不确定」。Unity 侧生成多个候选序列再挑选，用的正是同一思路的批量版本。</p>
+
+<h3>7.1 历史窗口的来源</h3>
+
+<p>模型本身不管时序对齐，它只吃一个 <code>[B, input_dim]</code> 的特征向量；<strong>「过去」是被折叠进特征维度里的</strong>。提供窗口的是数据层：<code>ai4animation/Animation/TimeSeries.py</code> 和 <code>ai4animation/AI/DataSampler.py</code>（<code>ReadFuture</code> 一类跨帧读取在 <code>ai4animation/AI/ReadTensor.py</code> / <code>FeedTensor.py</code> 里配对使用）。这一层属于第 12 章的主题，本章只需要接受一个结论：</p>
+
+<div class="sidebar-note">
+<h4>一句话记住分工</h4>
+<p>Prior 决定「码本长什么样」，Sampler 决定「给定控制信号该走哪格」，<strong>数据管线决定「网络看得见多少历史、被要求承诺多少未来」</strong>。改窗口长度不动模型代码，只动特征拼装；这也是为什么码本匹配对训练数据分布极度敏感。</p>
+</div>
+
+<h3>7.2 序列版 Prior：把时间当条件</h3>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/CodebookMatching.py（节选，:293-307）
+def timing(self, device=None):
+    t = torch.linspace(0.0, 1.0, self.SequenceLength, device=device) \
+        if device is not None else torch.linspace(0.0, 1.0, self.SequenceLength)
+    return t.reshape(-1, 1)
+
+def encode(self, x):
+    return self.Encoder(x).squeeze(-2)
+
+def decode(self, x):
+    x = x.unsqueeze(1).repeat(1, self.SequenceLength, 1)
+    t = self.TimeStatistics.Normalize(self.timing(x.device))
+    t = t.reshape(1, -1, 1).repeat(x.shape[0], 1, 1)
+    return self.Decoder(x, t)</code></pre>
+
+<p>一个码字被复制 <code>SequenceLength</code> 份，配上一条线性时间轴，交给 FiLM 调制解码器（构造处 <code>decoder=FiLMLinearBlock(...)</code>，<code>:277</code>；编码器是 <code>SpaceTimeBlock</code>，<code>:269</code>）。注意 <code>TimeStatistics</code> 在构造时就用 100 次 <code>Update(self.timing())</code> 预热（<code>:289-291</code>）——统计量是给时间轴用的，不是给特征用的。这类「先用已知分布把 RunningStatistics 喂饱」的写法，在跨端一致性上省了很多麻烦。</p>
+
+<p>这条路径的语义是「<strong>一段码字 = 一段动画，t = 这段动画播到几成</strong>」。它和第 10 章 PAE 的周期圆形式上很像（都是「一个离散身份 + 一个连续进度」），但语义相反：PAE 的圆是内生的、必须自监督学出来；这里的 <code>t</code> 是外加的、由数据管线的帧位置直接给出。</p>
+
+<h2>8. Unity 运行时：一帧里发生的顺序</h2>
+
+<p>运行时侧的入口是 <code>SIGGRAPH_2024/Unity/Assets/Projects/CodebookMatching/MotionController/MotionController.cs</code>（本次实测 861 行）。任务简报里提到的同目录 <code>Database/Database.cs</code> <strong>在本次检索中未定位到</strong>，因此本节只依据 <code>MotionController.cs</code> 的原文，不推测数据库层实现。</p>
+
+<p>先看配置面，它同时告诉你这套运行时是三张网络：</p>
+
+<pre><code class="language-csharp">// 文件：.../CodebookMatching/MotionController/MotionController.cs（节选，:18-40）
+[Header("Network Settings")]
+public int CodebookChannels = 128;
+public int CodebookDim = 8;
+public SentisNetwork LowerBodyNetwork;
+public SentisNetwork TrackedUpperBodyNetwork;
+public SentisNetwork UntrackedUpperBodyNetwork;
+[Range(0f,1f)] public float TargetBlend = 0.75f;
+[Range(0f,1f)] public float HybridBlend = 1f;
+[Range(0f,1f)] public float IKBlend = 0.25f;</code></pre>
+
+<p>下半身、被跟踪的上半身、未被跟踪的上半身各一张 Sentis 网络，<code>CreateSession</code> 在初始化时对三张分别调用（<code>:166-168</code>）。为什么要拆三张：上下半身的控制来源不同（上身要 IK 跟手、下身只要不滑步），一张网络两种监督信号会在码本上打架。</p>
+
+<pre><code class="language-csharp">// 文件：.../MotionController/MotionController.cs（节选，:461-480）
+private List&lt;State[]&gt; PredictSequences(SentisNetwork network) {
+    using(SentisNetwork.Input input = network.GetSession().GetInput("X")) {
+        Matrix4x4 root = Actor.GetRoot().GetWorldMatrix();
+        foreach(Actor.Bone bone in LowerBodyBones) {
+            Matrix4x4 m = bone.GetTransformation().TransformationTo(root);
+            Vector3 v = bone.GetVelocity().DirectionTo(root);
+            input.Feed(m.GetPosition());
+            input.Feed(m.GetForward());
+            input.Feed(m.GetUp());
+            input.Feed(v);
+        }
+        for(int i=TimeSeries.PivotKey+1; i&lt;TimeSeries.KeyCount; i++) {
+            int index = TimeSeries.GetKey(i).Index;
+            input.FeedXZ(RootControl.Velocities[index].DirectionTo(root));
+            ...</code></pre>
+
+<p>特征拼装是<strong>手写在 C# 里的</strong>：先给每个下半身骨骼喂局部位置的 3 个向量 + 速度，再给未来关键帧喂 Root 速度、角速度、Hips 位移、重心、朝向。整个循环里所有量都被转换到 <code>root</code> 的局部坐标系（<code>TransformationTo(root)</code> / <code>DirectionTo(root)</code> / <code>PositionTo(root)</code>）——这就是第 3 章那套坐标变换在运行时的一致性要求。</p>
+
+<p>紧接着是本章最漂亮的一段，研究线的 <code>knn</code> 在这里落地：</p>
+
+<pre><code class="language-csharp">// 文件：.../MotionController/MotionController.cs（节选，:485-499）
+if(network.GetSession().HasInput("K")) {
+    using(SentisNetwork.Input input = network.GetSession().GetInput("K")) {
+        input.SetDynamicTensorSize(KNN);
+        for(int i=0; i&lt;KNN; i++) {
+            input.Feed(Noise * i.Ratio(0, KNN));
+        }
+    }
+}
+network.RunSession();
+
+if(DrawCodebook) {
+    using(SentisNetwork.Output output = network.GetSession().GetOutput("input.3")) {
+        Code = new float[CodebookChannels][];
+        for(int i=0; i&lt;CodebookChannels; i++) { Code[i] = output.Read(CodebookDim); }</code></pre>
+
+<p>一次会话同时批 <code>KNN</code> 条候选，每条给一个不同的噪声尺度 <code>Noise * i/(KNN-1)</code>——第 0 条完全确定性，越往后越随机。<code>HasInput("K")</code> 的判空写法说明这是可选输入：导出的网络如果没这个接口，就退回纯确定性检索。输出张量按 <code>CodebookChannels</code> 行、每行 <code>CodebookDim</code> 个浮点读回来，用于调试面板画码本条（<code>UltiDraw.PlotBars</code>，<code>:815</code>）。注意输出名 <code>"input.3"</code> 是 Torch 导出时的自动编号，换一版网络就可能改名——这是最容易踩的隐形耦合。</p>
+
+<div class="steps">
+<h4>运行时一帧的完整顺序（按代码位置整理，可复述）</h4>
+<ol>
+<li><strong>记录当前状态</strong>：<code>TimeSeries</code> 以 <code>new TimeSeries(5, 5, 0.5f, 0.5f, 3)</code> 建好（<code>:142</code>），历史/未来各 5 个关键帧；<code>RootControl</code>/<code>AvatarControl</code>/<code>TargetControl</code>/<code>MotionHistory</code> 四个 <code>.Series</code> 模块围绕它写入观测（<code>:153-156</code>）。</li>
+<li><strong>拼 X</strong>：<code>PredictSequences</code> 取 <code>GetInput("X")</code>，按「每骨骼 4 组局部向量 → 未来关键帧的 Root/Hips/COG/Orientation」顺序灌入（<code>:462-480</code>）。</li>
+<li><strong>拼 K</strong>：若网络有 <code>"K"</code> 输入，写入 <code>KNN</code> 个递增的噪声尺度（<code>:485-491</code>）。</li>
+<li><strong>一次推理</strong>：<code>network.RunSession()</code> 内部完成 Estimator → Gumbel（带 scale）→ one-hot → Decoder，拿到 <code>KNN</code> 条候选未来，转成 <code>List&lt;State[]&gt;</code>。</li>
+<li><strong>打分并择优</strong>：按控制目标（<code>TargetControl</code> 里用 <code>SetTransformation(TimeSeries.SampleCount-1, TRS(position, rotation, one), TargetBlend)</code> 写入的意图，<code>:689</code>）与接触/穿透约束给候选打分，挑一条。</li>
+<li><strong>混合</strong>：新旧序列在 <code>HybridSteps</code> 窗口内按 <code>HybridWeight = HybridBlend * (1 - (1 - HybridSteps/(2*FutureSamples))^2)</code> 平滑（<code>:122</code>），过渡期间逐关键帧插值 Root 与骨骼变换（<code>:226-236</code>）。</li>
+<li><strong>足手 IK</strong>：<code>Utility.Interpolate(local, world, IKBlend)</code> 把 IK 修正量按 <code>IKBlend = 0.25f</code> 混进去（<code>:348</code>、<code>:362</code>），不是硬贴，避免脚突然钉死。</li>
+<li><strong>提交</strong>：把选中的未来写回 Actor，推进 <code>TimeSeries</code>，<code>Step</code> 在 <code>:455-459</code> 处按静止/行进长度取模，供下一步的噪声抖动使用。</li>
+</ol>
+</div>
+
+<h3>8.1 与 Python 版接口的三处不一致</h3>
+
+<table class="comparison">
+<caption>训练侧 vs 运行时侧</caption>
+<thead><tr><th>项</th><th>Python（可执行线）</th><th>Unity（2024 运行时）</th></tr></thead>
+<tbody>
+<tr><td>概念命名</td><td class="good"><code>Prior</code> / <code>Sampler</code> / <code>Denoiser</code>，类名可读</td><td class="bad">C# 里搜不到 <code>Prior</code>/<code>Sampler</code>；只有 <code>SentisNetwork</code> + 输入张量名 <code>X</code>/<code>K</code>、输出名 <code>input.3</code></td></tr>
+<tr><td>去噪迭代</td><td class="good"><code>iterations</code> 可控，可拿中间结果</td><td class="bad">研究线网络无 Denoiser，一次前向出码</td></tr>
+<tr><td>候选多样性</td><td>传 <code>sample=</code> 噪声张量（<code>:35</code>）</td><td class="good"><code>K</code> 输入逐候选噪声尺度，天然批量（<code>:485-491</code>）</td></tr>
+<tr><td>特征顺序</td><td class="bad">由数据管线 <code>DataSampler</code>/<code>TimeSeries</code> 决定</td><td class="bad">由 <code>PredictSequences</code> 里手写 <code>Feed</code> 顺序决定</td></tr>
+<tr><td>网络数量</td><td>单模型</td><td>三张（下半身 / 跟踪上身 / 非跟踪上身）</td></tr>
+</tbody>
+</table>
+
+<div class="callout callout-danger">
+<h4>最容易死在跨端上的地方</h4>
+<p>运行时特征顺序写死在 C# 的 <code>input.Feed(...)</code> 调用序列里，训练侧特征顺序写死在 Python 数据管线里。两边<strong>没有任何共享 schema</strong>。少 feed 一个 <code>GetUp()</code>、或者把 <code>FeedXZ</code> 换成 <code>Feed</code>，网络不会报错——它只会把你的向量当成别的通道读，表现是角色漂步、转向抖、或整段动作退化成某一条固定片段。第 12 章会给出把这两侧对齐的校验办法。</p>
+</div>
+
+<details>
+<summary>本教程编写的码字利用率探针（用于自查，不是仓库文件）</summary>
+<div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件。依赖真实 API：
+# Prior.target(y) 返回 logits；CodebookLayer 的属性 Channels / Classes / Size
+import torch
+
+@torch.no_grad()
+def codebook_usage(prior, features, batch=256):
+    logits = prior.target(features)                    # [N, C*K]
+    C, K = prior.Codebook.Channels, prior.Codebook.Classes
+    onehot = logits.view(-1, C, K).argmax(dim=-1)      # [N, C] 每通道选中的类别
+    counts = [torch.bincount(onehot[:, c], minlength=K) for c in range(C)]
+    used = [int((n > 0).sum()) for n in counts]
+    dead = [(c, K - u) for c, u in enumerate(used) if u < K]
+    print("每通道实际用到的类别数:", used)
+    print("死码字统计（通道 -> 未命中类别数）:", dead[:10], "...")
+    return counts</code></pre>
+<p>用法：把训练好的 <code>DensePrior</code> 和一批验证特征传进去。判读方式很简单——如果某些通道里 <code>used</code> 远小于 <code>K</code>，说明那些通道对最终结果没有区分度，码本容量是虚的；如果 <code>counts</code> 里有一两个类别吃掉 90% 以上样本，说明检索坍缩到少数几段动画，运行时看到的「动作单调」就是这个。第 5.2 节提到的 <code>Coverage Loss</code>/<code>Sharpness Loss</code> 注释块（<code>CodebookMatching.py:100-125</code>）正是冲这个问题写的，把它打开再跑一次对比即可。</p>
+</div>
+</details>
+
+<h2>9. 六代方法收束：潜表示是什么，怎么控制，怎么复现</h2>
+
+<p>到这里，从 PFNN 到码本匹配的六代方法都讲完了。把四条问题并成一张表，这张表是方法谱系部分的收束，也是第 15/16 章做技术选型时的唯一索引。</p>
+
+<table class="comparison">
+<caption>六代方法对照（潜表示 / 控制方式 / 原动作复现 / 典型失败模式）</caption>
+<thead><tr><th>代</th><th>潜表示</th><th>控制方式</th><th>能否精确复现原动画</th><th>主要失败模式</th></tr></thead>
+<tbody>
+<tr><td>PFNN（第 6 章）</td><td>无显式潜变量，直接输出关节旋转</td><td>速度/方向目标喂 MLP</td><td class="bad">否，纯生成</td><td>脚滑；数据分布外动作失真；无长期规划</td></tr>
+<tr><td>MANN（第 7 章）</td><td>latent <code>z</code> + LSTM 时序</td><td>风格向量 + 控制特征</td><td class="bad">否</td><td>记忆错帧、混合时抖动；风格漂移</td></tr>
+<tr><td>NSM（第 8 章）</td><td>连续状态向量（潜空间）</td><td>控制 + 外部 force 调制</td><td class="bad">否</td><td>难收敛；对力参数敏感；动作偏软</td></tr>
+<tr><td>局部相位 / LMP（第 9 章）</td><td>一组标量相位 + 混合权重</td><td>选择器网络挑专家</td><td>部分（专家=数据片段）</td><td>相位跨 0 断裂；专家数量与覆盖度权衡</td></tr>
+<tr><td>DeepPhase / PAE（第 10 章）</td><td>圆（相位角）+ 连续 <code>z</code></td><td>相位条件 + 局部姿态编码</td><td class="bad">否，解码是连续流形</td><td>只能表达周期；一次性事件无处安放；足部不钉地</td></tr>
+<tr><td class="good">Codebook Matching（本章）</td><td class="good">离散码字（<code>channels × classes</code>）+ 格内时间</td><td class="good">按「当前特征 + 未来意图」在码本上检索，可用噪声尺度调多样性</td><td class="good">是——码字即数据库片段，检索结果可回到真实帧</td><td class="bad">量化不可微；码字坍缩；切换处需混合窗口；跨端特征顺序耦合</td></tr>
+</tbody>
+</table>
+
+<p>换句话总结这场代际更替：<strong>前五代在「让网络更容易学」这条路上越走越顺，代价是离原始数据越来越远；码本匹配反过来，主动把自由度收回到离散集合里，用可微性换回了对原动画的忠实度。</strong>这也是它成为 Python 重写版最完整继承的一代的原因——工程上它同时给得到「检索」和「精确复现」两个刚需。</p>
+
+<h2>10. 六个会让你返工的陷阱</h2>
+
+<h3>陷阱一：码本容量与动作多样性失衡</h3>
+<p>128 通道 × 8 类看起来很大，但真正决定表现的是「有多少通道的类别是活的」。上一节的探针能直接量出来。两种极端都会翻车：容量不足时多段语义不同的动画被塞进同一格，解码结果在两类动作之间反复摇摆；容量过大时大量码字从未被命中，训练指标好看但运行时动作库实际只有几十段。<code>Prior.learn</code> 里注释掉的 <code>Coverage Loss</code>（<code>CodebookMatching.py:105-110</code>）是给这件事准备的，它惩罚「批平均分布偏离均匀」——想启用请连同 <code>result</code>/<code>loss</code> 字典一起改。</p>
+
+<h3>陷阱二：离散跳变造成的帧间不连续</h3>
+<p>码字一换，姿态是阶跃的。混合窗口的长度必须覆盖「两段动画在同一个瞬间可能的最大姿态差异」，否则肩、髋直接弹走。Unity 侧的 <code>HybridWeight</code>（<code>MotionController.cs:122</code>）是二次曲线，窗口长度由 <code>2 * TimeSeries.FutureSamples</code> 决定，而 <code>TimeSeries</code> 建的是未来 5 帧（<code>:142</code>）。想改混合时长，改 <code>TimeSeries</code> 的构造参数会同时改变网络输入维度——两处耦合，务必一起重训。</p>
+
+<h3>陷阱三：训练前向与运行时前向不一致</h3>
+<p>这一条最阴。研究线训练时走 <code>hard</code> 直通，解码器看到的永远是合法 one-hot；如果你换到 Python 重写版的默认路径（<code>hard=False</code>，<code>Layers.py:139-142</code>），解码器训练时看到的是软混合、上线后你手工加 argmax 就变成硬码字——<strong>分布外</strong>。典型症状：训练 loss 漂亮收敛，运行时一换码字就抖、糊、脚穿地。反之亦然。要混用两侧，必须在推理路径上显式对齐量化方式。</p>
+
+<h3>陷阱四：格内索引越界与边界帧</h3>
+<p><code>SequentialPrior.timing()</code> 用 <code>linspace(0, 1, SequenceLength)</code>（<code>:293-298</code>），端点正好落在 0 和 1；<code>TimeStatistics</code> 是用同一个函数预热的（<code>:290-291</code>），所以归一化范围匹配。但一旦你在运行时把 <code>t</code> 推到 1 之后（片段播完还没切换）、或者把不同 <code>SequenceLength</code> 的数据喂进同一个 <code>TimeStatistics</code>，归一化值会跑到统计范围之外，FiLM 调制直接失稳，表现为片段结尾鬼畜。</p>
+
+<h3>陷阱五：Unity 与 Python 两侧特征顺序不一致</h3>
+<p>见第 8.1 节的表格最后一行。C# 里 <code>Feed</code> 的调用顺序就是通道顺序，Python 里数据管线的拼装顺序也是通道顺序，两边没有共享定义。<code>FeedXZ</code> 与 <code>Feed</code> 混用（前者丢 Y、后者三维全喂）还会让某个向量的长度少一维，把后续所有通道整体错位。校验办法：导出一次 Unity 的实际输入张量、与 Python 同帧特征逐元素对比，这属于第 12 章的工程量。</p>
+
+<h3>陷阱六：研究线数据管线与重写版模块的维度不一致</h3>
+<p>研究线的 <code>forward</code> 里目标码 logits 来自 <code>self.Encoder(torch.cat((t,x), dim=1))</code>（<code>Network.py:80</code>）——<strong>Prior 编码器同时看输出特征和输入特征</strong>，输入维度是 <code>output_dim + input_dim</code>。重写版的 <code>DensePrior</code> 只收 <code>feature_dim</code>（<code>:241</code>）。同一个 <code>encoder_dim</code> 配置在两处含义不同，直接把研究线的超参搬到重写版会形状报错或静默错位。研究线的预处理在 <code>Projects/CodebookMatching/DataProcessing.py</code>，重写版由 <code>ai4animation/Animation/Dataset.py</code> 加各 <code>Module</code> 承担，两套输出的维度并不自动对齐。</p>
+
+<div class="callout callout-tip">
+<h4>什么时候不该用码本匹配</h4>
+<p>三个明确场景：一是你要的动作根本不在数据里（风格化、物理极端动作），离散检索无法插值到没见过的状态，第 8 章的连续潜空间更合适；二是动作库极小（几十段），码本会退化成硬编码的动画状态机，直接写状态机更好维护；三是你要求逐帧精确跟随外部动画（动捕回放、脚本动画），那属于混合而不是生成，用第 4 章的运行时插值。码本匹配最擅长的是中等到大规模数据库 + 需要实时控制 + 允许几帧承诺延迟。</p>
+</div>
+
+<h2>本章小结</h2>
+
+<ul>
+<li>码本匹配把「生成动作」重写为「在有限张表上检索 + 说明播到几成」，直接回应第 10 章圆的两个缺陷：表达不了一次性事件、无法精确复现原帧。</li>
+<li>重写版结构是 <code>Model(prior, sampler)</code>：<strong>Prior 用特征定义码本语义</strong>（<code>CodebookMatching.py:60</code>），<strong>Sampler 学习检索</strong>（<code>:131</code>），训练时 <code>Model.learn</code> 把 Prior 的 logits 当 Sampler 的标签（<code>:46-56</code>），并有 <code>detach_gradients</code> 决定码本布局是否随之漂移。</li>
+<li>码本是 <code>channels × classes</code> 的并联分类头（Unity 默认 128 × 8，<code>MotionController.cs:21-22</code>），不是向量字典；每通道独立 softmax，因而可逐通道加噪与混合。</li>
+<li>Sampler 的 Projector + Denoiser 两步是本代独有的结构：训练时按 <code>U</code> 把真码与模型自己的错误码线性混合当污染输入（<code>:211-218</code>），推理时迭代 <code>iterations</code> 次逐步去噪，中间结果通过 <code>results</code> 暴露给运行时打分。</li>
+<li>离散采样不可微由 Gumbel-softmax 绕开，但<strong>两侧做法不同</strong>：研究线是 one-hot 前向 + 直通梯度、温度写死 1.0、随机度由 <code>scale</code>/<code>knn</code> 逐样本控制（<code>Network.py:33-105</code>）；重写版 <code>CodebookLayer</code> 走 <code>Manifolds.Gumbel</code> 且 <code>hard</code> 从未打开（<code>Layers.py:137-142</code>），前向是软概率——这正是「训练收敛、运行时抖」的第一嫌疑人。</li>
+<li><code>CxM.py</code> 在 Python 侧是完整独立的模型文件（<code>Model:35</code>、<code>Prior:62</code>、<code>Sampler:133</code>、<code>VanillaPrior:194</code>、<code>MotionPrior:221</code>、<code>VanillaSampler:281</code>），差别在依赖注入与自带 PCA 诊断（<code>:11-14</code>）；研究线里没有 CxM 文件，其算法取舍请以代码为准。</li>
+<li>时序自回归靠 <code>SequentialPrior</code> 的 SpaceTime 编码 + FiLM 时间调制（<code>:257-307</code>）实现；历史窗口长度不在模型里，而在数据管线里（第 12 章）。</li>
+<li>Unity 运行时三张 Sentis 网络、手写的特征 feed 顺序、可选的 <code>"K"</code> 噪声尺度输入批量出 <code>KNN</code> 条候选、二次曲线混合、按 <code>IKBlend</code> 加足手修正——Python 版里没有这些名字，跨端只能靠特征张量对齐。</li>
+<li>本章主线：潜空间离散化换来可检索、可复现、可控混合，代价是可微性与对数据分布的敏感。</li>
+</ul>
+
+<div class="callout callout-info">
+<h4>延伸阅读</h4>
+<p>Codebook Matching 原始论文（SIGGRAPH 2024，PyTorch 实现见本次引用的 <code>SIGGRAPH_2024/PyTorch/Models/CodebookMatching/Network.py</code>）；Gumbel-Sim 与 VQ-VAE 的直通估计（<code>ai4animation/AI/Library/Layers.py</code> 同一文件内另有一个使用 <code>z_q = z + (z_q - z).detach()</code> 与 commit/codebook 双损失的量化实现，见 <code>:229-233</code>，可与本章做法对照）；码本坍缩的常见缓解手段在 <code>Layers.py:250-258</code> 的随机重启分支里能看到一处实现痕迹。CxM 相关的可视化诊断在 <code>ai4animation/AI/Models/CxM.py:14-32</code>。</p>
+</div>
+
+<p>六代方法到这里讲完了，它们的共同前提是「有一批把特征拼好的数据」。但从第 8 节的陷阱五你能感觉到：真正把码本匹配跑到线上的难点，一大半在特征本身。下一章 <a href="12-特征工程与数据管线.html">特征工程与数据管线</a> 转向工程侧：运动学特征该怎么选、局部与全局怎么切、归一化统计量该怎么存，以及 Unity 与 Python 两侧的特征顺序如何做到可校验的一致。</p>
+
+<nav class="chapter-nav bottom">
+    <a href="index.html">目录</a>
+    <a href="10-DeepPhase周期自编码器.html">上一章：DeepPhase 与周期自编码器</a>
+    <a href="12-特征工程与数据管线.html">下一章：特征工程与数据管线</a>
+</nav>
+
+</main>
+
+<footer class="chapter-footer">
+<p>第 11 章 · 码本匹配与离散潜空间 · 引证代码来自本地 AI4Animation 研究线与 Python 重写版仓库</p>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+<script src="assets/script.js"></script>
+</body>
+</html>

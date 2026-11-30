@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>两份代码库与一张地图 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-运动数据与世界矩阵.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>两份代码库与一张地图</h1>
+
+        <p class="intro">
+            在写第一行训练代码之前，先花一章时间把「谁是谁」弄清楚：
+            一份是 2017 到 2024 六篇 SIGGRAPH 论文的原始实现（Unity / C#），一份是把同一条流水线搬到 NumPy / PyTorch 的重写版。
+            本章不推导任何公式，只解决三件事：怎么把环境装好、第一个程序怎么跑起来、以后遇到问题该去哪个文件找。
+        </p>
+
+        <div class="definition">
+            <h4>本课的两个讲解对象</h4>
+            <p>
+                <strong>研究线</strong>：<code>E:\Projects\Study\AI4Animation</code>。以 Unity 工程为主体，按论文年代切目录
+                （<code>SIGGRAPH_2017</code> / <code>SIGGRAPH_2018</code> / <code>SIGGRAPH_Asia_2019</code> / <code>SIGGRAPH_2020</code> /
+                <code>SIGGRAPH_2022</code> / <code>SIGGRAPH_2024</code>），每个年代目录里再分「训练侧」（TensorFlow 或 PyTorch）与「运行侧」（Unity）。
+                论文权重（部分已随仓库给出：2017 的 TensorFlow <code>trained_Adam/*.bin</code>、2022 的 DeepPhase <code>*.onnx</code>）、数据集下载链接、动画师工具都在这里。
+            </p>
+            <p>
+                <strong>可执行线</strong>：<code>E:\Projects\Study\AI4AnimationPy</code>。一个 <code>pip install -e .</code> 就能装好的 Python 包
+                <code>ai4animation</code>，加上十几个各自独立的 <code>Demos/&lt;名字&gt;/Program.py</code>。数据、特征、模型、训练、推理、渲染全在同一进程里。
+            </p>
+        </div>
+
+        <h2>为什么要重写一遍</h2>
+
+        <p>
+            研究线之所以是 Unity，是因为它的目标一直是「把角色放进游戏」：动画师在编辑器里调参数、运行时用 Barracuda 推理、
+            最后交出一个玩家能操作的角色。代价是<strong>研究迭代被工具链拖慢</strong>——网络研究在 Python 里做，可视化在 Unity 里做，
+            两边靠 ONNX 导出或数据流通信。AI4AnimationPy 的自述把这层摩擦写得很直白（<code>AI4AnimationPy/README.md:59-63</code>）：
+            研究侧要「切换工具 + 自建通信管道」，导致结果没法当场验证。
+        </p>
+
+        <p>于是重写版换了一个取舍：<strong>放弃一部分编辑器便利，换来「改了就能跑、跑了他能自己打印中间张量」</strong>。</p>
+
+        <pre><code class="language-markup"># 文件：AI4AnimationPy/README.md（第 19 行，节选）
+The framework brings AI4Animation to Python — removing the Unity dependency
+for data-processing, feature-extraction, inference, and post-processing while
+keeping similar game-engine-style architecture (ECS, update loops, rendering
+pipeline). Everything runs on NumPy or PyTorch.
+    # 译注：去掉 Unity 依赖，但保留「游戏引擎式」的架构——ECS、更新循环、渲染管线都还在。</code></pre>
+
+        <p>这句话里有个容易被忽略的重点：<strong>它不是把算法翻译一遍就完事，而是把「每帧回调的循环、实体与组件、延迟渲染管线」也一并搬进 Python</strong>。
+        所以这门课里你会同时看到两种语言，但概念只需要学一遍。</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="speedup-spec" style="height:360px">
+                <div class="chart-fallback">
+                    官方给出的迭代成本对照（分钟，对数轴）：生成 20 小时动捕的训练数据 —— Py 约 5 分钟 / Unity 约 240 分钟；
+                    搭好一个新实验 —— Py 约 10 分钟 / Unity 约 240 分钟。数字取自仓库 README 的自述，不是独立测量。
+                </div>
+            </div>
+            <script type="application/json" id="speedup-spec">
+{
+    "title": { "text": "官方给出的迭代成本对照" },
+    "tooltip": { "trigger": "axis" },
+    "legend": { "data": ["AI4AnimationPy", "AI4Animation（Unity）"] },
+    "grid": { "left": 90, "right": 30, "bottom": 70 },
+    "xAxis": { "type": "category", "data": ["生成 20 小时动捕的训练数据", "搭好一个新实验"] },
+    "yAxis": { "type": "log", "name": "分钟（对数轴）", "logBase": 10, "min": 1, "max": 300 },
+    "series": [
+        { "name": "AI4AnimationPy", "type": "bar", "data": [5, 10] },
+        { "name": "AI4Animation（Unity）", "type": "bar", "data": [240, 240] }
+    ]
+}
+            </script>
+            <figcaption>这张图回答「重写到底换来什么」：纵轴是对数分钟，取自 <code>AI4AnimationPy/README.md:72-79</code> 的官方对照表（「&gt; 4 hours」按 240 分钟画，「&lt; 5 min」按 5 分钟画）。数量级差异是这套工具存在的理由，但具体数字是作者自述，不是独立测量</figcaption>
+        </figure>
+
+        <p>
+            那 240 分钟是怎么烧掉的？在 Unity 里做一次数据导出，要等编辑器编译脚本、等资产重导入，特征本身是运行游戏时的 C# 代码顺手写盘的
+            （第 12 章会拆两套特征代码）。Python 版把这条路径压缩成「一段几十行的脚本 + 一个多进程批量转换命令行」。
+            反过来，Python 版目前没有动画师可用的可视化编辑器、没有物理仿真、没有音频（<code>README.md:96-98</code> 把这三项标成未实现），
+            要交付一个真正的游戏角色仍然得回 Unity。
+        </p>
+
+        <div class="callout callout-warning">
+            <strong>本课的读法约定</strong>：
+            <ul>
+                <li><strong>概念第一次出场都在 Python</strong>——因为那里你能改一行就跑、能 <code>print(tensor.shape)</code></li>
+                <li>需要看「论文当初到底怎么落地的」时，本章及后续各章会用标签页给出 Unity / C# 对照</li>
+                <li>凡是引用代码，一律写成「文件 + 行号」，你可以逐条回到源码核对</li>
+            </ul>
+        </div>
+
+        <h2>六代技术与两份仓库的对应关系</h2>
+
+        <p>
+            研究线目录是按论文年份组织的，这带来一个初学者常踩的坑：<strong>同一个概念在三个年代目录里有三份互不兼容的实现</strong>。
+            下面这张表是全课程的索引，右列指向本课程的章节。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>年代 / 目录</th>
+                    <th>技术</th>
+                    <th>要解决的痛点</th>
+                    <th>课程章节</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>SIGGRAPH_2017</code></td>
+                    <td class="good">PFNN 相位函数神经网络</td>
+                    <td>同一控制信号对应多个正确步态——引入「相位」作为额外输入</td>
+                    <td><a href="06-PFNN相位函数神经网络.html">06</a></td>
+                </tr>
+                <tr>
+                    <td><code>SIGGRAPH_2018</code></td>
+                    <td class="good">MANN 运动自适应神经网络</td>
+                    <td>多运动模式（走 / 跑 / 踱 / 跳）不该手工切换——门控网络混合专家</td>
+                    <td><a href="07-MANN门控网络与专家混合.html">07</a></td>
+                </tr>
+                <tr>
+                    <td><code>SIGGRAPH_Asia_2019</code></td>
+                    <td class="good">NSM 神经运动转向</td>
+                    <td>角色要和场景互动（坐下、搬箱、进门）——长程 / 中程 / 短程分层</td>
+                    <td><a href="08-NSM神经状态机与场景交互.html">08</a></td>
+                </tr>
+                <tr>
+                    <td><code>README.md:173-174</code>（有论文，<strong>无代码目录</strong>）</td>
+                    <td>Neural Animation Layering（武术动作分层）</td>
+                    <td>把上半身动作「叠」在走路之上——分层混合</td>
+                    <td>只在 <a href="15-实时角色控制器.html">15</a> 章作为分层后处理的动机提及</td>
+                </tr>
+                <tr>
+                    <td><code>SIGGRAPH_2020</code></td>
+                    <td class="good">局部运动相位 + 神经动力</td>
+                    <td>全局相位压不住不同步动作（运球）——每个肢体自己的相位</td>
+                    <td><a href="09-局部运动相位与神经动力.html">09</a></td>
+                </tr>
+                <tr>
+                    <td><code>SIGGRAPH_2022</code></td>
+                    <td class="good">DeepPhase 周期自编码（PAE）</td>
+                    <td>相位靠人设计——让网络自己学出周期流形</td>
+                    <td><a href="10-DeepPhase周期自编码器.html">10</a></td>
+                </tr>
+                <tr>
+                    <td><code>SIGGRAPH_2024</code></td>
+                    <td class="good">码本匹配（类别 VQ）</td>
+                    <td>用离散码 + 分布匹配统一「生成」与「控制」</td>
+                    <td><a href="11-码本匹配与离散潜空间.html">11</a></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <strong>体量感受</strong>：六个年代目录的文件数分别是 1262 / 736 / 9304 / 1988 / 2085 / 3987
+            （在研究线仓库根执行 <code>find AI4Animation/SIGGRAPH_2017 -type f | wc -l</code> 可复现）。
+            其中 Asia 2019 那 9304 个文件大部分是 Unity 工程与资产。<strong>真正承载论文思想的代码不到三十个文件</strong>——
+            本课就是帮你把这三十个文件从九千个里挑出来。Python 版整包（<code>ai4animation/</code> 下所有 <code>.py</code>）体量小一个数量级，
+            所以能在课上逐行读。
+        </div>
+
+        <h3>把两份仓库画在一张图上</h3>
+
+        <p>下图回答「这个概念在哪份仓库的哪个目录」，后面 16 章的每一次跳转都以它为准。</p>
+
+        <figure class="diagram">
+            <pre class="mermaid">
+flowchart TB
+    subgraph PY["AI4AnimationPy（可执行线）"]
+        PYM["Math/<br/>Vector3 Rotation<br/>Quaternion Transform Spline"]
+        PYA["Animation/<br/>Hierarchy Skeleton Motion<br/>特征模块 数据集 采样器"]
+        PYC["Components/<br/>Actor Camera GUI<br/>MotionEditor Transform2"]
+        PYI["AI/<br/>Models Library<br/>DataSampler 优化器"]
+        PYD["Demos/<br/>每个 Program.py 一门课"]
+    end
+    subgraph UN["AI4Animation（研究线）"]
+        U17["SIGGRAPH_2017<br/>TensorFlow + Unity"]
+        U18["SIGGRAPH_2018<br/>TensorFlow + Unity"]
+        U19["SIGGRAPH_Asia_2019<br/>TensorFlow + Unity"]
+        U20["SIGGRAPH_2020<br/>DeepLearning + Unity"]
+        U22["SIGGRAPH_2022<br/>PyTorch + Unity"]
+        U24["SIGGRAPH_2024<br/>PyTorch + Unity"]
+    end
+    PYM --> PYA
+    PYA --> PYC
+    PYA --> PYI
+    PYI --> PYD
+    PYM -.同一概念.-> U17
+    PYA -.特征与导出.-> U20
+    PYI -.模型与训练.-> U22
+    PYD -.运行时与控制器.-> U24
+            </pre>
+            <figcaption>实线是 Python 版内部的依赖方向，虚线是「同一个概念在研究线的哪一代出现」。读任何一章时都可以回到这张图定位</figcaption>
+        </figure>
+
+        <h2>把可执行线装起来</h2>
+
+        <p>
+            Python 版是个标准 setuptools 包。所有环境要求都写在 <code>setup.py</code> 里，逐条看一遍能省掉后面很多「为什么这个 demo 跑不起来」：
+        </p>
+
+        <pre><code class="language-python"># 文件：setup.py（第 7-19 行，节选）
+setup(
+    name="ai4animation",
+    version="1.0.0",
+    author="Paul Starke, Sebastian Starke",
+    packages=_packages,
+    package_dir={"ai4animation": "ai4animation"},
+    entry_points={
+        "console_scripts": [
+            "convert=ai4animation.Import.BatchConverter:main",
+        ],
+    },
+    python_requires="&gt;=3.12.12",
+    install_requires=[</code></pre>
+
+        <p>
+            两个细节值得停下来：<code>python_requires="&gt;=3.12.12"</code> 是<strong>相当具体的小版本号</strong>，低版本的解释器装不上，
+            报错信息通常是 <code>ERROR: Package 'ai4animation' requires a different Python</code>；
+            <code>console_scripts</code> 则注册了一个命令行工具 <code>convert</code>，指向
+            <code>ai4animation.Import.BatchConverter:main</code>——批量转换动捕文件的入口（第 12 章会细读它的参数与并行逻辑）。
+        </p>
+
+        <pre><code class="language-python"># 文件：setup.py（第 20-36 行，节选）
+    install_requires=[
+        "raylib==5.5",
+        "numpy==1.26.4",
+        "pygltflib==1.16.5",
+        "pyscreenrec==0.6",
+        "torch&gt;=2.0.0",
+        "torchvision&gt;=0.15.0",
+        "torchaudio&gt;=2.0.0",
+        "scipy&gt;=1.7.0",
+        "matplotlib&gt;=3.10.3",
+        "scikit-learn&gt;=1.7.1",
+        "einops&gt;=0.8.1",
+        "tqdm", "pyyaml",
+        "sounddevice&gt;=0.5.0",
+        "soundfile&gt;=0.12.0",
+    ],</code></pre>
+
+        <p>按用途分一下，你就知道自己「不跑哪部分可以不管哪个包」：</p>
+
+        <table>
+            <thead>
+                <tr><th>包</th><th>谁在用</th><th>没装会怎样</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>numpy</code></td>
+                    <td>整条流水线的数据底座，运动数据、特征、变换全是 NumPy 数组</td>
+                    <td>寸步难行</td>
+                </tr>
+                <tr>
+                    <td><code>raylib</code></td>
+                    <td>窗口、输入、渲染管线（<code>Standalone/Standalone.py</code>）</td>
+                    <td>所有带界面的 demo 起不来；纯数据与训练脚本不受影响</td>
+                </tr>
+                <tr>
+                    <td><code>torch</code> / <code>torchvision</code> / <code>torchaudio</code></td>
+                    <td>模型训练与推理（<code>AI/</code>）、可微 FK、GPU 加速</td>
+                    <td>只有导入数据、看动画的 demo 能跑；训练类 demo 报缺模块</td>
+                </tr>
+                <tr>
+                    <td><code>pygltflib</code></td>
+                    <td>GLB 导入（<code>Import/</code>）</td>
+                    <td><code>Motion.LoadFromGLB</code> 失败</td>
+                </tr>
+                <tr>
+                    <td><code>scipy</code> / <code>scikit-learn</code> / <code>einops</code></td>
+                    <td>信号与统计、KNN 与聚类、张量重排</td>
+                    <td>特征模块与部分模型导入失败</td>
+                </tr>
+                <tr>
+                    <td><code>matplotlib</code></td>
+                    <td>训练曲线与损失图（独立窗口，见第 13 章）</td>
+                    <td>画图相关调用报错</td>
+                </tr>
+                <tr>
+                    <td><code>pyscreenrec</code></td>
+                    <td>录屏导出视频（<code>Standalone/VideoRecorder.py</code>）</td>
+                    <td><strong>只有 Linux 支持</strong>，Windows 上相关调用会抛 <code>NotImplementedError</code></td>
+                </tr>
+                <tr>
+                    <td><code>sounddevice</code> / <code>soundfile</code> / <code>pyyaml</code> / <code>tqdm</code></td>
+                    <td>音频输入输出、配置解析、进度条</td>
+                    <td>个别 demo 与工具脚本受影响</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-tip">
+            <strong>建议的装法</strong>（新建一个干净的 3.12 虚拟环境，然后从仓库根装成可编辑模式）：
+            <ul>
+                <li><code>python -m venv .venv</code> → 激活 → <code>pip install -e .</code>（在 <code>AI4AnimationPy</code> 目录下执行）</li>
+                <li>需要 CUDA 版 PyTorch 时，先按官网命令装 <code>torch</code>，再 <code>pip install -e .</code>；否则 <code>-e .</code> 会给你装一个 CPU 版</li>
+                <li>装好后用 <code>python -c "import ai4animation, raylib; print('ok')"</code> 自检——这两样一个是包本身，一个是最容易装失败的窗口依赖</li>
+            </ul>
+        </div>
+
+        <h2>第一个程序：Empty</h2>
+
+        <p>
+            <code>Demos/Empty/Program.py</code> 只有 32 行，但它包含了这套框架的<strong>全部约定</strong>：一个普通 Python 类、四个可选回调、
+            一行构造启动器。把它读透，后面十几个 demo 你都能自己推断出结构。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/Empty/Program.py（第 1-32 行，节选）
+from ai4animation import AI4Animation
+
+
+class Program:
+    def __init__(self, variable):
+        self.Variable = variable
+
+    def Start(self):
+        # Initialize things here
+        print(self.Variable)
+
+    def Update(self):
+        # Update things here
+        return
+
+    def Draw(self):
+        # Draw things here
+        return
+
+    def GUI(self):
+        # GUI things here
+        return
+
+
+def main():
+    ai4a = AI4Animation(Program("Hello World"), mode=AI4Animation.Mode.HEADLESS)</code></pre>
+
+        <p>四个回调的分工是这套框架的语法，必须记住（细节与坑在第 04 章）：</p>
+
+        <div class="steps">
+            <div class="step">
+                <div class="step-number">1</div>
+                <div class="step-content"><strong><code>Start()</code></strong>：构造场景、建实体、加载动作、读配置。只在启动时跑一次。</div>
+            </div>
+            <div class="step">
+                <div class="step-number">2</div>
+                <div class="step-content"><strong><code>Update()</code></strong>：每个 tick 一次，改状态、算网络、写回骨骼。不画东西。</div>
+            </div>
+            <div class="step">
+                <div class="step-number">3</div>
+                <div class="step-content"><strong><code>Draw()</code></strong>：把当前状态画成几何图元（球、柱、坐标轴）。<strong>不修改状态</strong>。</div>
+            </div>
+            <div class="step">
+                <div class="step-number">4</div>
+                <div class="step-content"><strong><code>GUI()</code></strong>：画可调控件（滑杆、拖拽手柄、按钮）。只在有窗口时才有意义。</div>
+            </div>
+            <div class="step">
+                <div class="step-number">+</div>
+                <div class="step-content"><strong><code>Standalone()</code></strong>（可选）：只在有窗口时调用，专门放「只有界面模式才需要」的东西——建网格、设相机目标、加按钮。第 04 章会看到它和 <code>Start</code> 的顺序差别会直接影响可用性。</div>
+            </div>
+        </div>
+
+        <div class="callout callout-danger">
+            <strong>新手最容易误解的一点：<code>AI4Animation(...)</code> 这个构造函数会阻塞。</strong>
+            它不是「初始化一个对象」，而是「<em>把整个程序跑起来</em>」。看源码（<code>ai4animation/AI4Animation.py:45-88</code>，节选）：
+            <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 76-88 行）
+        # Run Update Loop
+        if AI4Animation.RunMode == self.Mode.STANDALONE:
+            AI4Animation.Standalone.Run()
+        if AI4Animation.RunMode == self.Mode.HEADLESS:
+            then = time.time()
+            while True:
+                now = time.time()
+                dt = now - then
+                then = now
+                if dt &gt; 0.0:
+                    AI4Animation.Update(dt)
+        if AI4Animation.RunMode == self.Mode.MANUAL:
+            pass</code></pre>
+            也就是说：这一行<em>永不返回</em>（HEADLESS 的 <code>while True</code> 没有退出条件，<strong>只能用 Ctrl+C 中断</strong>）。
+            写脚本时想让它自己结束，得用 MANUAL 模式（下面第 4 节），或者在回调里主动 <code>sys.exit()</code> /
+            通过 <code>Standalone.Exit()</code> 关窗口。
+        </div>
+
+        <p>
+            上面这段还顺带回答了一个高频疑问：<strong>HEADLESS 不是「按固定帧率空转」，而是「有多少 CPU 就跑多快」</strong>。
+            它把真实时间差 <code>dt</code> 交给 <code>AI4Animation.Update</code>（<code>:91-97</code>）写入 <code>Time.DeltaTime</code>，
+            所以逻辑里凡是用 <code>Time.DeltaTime</code> 做积分的地方，行为会跟机器速度绑定。批量导特征、跑训练时这是想要的特性；
+            想复现一条时间序列时它会让两次运行结果不同——这时应该改用 MANUAL，自己控制每一步的 <code>dt</code>。
+        </p>
+
+        <h2>三种运行模式，以及「没有显示器」时发生什么</h2>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 26-43 行）
+        STANDALONE = 1
+        HEADLESS = 2
+        MANUAL = 3
+
+    def IsStandalone():
+        return AI4Animation.RunMode == AI4Animation.Mode.STANDALONE
+    ...
+    def DetermineRunMode():
+        if AI4Animation.HasDisplay():
+            return AI4Animation.Mode.STANDALONE
+        else:
+            return AI4Animation.Mode.HEADLESS</code></pre>
+
+        <p>
+            <code>__init__</code> 在 <code>:47-49</code> 决定模式：<code>mode=None</code> 时调用 <code>DetermineRunMode()</code>，
+            也就是「有显示器就用 STANDALONE，没有就退化成 HEADLESS」。而「有没有显示器」的判断是按平台写的
+            （<code>:125-151</code>）：Windows 用 <code>ctypes</code> 查 <code>GetSystemMetrics(80)</code>（显示器数量），
+            macOS 尝试用 Quartz 的活动显示器列表（拿不到就假设「有」），Linux 只看 <code>DISPLAY</code> / <code>WAYLAND_DISPLAY</code>。
+        </p>
+
+        <table>
+            <thead>
+                <tr><th>模式</th><th>谁调 Update / Draw / GUI</th><th>什么时候用</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="good"><code>STANDALONE</code></td>
+                    <td><code>Standalone.Run()</code> 内的窗口循环；<code>__UPDATE__</code> / <code>__DRAW__</code> / <code>__GUI__</code> 全跑</td>
+                    <td>看动画、调参、录 demo——日常开发都用它</td>
+                </tr>
+                <tr>
+                    <td><code>HEADLESS</code></td>
+                    <td><code>while True</code> 里只跑 <code>__UPDATE__</code>（<code>:100-106</code>：先 <code>Program.Update()</code> 再 <code>Scene.Update()</code>）</td>
+                    <td>批量导特征、服务器训练。<code>Draw</code> / <code>GUI</code> 不会被调用</td>
+                </tr>
+                <tr>
+                    <td class="bad"><code>MANUAL</code></td>
+                    <td>谁都不自动跑——<code>__init__</code> 走到 <code>pass</code> 就返回，你拿着对象自己调</td>
+                    <td>把框架嵌进别的循环（远程服务、单元测试、离线批处理）</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 108-116 行，节选）
+    def __DRAW__():
+        # Refactor depth rendering
+        if AI4Animation.Standalone is not None:
+            AI4Animation.Draw.SetDepthRendering(False)
+            AI4Animation.Scene.Draw()
+            if hasattr(AI4Animation.Program, "Draw"):
+                AI4Animation.Program.Draw()
+            AI4Animation.Draw.SetDepthRendering(True)</code></pre>
+
+        <p>
+            这段里那个 <code>SetDepthRendering(False/True)</code> 包住「场景绘制」与「程序绘制」的写法，是 Python 版的一个小巧思：
+            你在 <code>Draw()</code> 里调试画的球和柱子<strong>不参与深度测试</strong>，所以永远不会被地面或角色挡住。
+            这就是为什么后面每一章的可视化调试代码都敢直接往场景里堆图元。含义与副作用在第 04 章展开。
+        </p>
+
+        <div class="callout callout-warning">
+            <strong>两个模式相关的常见翻车</strong>：
+            <ul>
+                <li><strong>把 STANDALONE 专属 API 放在会执行的路径上。</strong><code>Standalone</code> 为 <code>None</code> 时
+                    <code>__DRAW__</code> / <code>__GUI__</code> 直接跳过（<code>:111</code>、<code>:120</code> 的判断），
+                    但 <code>Scene.Draw()</code> 之类的调用如果出现在 <code>Update</code> 里，HEADLESS 下就会碰到空引用。
+                    框架的约定是：<strong>界面相关的创建放 <code>Standalone()</code>，逻辑放 <code>Start()</code> / <code>Update()</code></strong></li>
+                <li><strong>无显示器误判。</strong>Windows 远程会话里 <code>GetSystemMetrics(80)</code> 可能返回 0，
+                    于是你以为是 STANDALONE 的程序静默退化成 HEADLESS——窗口一个都不弹，但没有报错。
+                    排错时先显式写 <code>mode=AI4Animation.Mode.STANDALONE</code>，让它「失败得响亮」</li>
+            </ul>
+        </div>
+
+        <h2>目录地图：出问题时该去哪个文件</h2>
+
+        <p>
+            Python 版的包结构就是这门课的章节结构。<code>ai4animation/</code> 下九个目录，各自承担的职责和对应章节：
+        </p>
+
+        <table>
+            <thead>
+                <tr><th>目录 / 文件</th><th>职责</th><th>章节</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>Math/</code></td><td>NumPy / PyTorch 双后端数学层：Tensor、Vector3、Rotation、Quaternion、Transform、Spline</td><td><a href="03-数学层变换四元数与样条.html">03</a></td></tr>
+                <tr><td><code>Animation/</code></td><td>Hierarchy（骨骼层级）、Skeleton（FK 与 rest pose）、Motion（世界矩阵序列）、特征模块、Dataset 与采样</td><td><a href="02-运动数据与世界矩阵.html">02</a>、<a href="05-前向与逆向运动学.html">05</a>、<a href="12-特征工程与数据管线.html">12</a></td></tr>
+                <tr><td><code>Components/</code></td><td>Actor（骨架 + 蒙皮网格）、Camera、GUI（手柄与滑杆）、MotionEditor（时间线组件）、Transform2</td><td><a href="04-场景与运行时实体组件与绘制.html">04</a></td></tr>
+                <tr><td><code>Core/</code></td><td>RuntimeProfiler 等与运行相关的基础设施（时间、输入）</td><td><a href="17-排错手册与性能剖析.html">17</a></td></tr>
+                <tr><td><code>Import/</code></td><td>GLB / BVH / FBX 导入器、<code>BatchConverter</code>（<code>convert</code> 命令的实现）</td><td><a href="02-运动数据与世界矩阵.html">02</a>、<a href="16-实战从动捕数据到可控角色.html">16</a></td></tr>
+                <tr><td><code>Export/</code></td><td>GLB 导出（把改好的动作写回可视化的资产）</td><td><a href="02-运动数据与世界矩阵.html">02</a></td></tr>
+                <tr><td><code>IK/</code></td><td>FABRIK 求解器、pole constraint、骨长与朝向恢复</td><td><a href="05-前向与逆向运动学.html">05</a></td></tr>
+                <tr><td><code>AI/</code></td><td>Models（MLP、Autoencoder、PeriodicAutoencoder、CodebookMatching）、Library（网络层与流形）、Optimizers、DataSampler、FeedTensor / ReadTensor、Plotting</td><td><a href="11-码本匹配与离散潜空间.html">11</a>、<a href="13-训练循环与优化器.html">13</a>、<a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td><code>Standalone/</code></td><td>raylib 窗口、延迟渲染管线、图元库、绘制 API、录屏</td><td><a href="04-场景与运行时实体组件与绘制.html">04</a></td></tr>
+                <tr><td><code>AI4Animation.py</code> / <code>Scene.py</code> / <code>Entity.py</code> / <code>Time.py</code></td><td>主循环、场景数组、实体、全局时间——整个框架的骨架</td><td><a href="04-场景与运行时实体组件与绘制.html">04</a></td></tr>
+            </tbody>
+        </table>
+
+        <h3>Demos 目录：一个文件夹一门课</h3>
+
+        <p>
+            十几个 demo 是这门课的主要「实验台」。它们的价值不在效果，而在<strong>每个都只依赖框架的一小块</strong>，
+            所以你能隔离出问题。下表右列是建议精读的章节。
+        </p>
+
+        <table>
+            <thead>
+                <tr><th>demo</th><th>演示什么</th><th>配合章节</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>Empty</code></td><td>四个回调 + HEADLESS（本章已读）</td><td>01</td></tr>
+                <tr><td><code>ECS</code></td><td>实体父子层级、组件生命周期、滑杆与拖拽手柄</td><td>04</td></tr>
+                <tr><td><code>Actor</code></td><td>GLB 骨架展开成实体、蒙皮网格、零姿态、时间轴播放</td><td>02、04</td></tr>
+                <tr><td><code>ForwardKinematics</code></td><td>批量零姿态 → 局部欧拉角 → 世界变换的向量化 FK</td><td>05</td></tr>
+                <tr><td><code>InverseKinematics</code></td><td>一条肩到腕的链，FABRIK + 可调目标点</td><td>05</td></tr>
+                <tr><td><code>SplineInterpolation</code></td><td>Catmull-Rom 在变换上的插值（位置与朝向分别处理）</td><td>03</td></tr>
+                <tr><td><code>MotionImport</code></td><td>GLB / BVH / NPZ / FBX 的读取、播放、导出</td><td>02</td></tr>
+                <tr><td><code>MotionEditor</code></td><td>时间线浏览 + 各类特征可视化（接触、根轨迹、引导路径）</td><td>12</td></tr>
+                <tr><td><code>AI/ToyExample</code></td><td>一个 1 维 → 多维的玩具网络，训练循环最小可跑样本</td><td>13</td></tr>
+                <tr><td><code>AI/Autoencoder</code></td><td>在运动特征上训练自编码器，滑杆调潜码看姿态变化</td><td>13</td></tr>
+                <tr><td><code>AI/Reconstruction</code></td><td><strong>可微 FK</strong> 的完整实现与几何损失诊断</td><td>14</td></tr>
+                <tr><td><code>AI/SequencePrediction</code></td><td>自回归序列预测、未来运动提前可视化</td><td>09、15</td></tr>
+                <tr><td><code>AI/MotionGrounding</code></td><td>条件驱动的生成 demo：用 <code>RootModule</code> + <code>MotionModule</code> + <code>MirrorModule</code> 造特征，训练时走 <code>GetTrainingFeatures</code>、编辑时走 <code>ComputeSeries</code> 把结果画回时间线</td><td>12、14</td></tr>
+                <tr><td><code>Locomotion/Biped</code></td><td>完整两足控制器，带<strong>训练好的 <code>Network.pt</code></strong>（码本模型）与后处理权重</td><td>11、15</td></tr>
+                <tr><td><code>Locomotion/Quadruped</code></td><td>四足控制器，带 MANN 风格的门控与步态参数</td><td>07、15</td></tr>
+                <tr><td><code>Authoring</code></td><td>把动作片段「画」到路径上的编辑式工作流（PathPlanner）</td><td>15、16</td></tr>
+                <tr><td><code>_ASSETS_</code></td><td>三份内置骨架与动作资产：<code>Cranberry</code>、<code>Geno</code>、<code>Quadruped</code></td><td>全课</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-tip">
+            <strong>怎么跑一个 demo：必须 <code>cd</code> 到它自己的目录。</strong>
+            几乎所有 demo 都靠 <code>SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))</code>
+            再拼相对路径去找资产与数据（第 02 章会逐个拆）。所以：
+            <ul>
+                <li class="good"><code>cd Demos/Actor &amp;&amp; python Program.py</code></li>
+                <li class="bad"><code>python Demos/Actor/Program.py</code>（从仓库根这样跑，多数资产路径会解析失败）</li>
+            </ul>
+            典型的失败信息不是 Python traceback，而是 <code>FileNotFoundError</code> 或 raylib 打印的资源加载失败——先怀疑工作目录，再怀疑代码。
+        </div>
+
+        <h2>数据从哪来</h2>
+
+        <p>Python 版把「导入什么格式」写得很清楚，四行就够（<code>README.md:104-111</code>）：</p>
+
+        <pre><code class="language-python"># 文件：AI4AnimationPy/README.md（第 105-110 行）
+from ai4animation import Motion
+
+motion = Motion.LoadFromGLB("character.glb")
+motion = Motion.LoadFromFBX("character.fbx")
+motion = Motion.LoadFromBVH("character.bvh", scale=0.01)
+motion.SaveToNPZ("character")</code></pre>
+
+        <p>
+            内部格式是 <code>.npz</code>：每帧每根骨一个位置加一个四元数（<code>README.md:102</code>）。
+            整目录批量转成内部格式，用装包时注册的命令行工具（<code>README.md:115-117</code>）：
+        </p>
+
+        <pre><code class="language-bash"># 文件：AI4AnimationPy/README.md（第 116 行）
+convert --input_dir path/to/motions --output_dir path/to/output</code></pre>
+
+        <p>
+            官方列出的可用数据集包括 Cranberry、100Style retargeted、Ubisoft LaFan 系列、ZeroEggs / Motorica retargeted，
+            以及研究线自带的 NSM（Anubis 人形）与 MANN（狗）动捕包（<code>README.md:125-134</code>，每行都给了 BVH / FBX 下载链接）。
+            第 16 章的实战会真的下一个数据集走完流程；只想试跑的话，<code>Demos/_ASSETS_</code> 下三份内置资产已经够用。
+        </p>
+
+        <div class="callout callout-warning">
+            <strong>许可这件事别忽略。</strong>两份仓库都是 <strong>CC BY-NC 4.0</strong>（<code>AI4AnimationPy/README.md:137-139</code> 与 LICENSE），
+            <strong>NC = 禁止商业用途</strong>；同时 <code>AI4AnimationPy</code> 的很多源码文件头部写着
+            「<code>(c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.</code>」。
+            这意味着：拿它做课程学习、个人实验、论文复现没问题；<strong>直接嵌进商业产品、或把内部注释的代码片段外发，都要先确认授权</strong>。
+            本教程引用代码仅用于学习与说明。
+        </div>
+
+        <h2>同一概念的两处落地</h2>
+
+        <p>
+            这是本章最实用的一张表：以后你在 Unity 工程里找一个概念，或者想知道「Python 版有没有做这件事」，先查它。
+        </p>
+
+        <table>
+            <thead>
+                <tr><th>概念</th><th>研究线（Unity / C#）</th><th>可执行线（Python）</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>骨骼层级与动作数组</td>
+                    <td>各代 <code>Unity/Assets/Scripts/Animation/</code> 下的骨骼与动作类；特征模块按代放在 <code>Scripts/DataProcessing/Modules/</code>（2017 / 2018 / Asia 2019 / 2020）或 <code>Scripts/Animation/Modules/</code>（2022 / 2024）</td>
+                    <td><code>Animation/Hierarchy.py</code>、<code>Animation/Motion.py</code></td>
+                </tr>
+                <tr>
+                    <td>特征导出（喂网络的那一大串浮点数）</td>
+                    <td>上面那些 <code>*Module.cs</code>（如 <code>ContactModule.cs</code>、<code>AvatarModule.cs</code>、<code>CenterOfGravityModule.cs</code>）在运行或批处理时顺手写盘；跨代不兼容，每代一份</td>
+                    <td><code>Animation/*Module.py</code> + <code>AI/FeedTensor.py</code>（写）与 <code>AI/ReadTensor.py</code>（读）——<strong>只有一份，训练和推理共用</strong></td>
+                </tr>
+                <tr>
+                    <td>运行时角色控制器</td>
+                    <td>每代一份控制器：2017 / 2018 / 2020 的 <code>Scripts/Animation/Controller.cs</code>（2017 那份 232 行）、2022 的 <code>AnimationController.cs</code>（41 行，只做接入）、2024 的 <code>Projects/CodebookMatching/MotionController/MotionController.cs</code>（861 行）</td>
+                    <td><code>Demos/Locomotion/*/Program.py</code>（几百行，可直接打断点）</td>
+                </tr>
+                <tr>
+                    <td>训练循环</td>
+                    <td>训练脚本在 <code>TensorFlow/</code> 或 <code>PyTorch/</code> 目录，与 Unity 靠文件 / 流通信</td>
+                    <td><code>learn(...)</code> 方法 + <code>AI/Optimizers/</code>，可视化在同一进程（<a href="13-训练循环与优化器.html">第 13 章</a>）</td>
+                </tr>
+                <tr>
+                    <td>推理 / 模型格式</td>
+                    <td>已训好的权重以 TensorFlow 的 <code>W*_xxx.bin</code>（<code>SIGGRAPH_2017/TensorFlow/trained_Adam/</code>）与 ONNX（<code>.../DeepPhase/Demos/Dance/150_GVNN.onnx</code>）形式在仓库里，推理走 Unity.Barracuda</td>
+                    <td>原生 <code>.pt</code>（<code>torch.save</code> 的模块或字典），如 <code>Demos/Locomotion/Biped/Network.pt</code></td>
+                </tr>
+                <tr>
+                    <td>反向传播穿过运行时</td>
+                    <td class="bad">做不到（推理与训练分属两个进程）</td>
+                    <td class="good">可以——可微 FK 与模型都在同一张 PyTorch 图里（<a href="14-可微前向运动学与几何损失.html">第 14 章</a>）</td>
+                </tr>
+                <tr>
+                    <td>动画师工具</td>
+                    <td class="good">Unity 编辑器 GUI、Motion Library 窗口、可视化调参</td>
+                    <td class="bad"><code>MotionEditor</code> 组件 + <code>GUI.Slider</code>，够用但离「生产工具」有距离</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="sidebar-note">
+            <p>
+                这份对照还解释了一个历史现象：研究线里每个年代目录都<strong>各自复制一份</strong>特征与模型代码（2017 的 TensorFlow、
+                2020 的 DeepLearning、2022 与 2024 的 PyTorch）。想比较「两代技术的差异」，在研究线里你要跨目录对照两份实现；
+                在 Python 版里，它们是同一份 <code>AI/Models/</code> 下的不同类。这就是「重写版更适合学习」的实际含义。
+            </p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>两份仓库是同一条流水线的两种落地：<strong>Unity / C# 研究线</strong>承载论文原始实现、权重与动画师工具；<strong>Python 可执行线</strong>承载可读、可改、可训练的实现。概念只学一遍</li>
+            <li>重写的收益是迭代成本（官方对照表：数据生成与实验搭建从小时级降到分钟级，<code>README.md:72-79</code>）；代价是暂无物理、路径规划、音频与成熟编辑器（<code>README.md:96-98</code>）</li>
+            <li>六代技术的目录名就是年代名，<strong>同一概念在不同目录里有互不兼容的多份实现</strong>；2021 的神经动画分层<strong>有论文无代码目录</strong></li>
+            <li>环境要求写在 <code>setup.py</code>：<code>python_requires&gt;=3.12.12</code>；<code>raylib</code> 决定能不能开窗口，<code>torch</code> 决定能不能训练，<code>pygltflib</code> 决定能不能读 GLB；<code>convert</code> 是注册的批量转换命令</li>
+            <li><code>Demos/Empty/Program.py</code> 给出全部约定：一个普通类 + <code>Start</code> / <code>Update</code> / <code>Draw</code> / <code>GUI</code>（+ 可选 <code>Standalone</code>）</li>
+            <li><code>AI4Animation(...)</code> 的构造函数<strong>阻塞跑完整循环</strong>：STANDALONE 走窗口循环，HEADLESS 是无退出条件的 <code>while True</code>（Ctrl+C 停），MANUAL 什么都不做、由你手动调 <code>Update</code></li>
+            <li>模式没显式指定时按 <code>HasDisplay()</code> 自动判断（Windows 查显示器数、macOS 查 Quartz、Linux 查 <code>DISPLAY</code>）；远程会话里可能静默退化成 HEADLESS，调试时显式写 <code>mode</code></li>
+            <li>跑 demo 要 <code>cd</code> 进它自己的目录——资产路径都是相对 <code>__file__</code> 拼出来的</li>
+            <li>许可是 <strong>CC BY-NC 4.0</strong>（禁商用），部分文件头还写着 Confidential and proprietary；学习和复现没问题，商用前要确认授权</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>
+            <ul>
+                <li><code>AI4AnimationPy/README.md</code> 前 140 行——官方架构图 <code>Media/Architecture.png</code> 与工作流图 <code>Media/Workflow.png</code> 就在里面</li>
+                <li><a href="https://facebookresearch.github.io/ai4animationpy/" target="_blank">AI4AnimationPy 官方文档</a>（安装、快速上手、架构总览、API 参考；<code>README.md:21-31</code> 列出的入口）</li>
+                <li><a href="https://github.com/sebastianstarke/AI4Animation/blob/master/README.md" target="_blank">研究线 README</a>（按年代的论文页，<code>:44</code> 起是 2024，<code>:347</code> 起是 2017）</li>
+                <li>想立刻有画面感：先照第 04 章把 <code>Demos/ECS</code> 跑起来，再回来读第 02 章</li>
+            </ul>
+        </div>
+
+        <p>
+            下一章我们从最底层开始搭地基：一段动捕表演，究竟是怎么变成 Python 里那个可以被切片、被镜像、被插值的数组的。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">返回目录</a>
+            <a href="02-运动数据与世界矩阵.html">下一章：运动数据：一段表演如何变成一个数组 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-bash.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

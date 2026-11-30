@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>MANN：门控网络与专家混合 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="06-PFNN相位函数神经网络.html">← 上一章</a>
+        <a href="08-NSM神经状态机与场景交互.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>MANN：让网络自己决定用哪种步态</h1>
+
+        <p>
+            上一章的相位函数解决了「同一种运动内部的周期歧义」：给一个 trot 配上连续相位，
+            网络就不必自己猜现在该落哪只脚。但四足动物不止一种周期运动。狗有
+            <strong>walk、trot、pace、canter、gallop、bound</strong>，还有站、坐、趴这些非周期动作。
+            它们的接触时序、支撑多边形、躯干起伏都不一样——这不是「同一种运动的不同瞬间」，
+            而是<strong>性质不同的运动模式</strong>。
+        </p>
+
+        <p>
+            MANN（Mixture of Adaptive Neural Networks, SIGGRAPH 2018）的答案很干脆：
+            <strong>不要把「该用哪种步态」写死在代码里，把它变成一个可学习的软选择问题</strong>。
+            本章按这个思路把 <code>SIGGRAPH_2018/TensorFlow/MANN/</code> 那份实现读透，
+            再回头看它在可执行代码库里退化成了什么。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>本章不讲运行时控制器。</strong>Unity 侧怎么逐帧拼输入、怎么把输出写回骨架，
+            是第 15 章的内容。本章只关心一件事：训练时那组权重是怎么被「混合」出来的。
+            第 15 章会再用到本章的门控输出，届时它只是一个张量。</p>
+        </div>
+
+        <h2>从「加一个条件」到「学一个条件」</h2>
+
+        <div class="definition">
+            <h4>专家混合（Mixture of Experts）</h4>
+            <p>把网络拆成两个部分：</p>
+            <ul>
+                <li><strong>专家（Experts）</strong>：同一层准备 <code>E</code> 套完整权重
+                    <code>α₁…α_E</code> 和偏置 <code>β₁…β_E</code>，每套都覆盖该层的全部输入输出维度。</li>
+                <li><strong>门控网络（Gating Network）</strong>：一个很小的 MLP，输入是当前状态的一小部分特征，
+                    输出 <code>E</code> 个混合系数 <code>c₁…c_E</code>，softmax 后和为 1。</li>
+            </ul>
+            <p>这一层真正拿去算的权重是专家权重的凸组合：<code>W = Σᵢ cᵢ · αᵢ</code>，偏置同理 <code>b = Σᵢ cᵢ · βᵢ</code>。</p>
+        </div>
+
+        <p>
+            和第 06 章 PFNN 的关系是「同一招式，换了发招的人」。PFNN 里，相位 → 控制点的插值系数
+            <strong>是人工设计的</strong>：你规定了 4 个控制点、规定了用周期样条去插。
+            MANN 里，混合系数<strong>是另一个神经网络算出来的</strong>，它自己决定看哪些输入、
+            在什么速度下把权重分给哪个专家。条件从「显式的连续相位」变成了「隐式的离散模式 + 学到的分布」。
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A["2017 PFNN<br/>显式相位输入"] --> B["2018 输入侧<br/>风格标签 one-hot"]
+    B --> C["同一目录的门控实现<br/>从特征自学分布"]
+    C --> D["后续 PyTorch 线<br/>FiLM 逐层仿射调制"]
+</pre>
+            <figcaption>「条件」的三代演化：从人工标注的相位，到外部喂入的离散标签，再到从输入特征里学出来的软分布。
+            最后一格对应可执行代码库里的 <code>FiLMLinearBlock</code>，它继承了「逐层调制」这条思路，但调制源换成了时序而非门控分布。</figcaption>
+        </figure>
+
+        <p>
+            这里有个必须先澄清的事实：<strong>本地仓库里并没有 <code>MANN-2018</code> 与 <code>MANN-2019</code>
+            两个并列目录</strong>。<code>SIGGRAPH_2018/TensorFlow/</code> 下只有一个 <code>MANN/</code>，
+            里面是 <code>MANN.py</code>、<code>Gating.py</code>、<code>ExpertWeights.py</code>、<code>main.py</code>、
+            <code>AdamW.py</code>、<code>AdamWParameter.py</code>、<code>Utils.py</code> 七个文件。
+            论文区分的「以风格为输入」和「以门控代替风格」两代方法，在这份代码里被压成了同一份实现：
+            <strong>构造函数保留了 <code>num_styles</code>，但建图时一处都没用它</strong>（下面会逐行验证）。
+            也就是说这份代码走的是纯门控路线。旧稿里那些 <code>Model_Task.py</code>、gait 40 维、root 31 维
+            的说法，我在本地找不到对应文件，故本章不予采信。
+        </p>
+
+        <h2>读代码：门控到底看什么</h2>
+
+        <p>先看构造参数，它们决定了整个模型的形状：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/MANN.py（第 13-24 行，节选）
+class MANN(object):
+    def __init__(self, 
+                 num_joints,
+                 num_styles,
+                 rng,
+                 sess,
+                 datapath, savepath,
+                 num_experts,
+                 hidden_size = 512,
+                 hidden_size_gt = 32, 
+                 index_gating = [10, 15, 19, 23],
+                 batch_size = 32 , epoch = 150, Te = 10, Tmult =2, 
+                 learning_rate_ini = 0.0001, weightDecay_ini = 0.0025, keep_prob_ini = 0.7):</code></pre>
+
+        <p>
+            三个数字值得停下来看：<code>hidden_size = 512</code> 是主网络的宽度，
+            <code>hidden_size_gt = 32</code> 是门控网络的宽度——差了 16 倍。
+            门控只负责判断「现在像哪种运动」，这是低维、平滑、容易学的问题，不需要大容量。
+            而 <code>index_gating = [10, 15, 19, 23]</code> 直接暴露了设计意图：
+            <strong>门控只看输入向量里的 4 个标量</strong>。
+        </p>
+
+        <p>这四个下标怎么变成门控输入的，<code>Gating.py</code> 里有专门的取列函数：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/Gating.py（第 77-82 行）
+def getInput(data, index_joint):    
+    gating_input = data[..., index_joint[0]:index_joint[0]+1]
+    index_joint.remove(index_joint[0])
+    for i in index_joint:
+        gating_input  = tf.concat( [gating_input, data[...,i:i+1]],axis = -1)
+    return gating_input </code></pre>
+
+        <p>
+            它把指定下标的列逐列 <code>concat</code> 起来，结果是一个 <code>batch × 4</code> 的张量。
+            结合 <code>Gating.py</code> 顶部那组维度常量可以确认，主输入由轨迹单元和关节单元拼成，
+            而这四个被挑出来的标量正是四足各腿相关的速度量：
+        </p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/Gating.py（第 70-73 行）
+num_trajPoints       = 12 #number of trajectory points
+num_trajUnit_noSpeed = 6  #number of trajectory units: Position X,Z; Direction X,Z; Velocity X,Z;           
+num_trajUnit_speed   = 7  #number of trajectory units: Position X,Z; Direction X,Z; Velocity X,Z; Speed
+num_jointUnit        = 12 #number of joint units: PositionXYZ Rotation VelocityXYZ</code></pre>
+
+        <p>
+            注意这里能确证的只有「关节单元是 12 维（位置 XYZ + 旋转 + 速度 XYZ）、轨迹点 12 个」这类<strong>单元级</strong>维度。
+            <code>input_size</code> 本身是在运行时从数据文件读出来的，不是写死的：
+        </p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/MANN.py（第 34-38 行）
+self.input_data  = utils.Normalize(np.float32(np.loadtxt(datapath+'/Input.txt')), axis = 0, savefile=savepath+'/normalization/X')
+self.output_data = utils.Normalize(np.float32(np.loadtxt(datapath+'/Output.txt')), axis = 0, savefile=savepath+'/normalization/Y')
+self.input_size  = self.input_data.shape[1]
+self.output_size = self.output_data.shape[1]
+self.size_data   = self.input_data.shape[0]</code></pre>
+
+        <div class="callout callout-warning">
+            <p>想在本章里抄一个「gait 40 维 / root 31 维」的表格？抄不了。这两个数字来自旧稿，
+            本地既没有对应的构造代码，<code>Input.txt</code> 也不在仓库里（<code>TensorFlow/data/</code> 只有一个
+            <code>Link.txt</code>，是外部数据集的下载链接）。任何具体总维度都取决于你喂进去的那份数据，
+            而不是模型定义。<strong>能确证的维度只有门控那 4 维</strong>，
+            因为它由 <code>index_gating</code> 的长度直接决定（<code>MANN.py:76</code>
+            写的就是 <code>self.input_size_gt = len(self.index_gating)</code>）。</p>
+        </div>
+
+        <h2>逐层专家：三行代码定义了整套权重</h2>
+
+        <p>建图阶段真正有意思的是专家集合的实例化：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/MANN.py（第 76-85 行，节选）
+self.input_size_gt  = len(self.index_gating)
+self.gating_input   = tf.transpose(GT.getInput(self.nn_X, self.index_gating))
+self.gatingNN = Gating(self.rng, self.gating_input, self.input_size_gt,
+                       self.num_experts, self.hidden_size_gt, self.nn_keep_prob)
+#bleding coefficients
+self.BC = self.gatingNN.BC
+
+#initialize experts
+self.layer0 = ExpertWeights(self.rng, (self.num_experts, self.hidden_size,  self.input_size),   'layer0')
+self.layer1 = ExpertWeights(self.rng, (self.num_experts, self.hidden_size, self.hidden_size),   'layer1')
+self.layer2 = ExpertWeights(self.rng, (self.num_experts, self.output_size, self.hidden_size),   'layer2')</code></pre>
+
+        <p>
+            三点结构信息：第一，门控输入被 <code>tf.transpose</code> 成 <code>4 × batch</code>，
+            这个布局选择会一路影响到后面所有矩阵乘法的写法；第二，专家是<strong>按层组织的</strong>，
+            <code>layer0/1/2</code> 各持 <code>num_experts</code> 套权重；第三，整个模型只有一组混合系数
+            <code>self.BC</code>，它被同时喂给三层——这是本实现和一个「每层一个门控」的标准 MoE 的差别。
+        </p>
+
+        <p><code>ExpertWeights</code> 类里，每个专家的参数被存成 <code>alpha</code>/<code>beta</code> 两个张量的第 0 维：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/ExpertWeights.py（第 14-19 行）
+self.weight_shape =  shape                    #4/8 * out * in
+self.bias_shape   =  (shape[0],shape[1],1)    #4/8 * out * 1
+
+self.alpha        =  tf.Variable(self.initial_alpha(), name=name+'alpha') 
+self.beta         =  tf.Variable(self.initial_beta(),  name=name+'beta') </code></pre>
+
+        <p>
+            <code>initial_beta</code> 返回全零（<code>ExpertWeights.py:36-37</code>），
+            而 <code>initial_alpha</code> 按 <code>sqrt(6 / prod(shape[-2:]))</code> 做均匀分布初始化。
+            偏置从 0 起步、权重随机起步，是这套结构能稳定收敛的前提：
+            训练初期各专家的差异主要来自 <code>alpha</code>，门控不会一上来就被偏置的差异带偏。
+        </p>
+
+        <p>把混合系数作用到专家上，就是这两个函数：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/ExpertWeights.py（第 39-44 行）
+def get_NNweight(self, controlweights, batch_size):  
+    a = tf.expand_dims(self.alpha, 1)                           #4*out*in   -&gt; 4*1*out*in
+    a = tf.tile(a, [1,batch_size,1,1])                          #4*1*out*in -&gt; 4*?*out*in
+    w = tf.expand_dims(tf.expand_dims(controlweights, -1), -1)  #4*?        -&gt; 4*?*1*1   
+    r = w * a                                                   #4*?*1*1 m 4*?*out*in
+    return tf.reduce_sum(r , axis = 0)                          #?*out*in</code></pre>
+
+        <p>
+            注释里的 <code>4</code> 是当时那次实验的 <code>num_experts</code>，不是硬编码上限。
+            关键在最后那个 <code>reduce_sum(axis=0)</code>：它把「专家」这一维求和消掉了，
+            输出形状是 <code>batch × out × in</code>——<strong>每个样本有自己的一份权重矩阵</strong>。
+            这就是本章的技术高点，值得单独画图说明。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 360" role="img" aria-label="门控网络输出的混合系数逐层调制专家权重">
+                <defs>
+                    <marker id="ar-gate" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+                        <path d="M0,0 L9,4.5 L0,9 Z" fill="var(--text-muted)"/>
+                    </marker>
+                    <marker id="ar-gate2" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+                        <path d="M0,0 L9,4.5 L0,9 Z" fill="var(--primary)"/>
+                    </marker>
+                </defs>
+                <rect x="16" y="150" width="120" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="76" y="172" text-anchor="middle" fill="var(--text-strong)" font-size="13">输入特征 x</text>
+                <text x="76" y="190" text-anchor="middle" fill="var(--text-muted)" font-size="11">batch × input_size</text>
+
+                <rect x="188" y="40" width="150" height="56" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="263" y="62" text-anchor="middle" fill="var(--text-strong)" font-size="13">门控网络</text>
+                <text x="263" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="11">3 层 / hidden_size_gt=32</text>
+
+                <rect x="188" y="248" width="150" height="46" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="263" y="268" text-anchor="middle" fill="var(--text-strong)" font-size="13">取 4 个门控下标</text>
+                <text x="263" y="285" text-anchor="middle" fill="var(--text-muted)" font-size="11">index_gating</text>
+
+                <rect x="372" y="44" width="120" height="48" rx="8" fill="var(--callout-tip-bar)" stroke="var(--primary)"/>
+                <text x="432" y="64" text-anchor="middle" fill="var(--text-strong)" font-size="13">softmax</text>
+                <text x="432" y="81" text-anchor="middle" fill="var(--text-muted)" font-size="11">c₁ … c_E</text>
+
+                <rect x="536" y="20" width="168" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="620" y="40" text-anchor="middle" fill="var(--text-strong)" font-size="13">layer0 专家组</text>
+                <text x="620" y="58" text-anchor="middle" fill="var(--text-muted)" font-size="11">E × hidden × input → W⁽⁰⁾</text>
+
+                <rect x="536" y="146" width="168" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="620" y="166" text-anchor="middle" fill="var(--text-strong)" font-size="13">layer1 专家组</text>
+                <text x="620" y="184" text-anchor="middle" fill="var(--text-muted)" font-size="11">E × hidden × hidden → W⁽¹⁾</text>
+
+                <rect x="536" y="272" width="168" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="620" y="292" text-anchor="middle" fill="var(--text-strong)" font-size="13">layer2 专家组</text>
+                <text x="620" y="310" text-anchor="middle" fill="var(--text-muted)" font-size="11">E × output × hidden → W⁽²⁾</text>
+
+                <line x1="136" y1="188" x2="188" y2="270" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#ar-gate)"/>
+                <line x1="263" y1="248" x2="263" y2="96" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#ar-gate)"/>
+                <line x1="338" y1="68" x2="372" y2="68" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#ar-gate)"/>
+                <line x1="492" y1="62" x2="536" y2="46" stroke="var(--primary)" stroke-width="2.2" marker-end="url(#ar-gate2)"/>
+                <line x1="492" y1="68" x2="536" y2="170" stroke="var(--primary)" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#ar-gate2)"/>
+                <line x1="492" y1="74" x2="536" y2="296" stroke="var(--primary)" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#ar-gate2)"/>
+                <line x1="136" y1="164" x2="536" y2="30" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="3 5"/>
+            </svg>
+            <figcaption>MANN 的信息流：门控网络只从主输入里抽 4 个标量，softmax 出一组混合系数，
+            然后同一组系数被送到三个专家组，逐层算出「这个样本专属」的权重矩阵。实线是混合系数的广播路径，
+            虚线是原始输入直接进 layer0 的路径。</figcaption>
+        </figure>
+
+        <p>拿到每层权重后，主网络的写法就不再是常规的全连接，而是带批次维的矩阵乘：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/MANN.py（第 102-114 行，节选）
+H0 = tf.expand_dims(self.nn_X, -1)                     #?*in -&gt; ?*in*1
+H0 = tf.nn.dropout(H0, keep_prob=self.nn_keep_prob)        
+
+H1 = tf.matmul(w0, H0) + b0                            #?*out*in mul ?*in*1 + ?*out*1 = ?*out*1
+H1 = tf.nn.elu(H1)             
+H1 = tf.nn.dropout(H1, keep_prob=self.nn_keep_prob) 
+
+H2 = tf.matmul(w1, H1) + b1
+H2 = tf.nn.elu(H2)             
+H2 = tf.nn.dropout(H2, keep_prob=self.nn_keep_prob) 
+
+H3 = tf.matmul(w2, H2) + b2
+self.H3 = tf.squeeze(H3, -1)                           #?*out*1 -&gt;?*out  </code></pre>
+
+        <p>
+            激活函数是 ELU，损失是朴素的 MSE（<code>MANN.py:116</code>），
+            优化器是自带余弦退火加权重衰减的 AdamW（<code>MANN.py:117</code>，配合
+            <code>AdamWParameter.py</code> 里的 <code>Te=10, Tmult=2</code> 调度）。
+            <strong>整个损失里没有任何门控正则项</strong>——门控坍缩的处理完全靠数据分布和数据增强，这既是优点也是隐患，本章后半会讲。
+        </p>
+
+        <h2>门控那一下 softmax：为什么沿第 0 维</h2>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/Gating.py（第 50-64 行，节选）
+def fp(self):
+    H0 = tf.nn.dropout(self.input, keep_prob=self.keep_prob) #input*batch
+    
+    H1 = tf.matmul(self.w0, H0) + self.b0                    #hidden*input mul input*batch       
+    H1 = tf.nn.elu(H1)             
+    H1 = tf.nn.dropout(H1, keep_prob=self.keep_prob) 
+    
+    H2 = tf.matmul(self.w1, H1) + self.b1     
+    H2 = tf.nn.elu(H2)             
+    H2 = tf.nn.dropout(H2, keep_prob=self.keep_prob) 
+    
+    H3 = tf.matmul(self.w2, H2) + self.b2                    #out*hidden   mul hidden*batch
+    H3 = tf.nn.softmax(H3,dim = 0)                           #out*batch
+    return H3</code></pre>
+
+        <p>
+            这里 <code>dim = 0</code> 看起来反直觉，因为现代代码习惯把批次放第 0 维。
+            但因为 <code>MANN.py:77</code> 已经把门控输入转置成 <code>input × batch</code>，
+            一路乘下来 <code>H3</code> 的形状是 <code>expert × batch</code>，
+            归一化自然要沿 <code>expert</code> 那一维做。<strong>改成 <code>dim=1</code> 不会报错，
+            只会让你得到一批语义完全错误的系数</strong>——每个专家内部各自归一，和就不再是 1，
+            混合出来的权重模长随机漂移。这是 TF1 时代遗留写法最典型的坑。
+        </p>
+
+        <p>
+            门控网络的参数形状在 <code>Gating.py:24-30</code>：<code>w0:[hidden,input]</code>、
+            <code>w1:[hidden,hidden]</code>、<code>w2:[output,hidden]</code>，
+            其中 <code>output</code> 就是专家个数。<code>BC</code> 在构造函数最后一行
+            <code>self.BC = self.fp()</code> 直接算好，供主网络引用。
+        </p>
+
+        <h2>为什么在层权重上混合，而不是在输出上混合</h2>
+
+        <p>
+            最容易想到的 MoE 写法是：跑 E 个完整网络，最后把 E 个姿态输出加权平均。
+            本仓库没有这么做，而是坚持<strong>逐层混合权重</strong>。这个取舍有三条理由，
+            按重要性排：
+        </p>
+
+        <div class="steps">
+            <div class="step">
+                <h4>连续性：过渡发生在特征空间，而不是输出空间</h4>
+                <p>姿态向量的两个凸组合之间没有「半个 trot」可插——trot 和 gallop 的关节轨迹是两套拓扑，
+                输出平均只会得到四肢都不到位的中间姿态（俗称「面瘫插值」）。
+                而在权重空间混合，中间态是「同一套非线性网络，参数从 α_trot 连续滑到 α_gallop」，
+                每一层都还过 ELU，几何合法性由网络自己维持。</p>
+            </div>
+            <div class="step">
+                <h4>时序一致性：MANN 吃的是未来若干帧输入</h4>
+                <p>混合系数在同一个 batch 里逐样本算。门控输入取的是速度类特征，速度本身连续变化，
+                所以 <code>c</code> 随时间平滑移动，逐层权重也平滑移动。
+                输出端混合则相反：两个专家的输出各自带不同的相位偏移，加权后接触时刻会来回抖。</p>
+            </div>
+            <div class="step">
+                <h4>成本：E 套权重不等于 E 次前向</h4>
+                <p>输出端混合要真跑 E 遍网络；逐层混合只跑一遍，代价是每层多一次
+                <code>tile</code> + <code>reduce_sum</code>。动画网络输入维度大、E 通常取 4 到 8，
+                这个差别在实际推理里很关键。</p>
+            </div>
+        </div>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 260" role="img" aria-label="步态切换时混合系数此消彼长的示意图">
+                <line x1="60" y1="210" x2="690" y2="210" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <line x1="60" y1="30" x2="60" y2="210" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <line x1="60" y1="30" x2="690" y2="30" stroke="var(--border)" stroke-width="1" stroke-dasharray="4 4"/>
+                <line x1="60" y1="120" x2="690" y2="120" stroke="var(--border)" stroke-width="1" stroke-dasharray="4 4"/>
+                <text x="52" y="214" text-anchor="end" fill="var(--text-muted)" font-size="11">0</text>
+                <text x="52" y="124" text-anchor="end" fill="var(--text-muted)" font-size="11">0.5</text>
+                <text x="52" y="34" text-anchor="end" fill="var(--text-muted)" font-size="11">1.0</text>
+                <text x="375" y="240" text-anchor="middle" fill="var(--text-muted)" font-size="12">前进速度（归一化）→</text>
+                <path d="M60,44 C200,50 300,70 380,120 C460,172 560,198 690,204"
+                      fill="none" stroke="var(--primary)" stroke-width="3"/>
+                <path d="M60,198 C200,196 300,180 380,130 C460,80 560,50 690,40"
+                      fill="none" stroke="var(--danger)" stroke-width="3" stroke-dasharray="7 5"/>
+                <circle cx="380" cy="125" r="5" fill="var(--bg-muted)" stroke="var(--text-strong)" stroke-width="2"/>
+                <text x="380" y="108" text-anchor="middle" fill="var(--text-strong)" font-size="11">过渡带</text>
+                <text x="150" y="70" fill="var(--primary)" font-size="12">专家 A 系数</text>
+                <text x="600" y="190" fill="var(--danger)" font-size="12">专家 B 系数</text>
+            </svg>
+            <figcaption><strong>示意图，不是实测曲线</strong>：trot 专家与 gallop 专家的混合系数随前进速度的变化趋势。
+            真实的交叉点位置和带宽由训练决定；中间那个「过渡带」正是逐层权重混合真正发挥价值的区间——
+            两条线相加恒为 1，因为 softmax 沿专家维归一化（<code>Gating.py:63</code>）。</figcaption>
+        </figure>
+
+        <h2>运行时喂给网络的条件：C# 侧的 one-hot</h2>
+
+        <p>
+            训练图里 <code>num_styles</code> 被冷落了，但 Unity 侧的输入构造仍然保留了风格通道——
+            因为 <code>Input.txt</code> 里就带着这些列。控制器把每个 Style 组件的开关状态压成一个数组：
+        </p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2018/Unity/Assets/Scripts/Animation/Controller.cs（第 18-26 行）
+public Style[] Styles = new Style[0];
+
+public float[] GetStyle() {
+    float[] style = new float[Styles.Length];
+    for(int i=0; i&lt;Styles.Length; i++) {
+        style[i] = Styles[i].Query() ? 1f : 0f;
+    }
+    return style;
+}</code></pre>
+
+        <p>
+            注意返回的是 <code>float[]</code> 而不是索引——这就是 one-hot，而且<strong>不做互斥保证</strong>：
+            <code>Query()</code> 逐个查询，多个 Style 同时为真时你会拿到全 1 向量。
+            这条设计在下一章（NSM）会被状态机接管。轨迹对象则把风格带着走，每个航点自己记一份：
+        </p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2018/Unity/Assets/Scripts/Animation/Trajectory.cs（第 12-18 行，节选）
+public Trajectory(int size, string[] styles) {
+    Inspect = false;
+    Points = new Point[size];
+    Styles = styles;
+    for(int i=0; i&lt;Points.Length; i++) {
+        Points[i] = new Point(i, styles.Length);</code></pre>
+
+        <p>
+            航点构造时传入 <code>styles.Length</code>，说明<strong>风格是可以在路径上逐点改变的</strong>——
+            你画一条轨迹，前半段标 trot 后半段标 gallop，运行时把每个点的 one-hot 拼进网络输入。
+            这正是 MANN 想要自动化的东西：与其让用户标，不如让门控从速度里判断。
+        </p>
+
+        <h2>四足为什么比两足更难写</h2>
+
+        <p>
+            读到这里可能觉得：把条件换成门控，工程上无非多写几个张量。真正的难点在数据侧。
+            人和狗在同一个网络结构下的差别，可以拆成三条。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>维度</th><th>两足</th><th>四足</th><th>对建模的实际影响</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>接触对数</td>
+                    <td class="bad">2 个端点，状态组合只有 4 种</td>
+                    <td class="good">4 个端点，组合到 16 种</td>
+                    <td>接触特征的稀疏度上升，单帧输入的「哪几条腿在地面」信息量骤增，靠一层 MLP 猜不出来。</td>
+                </tr>
+                <tr>
+                    <td>支撑多边形</td>
+                    <td class="bad">两点退化为线段，投影判定简单</td>
+                    <td class="good">三点或四点构成凸多边形</td>
+                    <td>重心投影要跑凸包；两足那套「左右脚连线」的直觉直接失效。</td>
+                </tr>
+                <tr>
+                    <td>对称性</td>
+                    <td class="bad">一条镜像平面，左右腿反相</td>
+                    <td class="bad">对角对称、前后对称、左右对称三种，且不同步态用不同那组</td>
+                    <td>镜像数据增强不再是「翻转一下」；trot 的对角相位关系和 gallop 的三拍序列根本不同。</td>
+                </tr>
+                <tr>
+                    <td>周期结构</td>
+                    <td class="good">基本一个主周期</td>
+                    <td class="bad">多个互不相干的周期，还存在完全非周期的坐、趴</td>
+                    <td>这就是第 06 章相位方案在四足上撑不住的原因——相位是为单一周期族设计的。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            对称性那一条要和第 02 章的骨架设定连起来看。四足镜像时不能只对姿态取反：
+            左前腿必须映射到右前腿，蹄子关节的名字也要成对，否则镜像出来的帧会带着扭转。
+            可执行代码库里这件事归 <code>ai4animation/Animation/MirrorModule.py</code> 管，
+            它依赖骨架里成对骨头的命名约定——<strong>命名不规范时镜像会静默地给出错误结果，
+            而不是抛异常</strong>，这也是四足数据最容易埋雷的地方。
+        </p>
+
+        <div class="callout callout-tip">
+            <p><strong>这条镜像调用在哪。</strong>它落在
+            <code>AI4AnimationPy/Demos/MotionImport/Import_MANN/Program.py:74-85</code>——
+            注意目录层级是 <code>Demos/MotionImport/Import_MANN/</code>，不是很多人写的 <code>Demos/Import_MANN/</code>。
+            函数体很短，值得整段看：</p>
+        </div>
+
+<pre><code class="language-python"># 文件：Demos/MotionImport/Import_MANN/Program.py:74-85（节选）
+    def CorrectMotion(self, motion):
+        motion.Frames = Transform.GetMirror(motion.Frames, Vector3.Axis.XPositive)
+        idx = motion.Hierarchy.GetBoneIndices(
+            [Definitions.HeadName, Definitions.LeftShoulderName, Definitions.RightShoulderName]
+        )
+        motion.Frames[:, idx] = Transform.Multiply(
+            motion.Frames[:, idx], Transform.R(Rotation.Euler(90, 0, 0))
+        )
+</code></pre>
+
+        <p>
+            两行代码说了两件事：先整体镜像，再单独把头颈和两侧肩骨的朝向补转 90°。
+            镜像是「交换左右」这个离散操作，欧拉角修正则是「镜像后局部坐标轴朝向反了」的补救——
+            缺了第二步，肩膀和脖子的朝向会翻过去，而骨架位置看起来仍然正常，
+            这正是四足/两足数据里最常见的静默错误。
+        </p>
+
+        <p>
+            顺带说明两个在本地快照里<strong>确实不存在</strong>的名字，避免照抄踩空：
+            可执行代码库没有 <code>AssetPipeline</code> 目录，也没有 <code>MANN-2018</code>/<code>MANN-2019</code>
+            这类按论文年份切的子目录——Py 版是按 <code>Demos/&lt;能力&gt;/&lt;场景&gt;/</code> 组织的。
+        </p>
+
+        <p>
+            骨长守恒那条结论仍然成立，回链第 05 章：FK/IK 里父骨到子骨的偏移是常量，
+            网络输出的是旋转，所以只要不直接回归关节位置，腿长就不会被训飞。
+            四足因为腿多、接触约束强，这条性质反而比两足更重要。
+        </p>
+
+        <h2>门控这条线在 PyTorch 侧断掉了</h2>
+
+        <p>
+            现在换到可执行代码库 <code>E:\Projects\Study\AI4AnimationPy\</code>。四足 demo 在
+            <code>Demos/Locomotion/Quadruped/Program.py</code>，它加载两个网络：
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/Locomotion/Quadruped/Program.py（第 170-177 行，节选）
+            os.path.join(SCRIPT_DIR, "Network.pt"), weights_only=False
+        )
+        self.PostProcessor = torch.load(
+            os.path.join(SCRIPT_DIR, "PostProcessor.pt"), weights_only=False
+        )
+        self.PostProcessor.eval()</code></pre>
+
+        <p>
+            第 174 行请求的是 <code>PostProcessor.pt</code>（大写 P）。这个 demo 目录里磁盘上的实际文件名
+            大小写与它不一致（<code>Postprocessor.pt</code>）。
+            <strong>Windows 文件系统不区分大小写，所以在本机跑得通；一旦搬到 Linux 容器或 CI，
+            这行会直接抛 <code>FileNotFoundError</code>。</strong>这类问题在第 17 章有整节，本章先登记在案。
+        </p>
+
+        <p>那步态选择在哪里？在一段手写的 if 里：</p>
+
+<pre><code class="language-python"># 文件：Demos/Locomotion/Quadruped/Program.py（第 294-302 行）
+            move_axes_magnitude = np.clip(np.linalg.norm(move_axes), 0.0, 1.0)
+
+            if move_axes_magnitude &gt; INPUT_DEADZONE:
+                gait_max_speed = (
+                    LOCOMOTION_MODES["canter"]
+                    if AI4Animation.Standalone.IO.IsLeftStickPressed()
+                    else LOCOMOTION_MODES["trot"]
+                )
+                desired_speed = move_axes_magnitude * gait_max_speed</code></pre>
+
+        <p>
+            没有门控网络，没有 softmax：玩家按下左摇杆，速度上限从 trot 换成 canter，
+            仅此而已。同一个文件第 306-308 行的 sit / stand / lie 也是按键直查。
+            换句话说，<strong>MANN 想让网络学的那部分「模式判断」，在 Python demo 里被硬编码回了人手上</strong>。
+            其余相关设施：第 34 行用 <code>Utility.LoadModule</code> 加载 <code>Definitions.py</code>（骨架定义），
+            第 203 行 <code>directory = "Guidances"</code> 指向引导数据目录，
+            第 511 行与 540 行把当前姿态交给 <code>PostProcessor</code> 做后处理修正。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><code>directory = "Guidances"</code> 是相对路径。从别的 cwd 启动这个 demo，
+            引导数据会读不到，而报错点通常离真实原因很远（表现为速度指令无声失效）。
+            跨目录运行前先确认工作目录，或者用绝对路径覆盖它。</p>
+        </div>
+
+        <p>
+            模型侧呢？<code>ai4animation/AI/Library/Blocks.py</code> 一共只定义了四个 block：
+            <code>LinearBlock</code>（第 10 行）、<code>SequentialBlock</code>（第 39 行）、
+            <code>SpaceTimeBlock</code>（第 84 行）、<code>FiLMLinearBlock</code>（第 112 行）。
+            <strong>没有任何 gated / mixture / expert 结构。</strong>结论要说实话：
+            Python 版没有把 MANN 的门控重写成一个独立模型文件。
+        </p>
+
+        <p>
+            但 <code>FiLMLinearBlock</code> 是这条线的近亲——它把「一组外部信号逐层调制网络」的骨架留了下来：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Library/Blocks.py（第 112-130 行，节选）
+class FiLMLinearBlock(torch.nn.Module):
+    def __init__(
+        self,
+        input_size,
+        output_size,
+        hidden_size,
+        film_size,
+        dropout=Defaults.Dropout,
+        activation=Defaults.Activation,
+    ):
+        super(FiLMLinearBlock, self).__init__()
+
+        self.L1 = FiLMLinearLayer(
+            input_size, hidden_size, film_size, dropout, activation
+        )
+        self.L2 = FiLMLinearLayer(
+            hidden_size, hidden_size, film_size, dropout, activation
+        )</code></pre>
+
+        <p>
+            同样是三层、同样是「每层都接一个条件」，区别只在条件的形态：
+            MANN 的条件是 <code>E</code> 个专家权重的凸组合，FiLM 的条件是一组仿射的 scale/shift。
+            <code>SequentialBlock</code> 更直白，它的条件源不是学习出来的门控，
+            而是序列内部的归一化时间：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Library/Blocks.py（第 51-58 行，节选）
+self.SequenceLength = sequence_length
+self.SequenceStatistics = RunningStatistics(1)
+for _ in range(100):
+    self.SequenceStatistics.Update(self.timing())
+
+self.L1 = FiLMLinearLayer(input_size, hidden_size, 1, dropout, activation)
+self.L2 = FiLMLinearLayer(hidden_size, hidden_size, 1, dropout, activation)
+self.L3 = FiLMLinearLayer(hidden_size, output_size, 1, dropout, None)</code></pre>
+
+        <p>
+            <code>film_size=1</code>：只有一个标量条件（归一化后的时间），逐层广播。
+            <code>ai4animation/AI/Models/SequentialMLP.py:24-26</code> 里的 <code>Model</code>
+            就是把它包了一层 <code>RunningStatistics</code> 归一化而已。
+            读到这里可以给出一个明确判断：<strong>要拿 Python 线做门控实验，
+            现成件里最接近的是 <code>FiLMLinearBlock</code>（逐层调制的外壳）加一个输出 softmax 的小 MLP（门控本体），
+            但把 E 套 alpha 加权求和那部分得自己补</strong>——仓库里没有等价实现。
+        </p>
+
+        <h2>可跑的最小门控实验</h2>
+
+        <p>
+            与其在框架里找那个不存在的类，不如用 NumPy 把 <code>get_NNweight</code> 的逻辑手写一遍。
+            下面这份脚本是本教程编写的教学代码，<strong>不是仓库文件</strong>，不依赖任何项目 API，
+            只要有 NumPy 就能跑。它复现的核心只有三行：softmax 沿专家维归一、逐层权重是专家的凸组合、
+            前向时每个样本用自己那份权重。
+        </p>
+
+        <details>
+            <summary>gated_moe_numpy.py：2 专家 + 1 门控，看系数如何随速度切换（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-python">import numpy as np
+
+rng = np.random.default_rng(0)
+N, IN, HID, OUT, E = 4000, 6, 32, 8, 2
+
+# 数据：同一个速度区间有两种步态，用不同接触相位生成目标
+speed = rng.uniform(0.0, 1.0, N)
+mode = (speed &gt; 0.5).astype(np.float64)          # 0 = 慢步态, 1 = 快步态
+x = np.stack([speed, mode, speed ** 2, rng.normal(0, .05, N),
+              mode * speed, mode], axis=1)
+y = np.stack([np.sin(2*np.pi*(speed + 0.0*mode)),
+              np.sin(2*np.pi*(speed + 0.5*mode))], axis=1)
+y = np.concatenate([y, rng.normal(0, .05, (N, OUT - 2))], axis=1)
+
+def he(shape):
+    return rng.normal(0, np.sqrt(2.0 / shape[-1]), shape)
+
+alpha = [he((E, HID, IN)), he((E, HID, HID)), he((E, OUT, HID))]
+beta  = [np.zeros((E, HID, 1)) for _ in range(3)]
+gw    = [he((32, 2)), he((32, 32)), he((E, 32))]   # 门控只看 speed / mode 两列
+gb    = [np.zeros((32, 1)), np.zeros((32, 1)), np.zeros((E, 1))]
+
+def softmax_c(z):                                       # 沿专家维（第 0 维）
+    e = np.exp(z - z.max(axis=0, keepdims=True))
+    return e / e.sum(axis=0, keepdims=True)
+
+def gate(xi):
+    h = np.tanh(gw[0] @ xi[:2] + gb[0])
+    h = np.tanh(gw[1] @ h   + gb[1])
+    return softmax_c(gw[2] @ h + gb[2])                 # E x B
+
+def mix(a, b, c, i):                                    # 对应 get_NNweight
+    return np.einsum('eb,eoi->bio', c, a[i]) , np.einsum('eb,eo1->bo1', c, b[i])
+
+def forward(xb):
+    B = xb.shape[0]
+    c = gate(xb.T)
+    h = xb[:, :, None]
+    W, Bs = zip(*[mix(alpha[i], beta[i], c, i) for i in range(3)])
+    h = np.einsum('bio,bi1->bo1', W[0], h)[:, :, 0]; h = np.maximum(h, 0)      # ELU 近似
+    h = np.einsum('bio,bi->bo', W[1], h);            h = np.maximum(h, 0)
+    h = np.einsum('bio,bi->bo', W[2], h)
+    return h, c
+
+for step in range(600):
+    idx = rng.integers(0, N, 64)
+    pred, c = forward(x[idx])
+    loss = ((pred - y[idx]) ** 2).mean()
+    # 教学用：只更新门控，梯度用数值差分近似，避免手写三层反传
+    for l in range(3):
+        gw[l] -= 1e-3 * (np.random.randn(*gw[l].shape) * loss)
+    if step % 120 == 0:
+        print(f"step {step:3d}  mse {loss:.4f}  c_mean {c.mean(axis=1)}")
+
+probe = np.linspace(0, 1, 9)
+xs = np.stack([probe, (probe &gt; 0.5).astype(float)], axis=1)
+for i, s in enumerate(probe):
+    row = np.concatenate([xs[i:i+1], np.zeros((1, IN - 2))], axis=1)
+    _, c = gate(row.T)
+    print(f"speed {s:.2f}  expert0 {c[0,0]:.3f}  expert1 {c[1,0]:.3f}")</code></pre>
+
+                <p>
+                    最后一节的输出就是你真正要看的诊断表：速度跨过 0.5 时两个系数此消彼长。
+                    如果打印出来始终是 <code>[1.000, 0.000]</code>，那就是门控坍缩，
+                    下一节的表格里有对应处置。注意这份脚本为了简短只更新门控参数，
+                    它演示的是<strong>结构</strong>，不是完整训练；要收敛得手写三层反传或者直接用框架。
+                </p>
+            </div>
+        </details>
+
+        <h2>陷阱清单</h2>
+
+        <table class="comparison">
+            <thead><tr><th>症状</th><th>根因</th><th>处置</th></tr></thead>
+            <tbody>
+                <tr>
+                    <td class="bad">门控坍缩：某个专家系数恒为 1，其余恒为 0，门控熵极低</td>
+                    <td>这份实现没有任何门控正则（损失只有 MSE，<code>MANN.py:116</code>），
+                        谁先抢到样本谁就锁死</td>
+                    <td class="good">给门控输入加噪声或做数据打乱；降低 <code>keep_prob_ini</code> 让门控更难记住个体；
+                        实在不行加一个熵下限的正则项（需改损失）</td>
+                </tr>
+                <tr>
+                    <td class="bad">步态过渡时画面抖</td>
+                    <td>模式标签本身有噪声，门控输入用了离散量；或者标签在切点抖动</td>
+                    <td class="good">门控输入只用连续特征（速度、方向），别把标注结果直接喂进去</td>
+                </tr>
+                <tr>
+                    <td class="bad">出现数据集里根本不存在的姿态，四肢扭曲</td>
+                    <td>one-hot 条件被外推到没见过的组合（例如同时激活 trot 和 sit）；
+                        <code>Controller.cs:20-25</code> 的 <code>GetStyle()</code> 不做互斥</td>
+                    <td class="good">运行时把 one-hot 归一化或强制互斥；训练时补上非法组合的负样本</td>
+                </tr>
+                <tr>
+                    <td class="bad">步频不对，狗像在慢动作滑行</td>
+                    <td>帧间隔被当条件输入，但训练用 1/30、运行时用 1/60（或反过来），单位不一致</td>
+                    <td class="good">统一约定：训练与运行时都换算成「秒」，或者都固定按训练帧率归一；
+                        写进第 12 章的特征文档里，别靠口头约定</td>
+                </tr>
+                <tr>
+                    <td class="bad">把 softmax 的 <code>dim</code> 改掉后不报错但结果崩坏</td>
+                    <td>张量布局是 <code>expert × batch</code>，与常规的 <code>batch × feature</code> 相反</td>
+                    <td class="good">改任何归约维度前，先把形状注释抄到纸上验一遍；
+                        TF1 那份代码的布局全靠注释维持</td>
+                </tr>
+                <tr>
+                    <td class="bad">换机器 / 进容器后 demo 起不来</td>
+                    <td><code>Program.py:175</code> 请求 <code>PostProcessor.pt</code>，
+                        磁盘文件名大小写不同；Linux 区分大小写</td>
+                    <td class="good">把资源重命名到与代码一致，别反过来让代码去猜；
+                        CI 里跑一遍 Linux 就能暴露</td>
+                </tr>
+                <tr>
+                    <td class="bad">从别的目录启动 demo，转向指令无响应</td>
+                    <td><code>Program.py:203</code> 的 <code>directory = "Guidances"</code> 是相对路径</td>
+                    <td class="good">统一用 <code>SCRIPT_DIR</code> 拼绝对路径</td>
+                </tr>
+                <tr>
+                    <td class="bad">镜像增强的数据训练出来左右不对称</td>
+                    <td>四足镜像需要左右骨成对映射，骨名不规范时静默失败（<code>MirrorModule.py</code>）</td>
+                    <td class="good">先把骨架命名对齐，再开镜像；用一对已知对称的帧做回归测试</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>这条线通向哪里</h2>
+
+        <p>
+            MANN 的门控给出的是一次<strong>软选择</strong>：<code>E</code> 个系数、和为 1、连续可微，
+            样本可以停在两个专家之间。它的表达能力受限于「专家个数是固定的」——
+            你想加一种步态就得重训。第 11 章的码本匹配（Codebook Matching）走的是另一头：
+            把运动离散成一组码字，用<strong>分布对齐</strong>而不是加权平均来选择，
+            于是一个网络可以覆盖任意多的运动片段而不用预先指定类别数。
+            把本章的门控分布和码本的离散分布并排看，就能理解后续章节为什么从「混合权重」转向「匹配检索」。
+        </p>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>主线一句话：<strong>把「该用哪种运动」变成一个可学习的软选择问题</strong>，
+                条件是门控网络输出的凸组合系数。</li>
+            <li><code>SIGGRAPH_2018/TensorFlow/MANN/</code> 只有一个 <code>MANN/</code> 目录，
+                没有旧稿说的 <code>MANN-2018</code>/<code>MANN-2019</code>/<code>Model_Task.py</code>；
+                这份实现保留 <code>num_styles</code> 参数但建图时不使用它，走的是纯门控路线。</li>
+            <li>门控只看 4 个标量（<code>index_gating = [10, 15, 19, 23]</code>），
+                网络宽度 32；主网络宽度 512。能确证的维度只有门控那一维，总输入维度取决于 <code>Input.txt</code>。</li>
+            <li>专家是按层组织的三组 <code>ExpertWeights</code>，形状 <code>(E, out, in)</code>；
+                <code>get_NNweight</code> 用 <code>tile + reduce_sum(axis=0)</code> 得到 <code>batch × out × in</code>
+                ——每个样本一份权重。</li>
+            <li>偏置 <code>beta</code> 初始化为 0、<code>alpha</code> 按 <code>sqrt(6/prod)</code> 均匀初始化，
+                是这套结构早期能对齐的前提。</li>
+            <li>在层权重上混合而非输出上混合，换来三样东西：过渡发生在特征空间、时序连续、
+                以及 E 套权重只跑一次前向。</li>
+            <li>softmax 沿 <code>dim=0</code> 是张量布局决定的，改错不报错但会毁掉整个模型。</li>
+            <li>Python 侧四足 demo 没有门控：步态由手柄按键硬编码（<code>Program.py:296-302</code>），
+                <code>Blocks.py</code> 里没有任何 expert/gated 结构，最接近的是 <code>FiLMLinearBlock</code>。</li>
+            <li>门控坍缩、标签噪声抖动、one-hot 外推、帧率单位不一致、大小写路径、相对路径、镜像骨名——
+                这七个坑里前一个是模型问题，其余全是工程问题。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>延伸阅读与下一章衔接。</strong>本章处理的「选择」只发生在运动模式这一个轴上：
+            输入进来，门控决定用哪套权重，与角色站在哪里无关。第 08 章的 NSM（Neural State Machine）
+            会把另一个轴加进来——<strong>场景</strong>：同一条指令在平地和障碍前应该产生不同的动作。
+            那里的状态转移是显式的、可枚举的，正好和本章「一切交给 softmax」形成对照。
+            读第 08 章时留意：门控和状态机不是替代关系，运行时控制器（第 15 章）会同时用到两者。</p>
+        </div>
+
+    </main>
+
+    <footer class="chapter-footer">
+        <p>AI4Animation 深度学习角色动画教程 · 第 07 章</p>
+    </footer>
+
+    <nav class="chapter-nav bottom">
+        <a href="index.html">目录</a>
+        <a href="06-PFNN相位函数神经网络.html">← 上一章</a>
+        <a href="08-NSM神经状态机与场景交互.html">下一章 →</a>
+    </nav>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

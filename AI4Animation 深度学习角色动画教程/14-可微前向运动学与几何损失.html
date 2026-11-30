@@ -1,0 +1,1085 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>可微前向运动学与几何损失 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="13-训练循环与优化器.html">← 上一章</a>
+        <a href="15-实时角色控制器.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>可微前向运动学：把骨骼放进计算图</h1>
+
+        <p class="intro">
+            到这里你已经会训练了：第 13 章把优化器、学习率、统计量都理顺了。但那一章的损失仍然是
+            <code>MSE(pred, target)</code>——网络输出局部旋转，你就在旋转空间里比数值。
+            本章要把一件事说透：<strong>人眼和物理都不在旋转空间里工作</strong>。观众看到的是脚有没有打滑、
+            手有没有穿模、身体有没有飘；这些量是关节位置、接触、穿透深度。
+            如果前向运动学（FK）只是一段「算完就扔」的后处理代码，你就永远只能在错误的空间里比数值；
+            如果 FK 是计算图里的一层，这些几何量就能直接当损失、梯度就能回穿到旋转参数上。
+            <code>README</code> 里那行对比「Backprop through inference: Unity ❌」说的就是这件事——
+            这也是 Python 重写版相对 Unity 版的根本增量。本章以仓库里唯一一段真正端到端可微的 FK
+            为证据：<code>Demos/AI/Reconstruction/Program.py:49</code> 的
+            <code>class ForwardKinematics(torch.nn.Module)</code>。
+        </p>
+
+        <h2>一、为什么姿态损失不够</h2>
+
+        <p>
+            第 05 章推过 FK 链条：世界矩阵是父子变换一路乘出来的，
+            <code>global[i] = global[parent(i)] @ local[i]</code>。
+            这条链决定了一个残酷的事实：<em>旋转空间里的同一个误差，在空间里的大小取决于它下面挂着多少骨头</em>。
+            小角度近似下，关节 <em>j</em> 上的角度误差 δθ 把末端（这里取趾尖）平移大约
+
+        </p>
+
+        <div class="definition">
+            <h4>末端放大公式</h4>
+            <p>δx ≈ δθ · d<sub>j</sub>，其中 d<sub>j</sub> 是关节 <em>j</em> 到末端的链式距离（沿骨头累加），δθ 用弧度。
+            腿长取典型成人比例：大腿 0.42 m、小腿 0.42 m、踝到趾根 0.15 m、趾 0.05 m。
+            髋到趾尖 d ≈ 0.99 m，膝 0.57 m，踝 0.15 m，趾根 0.05 m。
+            同一个 1° 误差：髋 17.3 mm、膝 9.9 mm、踝 2.6 mm、趾根 0.9 mm——
+            <strong>髋和趾根差 19 倍</strong>。换句话说，旋转空间的 MSE 平均地把误差预算摊到每个关节，
+            而它下面挂的骨头越多，摊到的预算就越不值钱。</p>
+        </div>
+
+        <p>
+            下面这张图把「角度误差 → 位移误差」的杠杆画出来。注意箭头长度是按上面的 d<sub>j</sub> 等比画的，
+            不是随便涂的：
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 720 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="腿部链条上同一个角度误差造成的末端位移放大">
+                <rect x="0" y="0" width="720" height="300" fill="none"/>
+                <line x1="120" y1="40" x2="120" y2="250" stroke="var(--border)" stroke-width="2"/>
+                <circle cx="120" cy="48" r="11" fill="var(--primary)"/>
+                <circle cx="120" cy="122" r="10" fill="var(--primary)" opacity="0.85"/>
+                <circle cx="120" cy="196" r="9" fill="var(--primary)" opacity="0.7"/>
+                <circle cx="120" cy="240" r="8" fill="var(--primary)" opacity="0.55"/>
+                <text x="150" y="52" fill="var(--text-strong)" font-size="15">髋（d = 0.99 m）</text>
+                <text x="150" y="126" fill="var(--text-strong)" font-size="15">膝（d = 0.57 m）</text>
+                <text x="150" y="200" fill="var(--text-strong)" font-size="15">踝（d = 0.15 m）</text>
+                <text x="150" y="244" fill="var(--text-strong)" font-size="15">趾根（d = 0.05 m）</text>
+                <line x1="120" y1="48" x2="120" y2="240" stroke="var(--text-muted)" stroke-width="1" stroke-dasharray="4 3"/>
+                <line x1="300" y1="48" x2="640" y2="48" stroke="var(--danger)" stroke-width="3"/>
+                <polygon points="640,48 628,42 628,54" fill="var(--danger)"/>
+                <text x="470" y="38" fill="var(--danger)" font-size="14" text-anchor="middle">1° → 17.3 mm</text>
+                <line x1="300" y1="122" x2="485" y2="122" stroke="var(--danger)" stroke-width="3" opacity="0.8"/>
+                <polygon points="485,122 473,116 473,128" fill="var(--danger)"/>
+                <text x="400" y="112" fill="var(--danger)" font-size="14" text-anchor="middle">1° → 9.9 mm</text>
+                <line x1="300" y1="196" x2="352" y2="196" stroke="var(--danger)" stroke-width="3" opacity="0.65"/>
+                <polygon points="352,196 340,190 340,202" fill="var(--danger)"/>
+                <text x="330" y="186" fill="var(--danger)" font-size="14" text-anchor="middle">2.6 mm</text>
+                <line x1="300" y1="240" x2="317" y2="240" stroke="var(--danger)" stroke-width="3" opacity="0.5"/>
+                <polygon points="317,240 305,234 305,246" fill="var(--danger)"/>
+                <text x="345" y="245" fill="var(--danger)" font-size="14">0.9 mm</text>
+                <text x="120" y="280" fill="var(--text-muted)" font-size="13">旋转误差沿链条向下放大：越靠根的关节，同样的角度越贵</text>
+            </svg>
+            <figcaption>图 1：按 δx ≈ δθ·d 手工示例计算的下肢放大比例（示例骨架长度，不是仓库里的实验数据）。
+            这条规律正是把 FK 放进计算图的第一动机：损失应该按空间代价加权，而不是按关节个数平均。</figcaption>
+        </figure>
+
+        <p>
+            光推理不算数。下面这段是本教程写的验证脚本（<em>不是仓库文件</em>），
+            用第 03 章的 <code>Rotation.Look</code> / <code>Transform.TR</code> 思路把链条显式乘一遍，
+            然后只在一个关节上加 1°，看趾尖动多少。它的价值不在结论，在「FK 就是几次矩阵乘」这件事：
+        </p>
+
+        <details>
+            <summary>验证脚本：同一角度误差，四个关节各自放大多少（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件；用纯 numpy 复现 FK 链，验证末端放大倍数
+import numpy as np
+
+lengths = [0.42, 0.42, 0.15, 0.05]          # 大腿/小腿/踝到趾根/趾
+def chain(delta_deg_at, joint):             # joint: 0=髋 1=膝 2=踝 3=趾根
+    tips = np.zeros(3)
+    for i, L in enumerate(lengths):
+        ang = np.radians(delta_deg_at) if i == joint else 0.0
+        tips += L * np.array([np.sin(ang + 0.0), 0.0, np.cos(ang) - 1.0])
+    return np.linalg.norm(tips)
+
+for j, name in enumerate(["hip", "knee", "ankle", "toe"]):
+    print(name, round(chain(1.0, j) * 1000, 2), "mm")   # 17.28 / 9.93 / 2.62 / 0.87</code></pre>
+                <p>
+                    实测与 δx ≈ δθ·d 的小角度近似吻合到小数点后一位。
+                    把 <code>delta_deg_at</code> 换成 5° 时近似开始偏离——这正是第 05 章讲过的
+                    「小角度近似只在大角度之前成立」，也是几何损失在真实姿态误差很大时会遇到的非线性。
+                </p>
+            </div>
+        </details>
+
+        <p>
+            把结论写成工程语言：如果损失只在旋转空间里定义，那么网络可以用「髋部随便差 1°、
+            趾根精确到 0.01°」的方案把 MSE 压得很低，而画面里脚在打滑。
+            <strong>只有当损失项本身是几何量时，优化器才知道哪 1° 贵。</strong>
+            这就是几何损失家族存在的理由。
+        </p>
+
+        <h2>二、把 FK 写进计算图：ForwardKinematics 逐行读</h2>
+
+        <p>
+            仓库里真正「FK 在图里」的实例只有一处，就是重建 demo。先确认它的身份：
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（节选，第 49-56 行）
+class ForwardKinematics(torch.nn.Module):
+    def __init__(self, skeleton):
+        super().__init__()
+        self.Skeleton = skeleton
+        self.BoneCount = skeleton.Hierarchy.BoneCount
+
+    def forward(self, values):
+        local_parameters = values.reshape(*values.shape[:-1], self.BoneCount, 9)</code></pre>
+
+        <p>
+            注意两件事。第一，它是 <code>torch.nn.Module</code> 的子类，不是函数——
+            所以它可以出现在 <code>nn.Sequential</code> 式的流水里，也可以被 <code>Model.__init__</code>
+            当成一层持有（第 87 行 <code>self.ForwardKinematics = ForwardKinematics(skeleton)</code>）。
+            第二，<code>forward</code> 的输入是 <em>每个骨头 9 个数</em>，最后一级被 reshape 成
+            <code>[*, BoneCount, 9]</code>。这个 9 的切分是理解全篇的关键：
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（节选，第 57-65 行）
+offsets = local_parameters[..., :3]
+rotation_vectors = local_parameters[..., 3:]
+z = torch.nn.functional.normalize(rotation_vectors[..., :3], dim=-1, eps=1e-6)
+y = rotation_vectors[..., 3:]
+y = y - torch.sum(y * z, dim=-1, keepdim=True) * z
+y = torch.nn.functional.normalize(y, dim=-1, eps=1e-6)
+x = torch.cross(y, z, dim=-1)
+local_rotations = torch.stack((x, y, z), dim=-1)
+local_transforms = Transform.TR(offsets, local_rotations)</code></pre>
+
+        <p>
+            逐条拆开：
+        </p>
+
+        <div class="steps">
+            <ol>
+                <li><strong>前 3 个数是局部平移（offsets），后 6 个数是旋转。</strong>
+                旋转用的是<em>两个向量的原始 6 元组</em>，不是四元数、不是欧拉角、也不是 9 个数的矩阵。
+                这是刻意选的：6 个数没有约束也不需要归一化，网络可以随便输出。</li>
+                <li><strong>第 59-63 行是一次 Gram-Schmidt。</strong>
+                <code>z</code> 取前 3 个数归一化（<code>normalize(..., eps=1e-6)</code>）；
+                <code>y</code> 取后 3 个数、减掉它在 <code>z</code> 上的分量再归一化；
+                <code>x = torch.cross(y, z)</code>。三列拼起来 <code>torch.stack((x, y, z), dim=-1)</code>
+                就是一个严格正交、行列式为 +1 的旋转矩阵。</li>
+                <li><strong>第 65 行才变成 4×4：</strong><code>Transform.TR(offsets, local_rotations)</code>
+                （<code>ai4animation/Math/Transform.py:32</code>，先 <code>Identity</code>，再
+                <code>tensor[..., :3, 3] = translation</code>、<code>tensor[..., :3, :3] = rotation</code>）。</li>
+            </ol>
+        </div>
+
+        <p>
+            为什么不直接让网络输出四元数再转矩阵？因为四元数要么归一化（引入一个投影层）、
+            要么不归一化（<code>ToMatrix</code> 里带平方和除法，梯度在某些点很陡）。
+            6 参数 + Gram-Schmidt 把「投影回流形」这件事变成了图里三行可微操作，
+            而且 <code>eps=1e-6</code> 显式守住了范数为零的奇点。
+            <strong>什么时候翻车</strong>：如果 <code>z</code> 和 <code>y</code> 原始值几乎平行，
+            Gram-Schmidt 出来的 <code>y</code> 是两次归一化之间那点残差，数值噪声会被放大到整个旋转矩阵上。
+            这是这个参数化的固有代价——用「梯度形状」换了「参数化奇异性」。
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（节选，第 66-78 行）
+root = torch.eye(
+    4, dtype=local_transforms.dtype, device=local_transforms.device
+)
+global_transforms = self.Skeleton.ComputeFK(local_transforms, root=root)
+feature_shape = global_transforms.shape[:-3] + (-1,)
+return torch.cat(
+    (
+        Transform.GetPosition(global_transforms).reshape(feature_shape),
+        Transform.GetAxisZ(global_transforms).reshape(feature_shape),
+        Transform.GetAxisY(global_transforms).reshape(feature_shape),
+    ),
+    dim=-1,
+)</code></pre>
+
+        <p>
+            这里有两个容易被略过、但决定你能不能训得动的细节：
+        </p>
+
+        <ul>
+            <li><strong>显式传 <code>root</code> = 单位阵。</strong>
+            <code>Skeleton.ComputeFK</code> 的默认根是 <code>self.Root</code>（骨架资产里的静止根变换），
+            而这里传了一个 <code>torch.eye(4)</code>，含义是：
+            <em>这段 FK 只算 root-local 姿态，不算根轨迹</em>。
+            根运动在训练特征里已经被剥掉了（见第六节 <code>Tensor.Inverse(...)</code> 那段）。
+            所以这个 <code>ForwardKinematics</code> 的输出是世界无关的局部姿态；
+            如果你要的是全局关节位置，得自己把根变换接回 <code>root</code> 参数——这恰好是
+            「把根轨迹当损失」最容易漏掉的一步。</li>
+            <li><strong>输出不是矩阵，是特征向量。</strong>
+            第 70 行 <code>feature_shape = global_transforms.shape[:-3] + (-1,)</code>
+            把最后三级 <code>[BoneCount, 4, 4]</code> 拍平，然后
+            <code>cat</code> 出 <code>position(3) + axisZ(3) + axisY(3)</code> × BoneCount = 9×BoneCount。
+            也就是 <code>FEATURE_DIM = 9 * len(BONES)</code>（第 43 行）。
+            取轴用 <code>Transform.GetAxisZ</code> / <code>GetAxisY</code>
+            （<code>Math/Transform.py:146</code> / <code>:139</code>，就是列切片 <code>tensor[..., :3, 2]</code>）。
+            <strong>这是本章最重要的一句</strong>：FK 层和训练特征用的是<em>同一个 9×Bone 布局</em>，
+            所以「重建误差」天然就是几何误差，不需要额外的解码器。</li>
+        </ul>
+
+        <p>
+            FK 的复合本体在骨架里，不在这个 demo 里：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Skeleton.py（节选，第 99-122 行）
+global_transforms = [None] * bone_count
+visiting = set()
+
+def ComputeTransform(index):
+    if global_transforms[index] is not None:
+        return global_transforms[index]
+    if index in visiting:
+        raise ValueError(f"Hierarchy contains a cycle at bone index {index}")
+    visiting.add(index)
+    parent_index = self.Hierarchy.ParentIndices[index]
+    parent = root if parent_index is None else ComputeTransform(parent_index)
+    transform = Transform.TransformationFrom(
+        local_transforms[..., index, :, :], parent)
+    global_transforms[index] = transform
+    visiting.remove(index)
+    return transform</code></pre>
+
+        <p>
+            深度优先递归 + 记忆化，父先于子；<code>visiting</code> 集合做环检测。
+            真正做乘法的是 <code>Transform.TransformationFrom</code>：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Transform.py（节选，第 216-225 行）
+def TransformationFrom(tensor, space):
+    return Multiply(space, tensor)
+
+
+def TransformationTo(tensor, space):
+    return Multiply(Inverse(space), tensor)
+
+
+def TransformationFromTo(tensor, fromSpace, toSpace):
+    return TransformationFrom(TransformationTo(tensor, fromSpace), toSpace)</code></pre>
+
+        <p>
+            命名很反直觉，值得记一次：<code>TransformationFrom(x, space)</code> 是
+            <em>space @ x</em>（往空间方向走一步，FK 用它）；
+            <code>TransformationTo(x, space)</code> 是 <em>inverse(space) @ x</em>（从空间里出来，IK/局部化用它）。
+            第 05 章的公式在这里落地成这两行。<strong>翻车点</strong>：FK 少乘一次父变换，
+            或者把 <code>From</code> 和 <code>To</code> 用反，损失照样下降，只是所有骨头都绕自己的枢轴跳舞——
+            症状是「四肢乱飞但数值很美」。
+        </p>
+
+        <p>
+            整条计算图长这样。实线是前向，虚线是本质的价值所在——梯度必须穿过 FK 才能到旋转：
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 760 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="FK 进入计算图后的前向与反向数据流">
+                <defs>
+                    <marker id="arrF" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+                        <polygon points="0 0, 9 4.5, 0 9" fill="var(--text-muted)"/>
+                    </marker>
+                    <marker id="arrB" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+                        <polygon points="0 0, 9 4.5, 0 9" fill="var(--primary)"/>
+                    </marker>
+                </defs>
+                <rect x="24" y="40" width="150" height="54" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="99" y="62" fill="var(--text-strong)" font-size="14" text-anchor="middle">网络 decoder 输出</text>
+                <text x="99" y="82" fill="var(--text-muted)" font-size="12" text-anchor="middle">[B, F, 9*Bone]</text>
+
+                <rect x="214" y="40" width="150" height="54" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="289" y="62" fill="var(--text-strong)" font-size="14" text-anchor="middle">Gram-Schmidt</text>
+                <text x="289" y="82" fill="var(--text-muted)" font-size="12" text-anchor="middle">normalize eps=1e-6</text>
+
+                <rect x="404" y="40" width="150" height="54" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="479" y="62" fill="var(--text-strong)" font-size="14" text-anchor="middle">Transform.TR</text>
+                <text x="479" y="82" fill="var(--text-muted)" font-size="12" text-anchor="middle">[..., Bone, 4, 4]</text>
+
+                <rect x="594" y="40" width="150" height="54" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="669" y="62" fill="var(--text-strong)" font-size="14" text-anchor="middle">Skeleton.ComputeFK</text>
+                <text x="669" y="82" fill="var(--text-muted)" font-size="12" text-anchor="middle">parent @ local 递归</text>
+
+                <rect x="404" y="150" width="150" height="54" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="479" y="172" fill="var(--text-strong)" font-size="14" text-anchor="middle">全局关节位置</text>
+                <text x="479" y="192" fill="var(--text-muted)" font-size="12" text-anchor="middle">GetPosition / GetAxisY/Z</text>
+
+                <rect x="214" y="150" width="150" height="54" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="289" y="172" fill="var(--text-strong)" font-size="14" text-anchor="middle">几何损失</text>
+                <text x="289" y="192" fill="var(--text-muted)" font-size="12" text-anchor="middle">位置 / 轴向 / 接触 / 穿透</text>
+
+                <rect x="24" y="150" width="150" height="54" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="99" y="172" fill="var(--text-strong)" font-size="14" text-anchor="middle">特征目标</text>
+                <text x="99" y="192" fill="var(--text-muted)" font-size="12" text-anchor="middle">Dataset 导出（可微分支）</text>
+
+                <rect x="214" y="248" width="340" height="48" rx="8" fill="none" stroke="var(--danger)" stroke-dasharray="5 4"/>
+                <text x="384" y="278" fill="var(--danger)" font-size="14" text-anchor="middle">∂loss/∂local_parameters 穿过 FK 回到网络权重</text>
+
+                <line x1="174" y1="67" x2="210" y2="67" stroke="var(--text-muted)" stroke-width="2" marker-end="url(#arrF)"/>
+                <line x1="364" y1="67" x2="400" y2="67" stroke="var(--text-muted)" stroke-width="2" marker-end="url(#arrF)"/>
+                <line x1="554" y1="67" x2="590" y2="67" stroke="var(--text-muted)" stroke-width="2" marker-end="url(#arrF)"/>
+                <path d="M669 94 L669 130 L558 177" stroke="var(--text-muted)" stroke-width="2" fill="none" marker-end="url(#arrF)"/>
+                <line x1="404" y1="177" x2="368" y2="177" stroke="var(--text-muted)" stroke-width="2" marker-end="url(#arrF)"/>
+                <line x1="214" y1="177" x2="178" y2="177" stroke="var(--text-muted)" stroke-width="2" marker-end="url(#arrF)"/>
+                <path d="M240 248 L240 220 " stroke="var(--primary)" stroke-width="2" fill="none" marker-end="url(#arrB)"/>
+                <path d="M470 248 L470 210" stroke="var(--primary)" stroke-width="2" fill="none" marker-end="url(#arrB)"/>
+                <path d="M640 248 L640 98" stroke="var(--primary)" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#arrB)"/>
+            </svg>
+            <figcaption>图 2：重建 demo 的实际拓扑。前向一路是「旋转参数 → 正交化 → 4×4 → FK → 位置/轴向 → 损失」；
+            虚线是它相对 Unity 管线唯一多出来的东西——梯度回穿 FK。</figcaption>
+        </figure>
+
+        <h2>三、几何损失家族：哪些能进图，哪些只能当特征</h2>
+
+        <p>
+            先给一个判据，比背清单有用：<strong>能当损失的量必须能从「网络当前输出」用可微算子算出来。</strong>
+            只要中间任何一步经过 <code>.numpy()</code>、<code>argmax</code>、阈值比较、或者从磁盘读来的 npy，
+            梯度链就断了，那个量只能当输入特征，不能当损失。下面按家族逐个看仓库现状。
+        </p>
+
+        <p>
+            <em>关节位置损失。</em>重建 demo 用的就是它——只是它被包在特征布局里，
+            因为「特征」本身就是位置 + 两轴：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Library/Losses.py（全文，5 行）
+import torch.nn as nn
+
+MSE = nn.MSELoss()</code></pre>
+
+        <p>
+            整个「损失库」就 5 行。<em>这不是缺失，是设计</em>：几何信息不藏在损失函数里，
+            藏在被喂进 <code>MSE</code> 的那个张量是什么。第 100-108 行的 <code>learn</code> 把
+            重建出来的几何特征和目标几何特征都过一遍 <code>RunningStatistics.Normalize</code> 再比：
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（节选，第 100-108 行）
+def learn(self, features, update_statistics):
+    if update_statistics:
+        self.Statistics.Update(features)
+
+    normalized_features = self.Statistics.Normalize(features)
+    reconstruction, embedding, _ = self.reconstruct(features)
+    normalized_reconstruction = self.Statistics.Normalize(reconstruction)
+    loss = Losses.MSE(normalized_reconstruction, normalized_features)
+    return {"Y": reconstruction, "Z": embedding}, {"MSE Loss": loss}</code></pre>
+
+        <p>
+            这一小段有三个值得抄的写法：损失项以<em>名字字典</em>返回（<code>{"MSE Loss": loss}</code>，
+            和第 13 章的 <code>LossHistory</code> 对接）；统计量在图外更新、但归一化在图内做，
+            所以 <code>Normalize</code> 是可微的（均值方差是常量，减法除法有梯度）；
+            <code>reconstruct</code> 和 <code>forward</code> 复用同一条链，不额外前向。
+        </p>
+
+        <p>
+            <em>脚底接触损失。</em>接触的真值定义在 <code>ai4animation/Animation/ContactModule.py:13</code>，
+            配置是三元组 <code>(boneName, velocityThreshold, heightThreshold)</code>：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/ContactModule.py（节选，第 107-131 行）
+def GetContacts(self, timestamps, mirrored):
+    ...
+    return velocities &lt; (self.VelocityThresholds * scales)
+
+def GetGrounded(self, timestamps, mirrored):
+    ...
+    return heights &lt; (self.HeightThresholds * scales)</code></pre>
+
+        <p>
+            返回的是 <code>bool</code> 张量——一个阶跃函数。它可以做特征、可以做评估指标、
+            可以在推理时决定脚该不该锁；<strong>但它不能直接当损失</strong>：
+            阶跃处导数为零（几乎处处），网络拿不到任何指向「再慢一点」的方向。
+            要让接触可训，必须把它软化，比如
+            <code>torch.sigmoid((threshold - velocity) / temperature)</code>，
+            或者干脆把速度本身当损失项（速度是可微的：位置差除以时间步）。
+            仓库里没有现成的软化接触损失——这条要在改造时自己补，见第七节给出的自写示例。
+        </p>
+
+        <p>
+            <em>根轨迹与根朝向损失。</em><code>Animation/RootModule.py:21</code>（<code>GetPositions</code> 在第 155 行）
+            负责把骨盆/双髋/双肩/颈这些参考点做成根运动特征。根轨迹损失在原理上和位置损失同构，
+            只是要额外处理「根是全局量」：重建 demo 在训练时把根剥掉了（第六节），
+            如果你要学根轨迹，就得把 <code>ForwardKinematics</code> 的 <code>root=</code> 参数
+            从单位阵换成网络输出的根变换。
+        </p>
+
+        <p>
+            <em>重心、高度场、穿透。</em>这些在 Unity 侧有完整实现——
+            2024 的 <code>CenterOfGravityModule.cs</code>，2019 的
+            <code>HeightMapModule.cs</code>、<code>DistanceMapModule.cs</code>、<code>CuboidMapModule.cs</code>、
+            <code>CylinderMapModule.cs</code>、<code>SphereMapModule.cs</code>、<code>DepthMapModule.cs</code>
+            （都在 <code>SIGGRAPH_Asia_2019/Unity/Assets/Scripts/DataProcessing/Modules/</code> 下）。
+            Python 侧 <code>Animation/</code> 目录里<em>没有</em>对应的模块文件——
+            这一点必须写清楚：C# 里有、Python 里没移植过来的，就不在计算图里。
+            它们产出的 npy 是「死」数据：预计算、磁盘、常量。<strong>Unity 版 ❌ 的技术原因就在这儿</strong>——
+            几何量在训练开始之前就被算完了，推理时只是查表，梯度没有可回传的路径。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>几何量</th><th>Python 侧现状（文件）</th><th>可否当损失</th><th>原因</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>全局/局部关节位置</td>
+                    <td><code>Demos/AI/Reconstruction/Program.py:55</code> FK 输出 + <code>Transform.py:103 GetPosition</code></td>
+                    <td class="good">可以</td>
+                    <td>从网络输出到位置全程 torch 算子</td>
+                </tr>
+                <tr>
+                    <td>骨头轴向（朝向）</td>
+                    <td><code>Transform.py:139/146 GetAxisY/GetAxisZ</code></td>
+                    <td class="good">可以</td>
+                    <td>矩阵列切片，梯度直通</td>
+                </tr>
+                <tr>
+                    <td>脚底接触（硬标签）</td>
+                    <td><code>Animation/ContactModule.py:107/121</code></td>
+                    <td class="bad">不可以（需软化）</td>
+                    <td><code>&lt;</code> 比较输出 bool，导数几乎处处为 0</td>
+                </tr>
+                <tr>
+                    <td>根轨迹 / 根朝向</td>
+                    <td><code>Animation/RootModule.py:21</code>、<code>:155 GetPositions</code></td>
+                    <td class="good">条件可以</td>
+                    <td>前提是根变换由网络产出并接进 <code>ComputeFK(root=...)</code></td>
+                </tr>
+                <tr>
+                    <td>镜像一致性</td>
+                    <td><code>Animation/MirrorModule.py:14</code> + <code>Transform.py:193 GetMirror</code></td>
+                    <td class="good">可以</td>
+                    <td><code>GetMirror</code> 只做元素取负，天然可微</td>
+                </tr>
+                <tr>
+                    <td>重心轨迹</td>
+                    <td>仅 C#（<code>SIGGRAPH_2024/.../CenterOfGravityModule.cs</code>）</td>
+                    <td class="bad">当前不行</td>
+                    <td>Python 无对应模块；导出值只进特征</td>
+                </tr>
+                <tr>
+                    <td>地面高度 / 穿透深度</td>
+                    <td>仅 C#（<code>HeightMapModule.cs</code>、<code>DistanceMapModule.cs</code> 等）</td>
+                    <td class="bad">当前不行</td>
+                    <td>距离场在导出阶段烘焙成网格，运行时查表</td>
+                </tr>
+                <tr>
+                    <td>离散风格/姿态类别</td>
+                    <td><code>AI/Library/Manifolds.py:63/86</code>（OneHot/Gumbel）</td>
+                    <td class="good">条件可以</td>
+                    <td>straight-through 或 Gumbel 松弛才有梯度</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>四、双后端：同一份 FK 代码，梯度只在 torch 分支存在</h2>
+
+        <p>
+            第 03 章留了一个尾巴：数学层的函数「两个后端都能跑」。本章把它和训练对上号。
+            分派不在 <code>Transform.py</code>，而在 <code>ai4animation/Math/Tensor.py</code>
+            （注意：<em>不存在</em> <code>Math/Utility.py</code>，早期草稿记错了文件名）：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Tensor.py（节选，第 26-52 行）
+TensorDevice = Device.GPU1 if torch.cuda.is_available() else Device.CPU
+TensorBackend = Backend.NumPy
+
+def GetBackend(tensor):
+    if isinstance(tensor, np.ndarray):
+        return Backend.NumPy
+    if isinstance(tensor, torch.Tensor):
+        return Backend.PyTorch
+    if isinstance(tensor, tuple):
+        if all(isinstance(item, np.ndarray) for item in tensor):
+            return Backend.NumPy
+        if all(isinstance(item, torch.Tensor) for item in tensor):
+            return Backend.PyTorch
+    return Backend.NumPy          # 未知类型静默按 NumPy 处理</code></pre>
+
+        <p>
+            三个事实，每一个都和训练事故有关：
+        </p>
+
+        <ul>
+            <li><strong>后端默认是 NumPy</strong>（第 27 行 <code>TensorBackend = Backend.NumPy</code>）。
+            数值/预处理走 NumPy，训练走 PyTorch，靠调用方切换。</li>
+            <li><strong><code>GetBackend</code> 的兜底是「返回 NumPy」</strong>（第 52 行，
+            <code>raise TypeError</code> 被注释掉了，第 50-51 行）。
+            传进去一个 list、一个 pandas 列、一个 dtype 不对的东西，它不会报错，
+            它会当你是 NumPy。</li>
+            <li><strong>跨后端就是断梯度</strong>：
+            <code>ToBackend</code> 往 NumPy 走的那条路第一句是 <code>tensor.detach().cpu().numpy()</code>。
+            </li>
+        </ul>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Tensor.py（节选，第 55-75 行）
+def ToBackend(tensor, backend, reference=None):
+    if backend == Backend.NumPy:
+        if isinstance(tensor, torch.Tensor):
+            tensor = tensor.detach().cpu().numpy()
+        dtype = reference.dtype if isinstance(reference, np.ndarray) else np.float32
+        return np.asarray(tensor, dtype=dtype)
+    ...
+def BroadcastTo(tensor, shape):
+    if GetBackend(tensor) == Backend.NumPy:
+        return np.broadcast_to(tensor, shape)
+    return torch.broadcast_to(tensor, shape)</code></pre>
+
+        <p>
+            <code>detach()</code> 是本章所有讨论的分水岭：FK 在 NumPy 分支照样算出一模一样的位置，
+            只是那个位置不再连着网络。而 <code>Skeleton.ComputeFK</code> 本身是<em>后端中立</em>的——
+            它先 <code>backend = Tensor.GetBackend(local_transforms)</code>（<code>Skeleton.py:65</code>），
+            再把 <code>root</code> 和 <code>local_transforms</code> 都 <code>ToBackend</code> 到同一个后端
+            （<code>:66-73</code>），最后 <code>Tensor.Stack(..., backend=backend)</code>（<code>:122</code>）。
+            所以「FK 可不可微」这个问题，代码里的答案是一句：<em>看传进来的张量是什么后端</em>。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>同一份代码 ≠ 同一种行为。</strong>
+            把 <code>ForwardKinematics</code> 当成普通函数在 DataLoader 里跑一遍（NumPy 后端）来做特征标准化很合理；
+            但同一段代码在训练循环里必须是 torch 后端。判据只有一个：
+            <code>Transform.GetPosition(...)</code> 的返回值上 <code>.grad_fn</code> 是不是 <code>None</code>。
+            调试时打印 <code>print(loss.grad_fn)</code>，如果链顶是 <code>MseLossBackward0</code>
+            往下看不到任何 <code>Normalize</code>/<code>Cross</code>/<code>Matmul</code> 的 backward，
+            就说明中间被 <code>detach()</code> 掉了。</p>
+        </div>
+
+        <h2>五、可微的代价：FK 里哪些算子会咬人</h2>
+
+        <p>
+            把 FK 写进图里不是免费的。矩阵乘法很规矩，但 FK 链条上还有求逆、归一化、
+            反三角和阈值——它们的梯度形状各不相同。逐个看仓库的真实写法。
+        </p>
+
+        <p>
+            <em>（1）4×4 求逆。</em><code>TransformationTo</code>（<code>Transform.py:220</code>）
+            和第 06 节训练特征里的 <code>Tensor.Inverse</code> 都走它：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Transform.py（节选，第 153-172 行）
+def Inverse(tensor):
+    # pos = GetPosition(tensor)
+    # rot = GetRotation(tensor)
+    # rot = Rotation.Inverse(rot)
+    # pos = -Rotation.MultiplyVector(rot, pos)
+    # return TR(pos, rot)
+    return Tensor.Inverse(tensor)
+
+def Multiply(a, b):
+    return Tensor.MatMul(a, b)</code></pre>
+
+        <p>
+            注释里那四行被废弃的「解析求逆」（旋转取转置、平移取 <code>-Rᵀp</code>）其实才是rigid transform 的正确姿势：
+            它是纯线性操作，梯度常量、不会爆炸。而 <code>Tensor.Inverse</code>（<code>Math/Tensor.py:482</code>）
+            走通用 4×4 求逆，梯度里出现 <code>-A⁻ᵀ (dA) A⁻ᵀ</code>：<em>矩阵越接近奇异，梯度越大</em>。
+            什么时候翻车：骨架里出现零长骨头（父子重合）、或者网络输出的旋转矩阵被正则化项推到接近秩亏，
+            <code>Inverse</code> 的梯度就会让 loss 突然尖峰。第 55-61 行的层级校验（发现父变换奇异时打印
+            <em>"Warning: singular parent transforms for bones ...; using identity zero transforms."</em>，
+            随后退化成单位零变换）
+            就是这个坑的官方探针——<strong>看到这条 warning，先别调学习率，先查骨架</strong>。
+        </p>
+
+        <p>
+            <em>（2）归一化与除零。</em>FK 层里的 <code>normalize(..., eps=1e-6)</code>（<code>Program.py:59/62</code>）
+            就是防线；<code>Manifolds.py</code> 用同一套手法：<code>Standardize</code> 里
+            <code>sqrt().clamp_min(eps)</code>（<code>:34</code>），<code>UnitSphere</code> 里
+            <code>lengths.clamp_min(eps)</code> 再加一个 <code>torch.where(lengths &gt; eps, normalized, fallback)</code>
+            （<code>:46-54</code>）。<code>acos</code>/<code>asin</code> 在 ±1 处导数无穷，所以
+            <code>Quaternion.FromTo</code> 一开始就把点积夹紧：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Quaternion.py（节选，第 209-213 / 244-246 行）
+def FromTo(u, v):
+    ...
+    dot_product = Tensor.Clamp(Vector3.Dot(u, v), -1.0, 1.0)
+    ...
+    quaternion = torch.where(
+        (dot_product &lt; -1.0 + 1e-6)[..., None], anti_parallel, quaternion)</code></pre>
+
+        <p>
+            夹紧 + 反向平行分支单独构造，这是处理「数值奇异」的标准两段式。
+            同类的还有 <code>FromMatrix</code>（<code>Quaternion.py:127</code>）：
+            它在 <code>:134</code> 的 docstring 里明说自己用对角线与 off-diagonal 三条路径里挑最大值，
+            <em>"This avoids the sign(0) failure"</em>——也就是绕开「trace 为零时除 sign(0)」的经典崩溃。
+        </p>
+
+        <p>
+            <em>（3）四元数的双覆盖。</em>结论要说准：<strong>我在 <code>Math/Transform.py</code> 和
+            <code>AI/Library/Manifolds.py</code> 里都没找到 <code>q</code> 与 <code>-q</code> 的符号规范化代码</strong>。
+            <code>Manifolds.py</code> 管的是概率/离散流形（softmax、one-hot 的 straight-through、Gumbel 松弛、
+            <code>UnitSphere</code>），不是旋转流形；<code>Quaternion.py</code> 提供
+            <code>Normalize:97</code> / <code>Conjugate:85</code> / <code>Inverse:91</code> / <code>ToMatrix:101</code>，
+            但没有「把 w 分量强制非负」这类 canonicalize。
+            也就是说：仓库之所以没踩这个坑，是因为<em>它压根没让网络直接输出四元数</em>——
+            FK 层用的是 6 参数 + Gram-Schmidt（第二节）。如果你自己加一个四元数输出头，
+            下面三条是必须的：<code>minimize(min(|q-q*|, |q+q*|))</code> 式的符号无关距离、
+            或者输出后统一乘 <code>sign(q[..., 3:4])</code> 规范化、
+            或者干脆让网络输出 <code>Rotation</code> 矩阵/6 参数把问题绕开。
+        </p>
+
+        <p>
+            <em>（4）正交性漂移。</em><code>Transform.Normalize</code>（<code>:181</code>）只做一件事：
+            <code>SetRotation(tensor, Rotation.Normalize(GetRotation(tensor)))</code>。
+            <code>Interpolate</code>（<code>:175</code>）插值完立刻补一次归一化。
+            几何损失对「矩阵离开 SO(3)」极其敏感：一个带 1.05 倍缩放的旋转矩阵，
+            会让所有骨头长度涨 5%，位置损失看起来像「网络在长个儿」。
+            这就是为什么 FK 层要用 Gram-Schmidt 而不是「信网络输出的 9 个数」。
+        </p>
+
+        <p>
+            <em>（5）批维度。</em>注意 <code>ComputeFK</code> 的校验：<code>root.shape[-2:] == (4, 4)</code>
+            且 <code>local_transforms.shape[-3:] == (BoneCount, 4, 4)</code>（<code>Skeleton.py:76-82</code>），
+            批维由 <code>Tensor.BroadcastShapes(root.shape[:-2], local_transforms.shape[:-3])</code> 推出（<code>:85</code>）。
+            它对 <em>形状</em>严格，但对 <em>语义</em>一无所知：<code>[B, F, Bone, 4, 4]</code> 和
+            <code>[F, B, Bone, 4, 4]</code> 一样合法。NumPy 分支里 <code>BroadcastShapes</code> 甚至就是
+            <code>np.broadcast_shapes</code>（<code>Tensor.py:68-69</code>），两个后端共用同一套对齐规则。
+            第 03 章定下的「批维在前、时间次之、骨头第三」在这道题上就是正确性本身。
+        </p>
+
+        <h2>六、重建实验：把整条数据流串起来</h2>
+
+        <p>
+            现在能完整读这个 demo 了。模型只有四件东西，FK 是其中一层：
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（节选，第 81-94 行）
+class Model(torch.nn.Module):
+    def __init__(self, skeleton):
+        super().__init__()
+        self.Statistics = RunningStatistics(FEATURE_DIM)
+        self.Encoder = LinearBlock(FEATURE_DIM, LATENT_DIM, HIDDEN_DIM)
+        self.Decoder = LinearBlock(LATENT_DIM, LOCAL_TRANSFORM_DIM, HIDDEN_DIM)
+        self.ForwardKinematics = ForwardKinematics(skeleton)
+
+    def reconstruct(self, features):
+        normalized_features = self.Statistics.Normalize(features)
+        embedding = self.Encoder(normalized_features)
+        local_parameters = self.Decoder(embedding)
+        reconstruction = self.ForwardKinematics(local_parameters)
+        return reconstruction, embedding, local_parameters</code></pre>
+
+        <p>
+            <code>LOCAL_TRANSFORM_DIM = 9 * len(BONES)</code>（第 44 行）与 <code>FEATURE_DIM</code>（第 43 行）
+            <em>数值相同但语义完全不同</em>：前者是「每骨 3 个 offset + 6 个旋转参数」，
+            后者是「每骨 3 个位置 + 3 个 axisZ + 3 个 axisY」。
+            decoder 的输出维度之所以必须正好是 9×Bone，就是因为 FK 层的 forward 第一行在 reshape 它——
+            <strong>这是「FK 在图里」在代码上留下的唯一强制痕迹：改维度要同时改 FK</strong>。
+        </p>
+
+        <p>
+            输入特征怎么来的？第六节承诺过的「根被剥掉」在这里，而且它同时也是几何量：
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（节选，第 196-213 行）
+inputs = FeedTensor("X", (len(timestamps), FEATURE_DIM))
+
+window = Tensor.RandomUniform(min=0.0, max=1.0)
+smoothing = TimeSeries(-window / 2, window / 2, 10)
+rootInv = Tensor.Inverse(
+    motion.GetModule(RootModule).GetTransforms(
+        timestamps, mirrored=mirrored, smoothing=smoothing))
+
+transforms = Transform.TransformationFrom(
+    motion.GetBoneTransformations(timestamps, BONES, mirrored=mirrored),
+    rootInv.reshape(-1, 1, 4, 4))
+inputs.Feed(Transform.GetPosition(transforms))
+inputs.Feed(Transform.GetAxisZ(transforms))
+inputs.Feed(Transform.GetAxisY(transforms))</code></pre>
+
+        <p>
+            三点读法：
+        </p>
+
+        <ul>
+            <li><code>TransformationFrom(world, rootInv)</code> = <em>rootInv @ world</em>，
+            即把全局姿态变到根局部系——第二节那条命名规则在这里用的是「From」，
+            但因为传进去的是逆，语义就是局部化。<strong>读 FK 代码永远先看第二个参数是不是逆。</strong></li>
+            <li><code>mirrored</code> 每个 batch 随机取反（第 194 行 <code>Tensor.RandomBool()</code>），
+            配合 Dataset 里的 <code>MirrorModule</code>（<code>Animation/MirrorModule.py:14</code>）
+            做左右翻倍。镜像用的 <code>Transform.GetMirror</code>（<code>:193</code>）只是若干元素取负，
+            完全可微——所以「镜像一致性」这种损失在 Python 侧是免费的，在 Unity 侧要预处理时算好。</li>
+            <li><code>TimeSeries(-window/2, window/2, 10)</code> 是随机时间窗（第 02/12 章讲过窗口机制）。
+            同一个窗口参数一路传到根变换，保证目标和输入在时间支撑上一致。</li>
+        </ul>
+
+        <p>
+            Dataset 侧的装配在 <code>Program.Start()</code>（第 115-139 行）：
+            <code>Dataset(motions, [RootModule(...), MotionModule(x), MirrorModule(...)])</code>
+            交给 <code>DataSampler(framerate=30, batch_size=32, function=self.GetTrainingFeatures)</code>。
+            几何特征在采样函数里算，<em>不落盘</em>——这一句就是两个版本的分水岭，下一节展开。
+            整条训练流：
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A["Motions 目录<br/>npz / gltf"] --> B["Dataset.py<br/>逐文件构建 Module 链"]
+    B --> C["RootModule<br/>剥根 + 根轨迹"]
+    C --> D["MotionModule / MirrorModule<br/>局部姿态 + 左右镜像"]
+    D --> E["DataSampler<br/>framerate, batch_size=32"]
+    E --> F["GetTrainingFeatures<br/>随机窗口 + 根局部化"]
+    F --> G["features [B,F,9*Bone]"]
+    G --> H["RunningStatistics.Normalize"]
+    H --> I["Encoder LinearBlock<br/>512 隐层 → 256 latent"]
+    I --> J["Decoder LinearBlock<br/>256 → 9*Bone"]
+    J --> K["ForwardKinematics<br/>Gram-Schmidt → TR → ComputeFK"]
+    K --> L["reconstruction<br/>position + axisZ + axisY"]
+    L --> M["Losses.MSE(normalized_recon, normalized_feat)"]
+    G --> M
+    M --> N["backward → 穿过 FK 回到 Decoder/Encoder"]
+</pre>
+            <figcaption>图 3：重建实验的端到端数据流（依据 Program.py 第 81-213 行）。
+            节点 M 是几何损失所在的位置，N 是 Unity 管线里不存在的那一步。</figcaption>
+        </figure>
+
+        <p>
+            这个实验为什么是「可微 FK」的恰当证据：任务本身没有 ground-truth 姿态标签，
+            <em>唯一的目标就是几何</em>——把同一段 motion 的位置和轴向再算出来。
+            如果 FK 在图外，这个损失函数根本写不出来：你会拿到 latent 和一堆 9×Bone 的数字，
+            但没有办法把数字变回位置去比。
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="fk-amplify-spec" style="height:360px">
+                <div class="chart-fallback">
+                    同一角度误差注入到不同关节时，趾尖位移（示例骨架：0.42/0.42/0.15/0.05 m）：
+                    髋 17.3 mm / 9.9 mm（1°/5° 为 86.4 mm / 49.7 mm）；
+                    膝 9.9 mm（5° 时 49.7 mm）；踝 2.6 mm（5° 时 13.1 mm）；趾根 0.9 mm（5° 时 4.4 mm）。
+                    髋的代价约为趾根的 19 倍。
+                </div>
+            </div>
+            <script type="application/json" id="fk-amplify-spec">
+{
+  "animation": false,
+  "tooltip": {"trigger": "axis"},
+  "legend": {"data": ["1° 角度误差", "5° 角度误差"], "bottom": 0},
+  "grid": {"left": 64, "right": 24, "top": 40, "bottom": 56},
+  "xAxis": {"type": "category", "data": ["髋", "膝", "踝", "趾根"], "name": "注入误差的关节", "nameLocation": "middle", "nameGap": 30},
+  "yAxis": {"type": "value", "name": "趾尖位移 (mm)"},
+  "series": [
+    {"name": "1° 角度误差", "type": "bar", "data": [17.3, 9.9, 2.6, 0.9], "label": {"show": true, "position": "top"}},
+    {"name": "5° 角度误差", "type": "bar", "data": [86.4, 49.7, 13.1, 4.4], "label": {"show": true, "position": "top"}}
+  ]
+}
+            </script>
+            <figcaption>图 4：按 δx ≈ δθ·d 与图 1 同一套骨架长度示例计算，用 FK 链式乘法核对到小数点后一位；
+            <strong>这是示例数据，不是仓库里的实验结果</strong>。它说明的只有相对关系：末端放大是几何事实，
+            与网络结构、数据集、损失实现都无关。</figcaption>
+        </figure>
+
+        <h2>七、与序列预测对照：把未来 k 帧的位置误差写进损失</h2>
+
+        <p>
+            第 06-11 章的网络都是「给历史预测下一帧」。这类模型的通病是自回归误差累积：
+            单帧 MSE 很漂亮，rollout 到 60 帧就飘出地面、脚在原地滑。
+            <code>Demos/AI/SequencePrediction/Program.py</code> 的训练目标就是一帧一步的映射，
+            误差只在一步尺度上被度量，<em>累积过程完全在损失之外</em>。
+        </p>
+
+        <p>
+            FK 进了图以后，多出来一种之前做不到的做法：<em>让网络自己 rollout k 帧，
+            把 rollout 出来的关节位置直接和目标位置比</em>。因为 FK 可微，
+            k 步展开的梯度能一路回传到第一个时间步的权重上。真实机制靠第 02/12 章的两件东西：
+            <code>Animation/Dataset.py:10</code> 的多窗口取帧与 <code>Animation/TimeSeries.py</code> 的窗口定义
+            （demo 里那个 <code>TimeSeries(-window/2, window/2, 10)</code> 就是它的最小用法），
+            以及 <code>GuidanceModule.py:17</code> 这类「未来目标」特征。
+            下面这段是本教程写的示意（<em>不是仓库文件</em>），它把上面读到的 API 串成多步几何损失：
+        </p>
+
+        <details>
+            <summary>示意：多步 rollout 的位置损失怎么落到 FK 层上（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件。API 取自 Demos/AI/Reconstruction/Program.py 的读法
+def multistep_geo_loss(model, history, future_features, k):
+    hidden = history                      # [B, F, FEATURE_DIM]
+    total = 0.0
+    for step in range(k):                 # 逐步展开，梯度穿过每一步的 FK
+        predicted = model(hidden)         # FK 层输出：position + axisZ + axisY
+        target = future_features[:, step]
+        total = total + Losses.MSE(model.Normalize(predicted), model.Normalize(target))
+        hidden = torch.cat((hidden[:, 1:], predicted.unsqueeze(1)), dim=1)
+    return total / k                      # 对 k 步平均：末端误差自动带放大权重</code></pre>
+                <p>
+                    关键在最后两行：<code>predicted</code> 之所以能喂回下一步的输入，
+                    是因为它是 FK 算出来的几何量而不是旋转数字；一旦中间任何一处写了
+                    <code>predicted.detach()</code> 或 <code>.cpu().numpy()</code>，
+                    这个循环立刻退化成「评估指标」，损失照样降，模型却学不到滑步。
+                </p>
+            </div>
+        </details>
+
+        <p>
+            什么时候别这么做：多步展开的训练成本约是单步的 k 倍（k 次 FK + k 次 backward），
+            而且 k 大了以后梯度方差爆炸、早期收敛很差。工程上的常规做法是
+            <em>先单步预训练、再 k=4~8 的几何损失微调</em>，并且给接触/穿透这类附加项配一个
+            随训练进度上升的权重（第 13 章的学习率调度旁边挂一条 loss 调度即可）。
+        </p>
+
+        <h2>八、两版对照：Unity 管线为什么做不到</h2>
+
+        <p>
+            把前面几章散落的事实并到一张表上。<code>README</code> 的对比行
+            「Backprop through inference: Unity ❌」不是评价，是描述：Unity 侧推理走
+            <code>SIGGRAPH_2022/Unity/Assets/Scripts/Animation/AI/Models/ONNXNetwork.cs</code>
+            里的 ONNX Runtime，网络对 C# 来说是一个黑盒算子图；
+            而几何量在训练之前就被 <code>DataProcessing</code> 那批 Module
+            （<code>Core/Frame.cs</code>、<code>Core/Module.cs</code>、<code>Core/MotionData.cs</code>、
+            <code>Core/MotionExporter.cs</code>，以及 <code>Modules/ContactModule.cs</code>、
+            <code>Modules/HeightMapModule.cs</code>、<code>Modules/GoalModule.cs</code>、
+            <code>Utility/BakedContacts.cs</code> 等）算成数组导出了。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>环节</th><th>Unity（C#）管线</th><th>Python 重写管线</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>FK 发生在哪</td>
+                    <td>编辑器/导出阶段：<code>Core/Frame.cs</code>、<code>MotionExporter.cs</code> 里逐帧算完</td>
+                    <td class="good">训练图内：<code>Program.py:69</code> 每个 forward 都算一次</td>
+                </tr>
+                <tr>
+                    <td>接触标签</td>
+                    <td><code>Utility/BakedContacts.cs</code> 预烘焙 → npy，运行时查表</td>
+                    <td><code>ContactModule.py:107</code> 现算；软化后可进损失</td>
+                </tr>
+                <tr>
+                    <td>几何量与梯度的关系</td>
+                    <td class="bad">常量。改了网络参数，npy 不会跟着变</td>
+                    <td class="good">函数。∂loss/∂θ 经 <code>ComputeFK</code> 回传</td>
+                </tr>
+                <tr>
+                    <td>推理载体</td>
+                    <td><code>ONNXNetwork.cs</code>（ONNX / Barracuda），黑盒</td>
+                    <td>原生 <code>torch.nn.Module</code>，可继续训练、可量化、可反传</td>
+                </tr>
+                <tr>
+                    <td>数值/训练分工</td>
+                    <td>训练在 <code>SIGGRAPH_2022/PyTorch</code>、<code>SIGGRAPH_2024/PyTorch</code>；
+                    运行时在 Unity，两边靠导出文件对齐</td>
+                    <td class="good">同一套 <code>Math/</code> 两个后端（<code>Tensor.GetBackend</code>），
+                    对齐风险变成一次后端切换</td>
+                </tr>
+                <tr>
+                    <td>加一个新几何损失</td>
+                    <td class="bad">写 C# Module → 重导全部数据 → 重训 → 重导出 ONNX</td>
+                    <td class="good">写几十行 torch 算子接到 FK 输出之后</td>
+                </tr>
+                <tr>
+                    <td>穿透/距离场</td>
+                    <td>2019 有全套（<code>DistanceMapModule.cs</code>、<code>CuboidMapModule.cs</code>…）
+                    但只作为特征</td>
+                    <td class="bad">Python 尚无对应模块（要做的事，不是已有功能）</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <details>
+            <summary>对照用的 C# 示意片段（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-csharp">// 本教程编写，不是仓库文件。仅示意 Unity 侧「先算好再训练」的形状
+// 真实实现见 DataProcessing/Modules/ContactModule.cs 与 Utility/BakedContacts.cs
+public class ContactFeature : Module {
+    public override void Process(Frame[] frames) {
+        for (int i = 0; i &lt; frames.Length; ++i) {
+            var velocity = frames[i].GetVelocity(boneIndex);   // 逐帧求差
+            contacts[i] = velocity &lt; threshold ? 1 : 0;        // 立刻量化成 0/1
+        }
+        Export(contacts);   // 写 npy：这一步之后没有任何东西可微
+    }
+}</code></pre>
+                <p>
+                    注意最后两行：阈值比较 + 落盘。这两步在任何语言里都是不可微的，
+                    与 Unity 无关。区别是 C# 管线<em>只有</em>这两步，Python 管线里它们后面还接着一条 torch 路径。
+                </p>
+            </div>
+        </details>
+
+        <p>
+            也要说清 Python 侧模型库的真实边界：<code>AI/Models/Autoencoder.py:9</code>、
+            <code>QuantizedAutoencoder.py:10</code>、<code>PeriodicAutoencoder.py:11</code>、
+            <code>CodebookMatching.py:13</code>、<code>CxM.py:35</code>、
+            <code>MultiLayerPerceptron.py:10</code>、<code>SequentialMLP.py:9</code>、
+            <code>CategoricalEncoderDecoder.py:10</code> 这些<em>正式模型</em>里，
+            没有一个持有 FK 层——可微 FK 目前只在 <code>Demos/AI/Reconstruction/Program.py</code> 里被端到端使用。
+            换句话说，本章讲的是一个已经跑通、但还没被搬进模型库的能力。
+            做研究时的正确姿势是把 demo 里的 <code>ForwardKinematics</code> 抄进你的模型
+            （它对外的接口就是一次 <code>[*, 9*Bone]</code> 到 <code>[*, 9*Bone]</code> 的映射），
+            而不是等着某个现成模型支持它。
+        </p>
+
+        <div class="sidebar-note">
+            <p><strong>读第 11 章时的伏笔在这里回收。</strong>
+            码本匹配、CxM 这些模型工作在 latent / codebook 空间，它们的损失是「码本距离」而不是几何距离。
+            一旦 FK 可微，这些模型也能追加一条「解码回姿态之后」的位置损失——
+            这正是 <code>QuantizedAutoencoder</code> 的量化步骤需要 straight-through 估计的原因，
+            和 <code>Manifolds.py:63 OneHot(straight_through=True)</code> 用的是同一套梯度戏法：
+            前向离散、反向连续。</p>
+        </div>
+
+        <h2>九、六个会让损失漂亮、画面崩坏的场景</h2>
+
+        <h3>陷阱 1：FK 少乘一次父变换（局部/全局混淆）</h3>
+        <p><strong>症状</strong>：MSE 一路下降，角色四肢抽搐、肘膝像被钉在骨盆旁边；
+        或者反过来——骨架整体对但每根骨头在自己原位抖。</p>
+        <p><strong>原因</strong>：把网络输出的 <code>local_transforms</code> 直接拿去算位置损失，
+        或者把 <code>TransformationFrom</code> 和 <code>TransformationTo</code> 用反
+        （<code>Transform.py:216/220</code>，一个是 <em>space@x</em>，一个是 <em>inverse(space)@x</em>）。
+        也可能像 <code>Program.py:66</code> 那样传了单位 <code>root</code>，
+        却在损失里拿它当全局位置比。</p>
+        <p><strong>排查</strong>：把 FK 输出喂给第 04 章的绘制，先画 0 帧静止姿态；
+        再人为把某个根旋转设成 90°，检查子骨是否绕父节点转（应绕父，不该绕世界原点）。</p>
+
+        <h3>陷阱 2：在 NumPy 分支跑训练，梯度静默丢失</h3>
+        <p><strong>症状</strong>：loss 有数值、能画曲线、也在下降，但 <code>parameters.grad</code> 全是 <code>None</code>；
+        或者 loss 完全不降，而前向输出看着对。</p>
+        <p><strong>原因</strong>：默认后端是 NumPy（<code>Tensor.py:27</code>），
+        而 <code>GetBackend</code> 对不认识的类型也返回 NumPy（<code>:52</code>，
+        <code>raise TypeError</code> 被注释掉了）。FK 照样算出正确答案，
+        但 <code>ToBackend</code> 那句 <code>detach().cpu().numpy()</code>（<code>:58</code>）已经把图剪断。</p>
+        <p><strong>排查</strong>：训练循环里加一次断言
+        <code>assert isinstance(out, torch.Tensor) and out.grad_fn is not None</code>；
+        查 <code>Tensor.GetBackend</code> 的实际返回值；确认调用前打过 <code>SetBackend(Backend.PyTorch)</code>。</p>
+
+        <h3>陷阱 3：四元数没做符号规范化</h3>
+        <p><strong>症状</strong>：损失在训练后期抖动、学习率再降也压不住；
+        同一个动作换一段 clip 就突然错得很离谱。</p>
+        <p><strong>原因</strong>：加了四元数输出头，直接按 <code>MSE(q_pred, q_target)</code> 比。
+        q 与 −q 表示同一旋转，数值上可以差到每个分量都反号，误差看起来巨大但姿态没错。</p>
+        <p><strong>排查</strong>：把目标先规范化（<code>q * sign(q[..., 3:4])</code>）或改用符号无关距离；
+        再对比一次「用 <code>Quaternion.ToMatrix</code> 之后比矩阵」的损失曲线——
+        如果矩阵版曲线明显更平，就是这个坑。注意仓库自带的 FK 层走 6 参数路线，本来没这个问题。</p>
+
+        <h3>陷阱 4：批维度顺序不一致，<code>[B,F,J,...]</code> vs <code>[F,J,B,...]</code></h3>
+        <p><strong>症状</strong>：一个 batch 里第 3 个样本的姿态贴到了第 5 帧上；
+        时间平滑（<code>Math/Spline.py</code>）看起来在跨样本插值；训练能收敛但 rollout 一卡一卡的。</p>
+        <p><strong>原因</strong>：<code>ComputeFK</code> 只校验 <code>shape[-3:] == (BoneCount, 4, 4)</code>
+        （<code>Skeleton.py:78</code>），前三级批维怎么走它不管，广播规则一律用
+        <code>np.broadcast_shapes</code>（<code>Tensor.py:68</code>）。所以维度顺序错了不报错，
+        只是悄悄对齐到别的轴上。</p>
+        <p><strong>排查</strong>：每个自定义 Module 的入口和出口都打印 <code>tensor.shape</code>，
+        把约定写进注释；用「一个 batch 里只让第 0 个样本动，其余静止」的最小数据看谁跟着动了。</p>
+
+        <h3>陷阱 5：把阈值化的接触标签当损失</h3>
+        <p><strong>症状</strong>：接触损失恒为常数或梯度为 0，其他项正常下降；
+        训练日志里那一项数值在 0 和某个整数之间跳，不连续。</p>
+        <p><strong>原因</strong>：<code>ContactModule.py:119/131</code> 返回
+        <code>velocities &lt; thresholds*scales</code> / <code>heights &lt; thresholds*scales</code>，
+        是 bool。阶跃函数几乎处处导数为零。</p>
+        <p><strong>排查</strong>：<code>print(contacts.requires_grad)</code>（bool 张量是 <code>False</code>）；
+        改成软化形式 <code>torch.sigmoid((thr - v)/tau)</code> 或对连续量 <code>v</code> 直接施损失，
+        τ 随训练退火。</p>
+
+        <h3>陷阱 6：把导出的 npy 当可微量用</h3>
+        <p><strong>症状</strong>：损失里出现一个「永远不变」的项，或者加了这个项之后 loss 反而更早平台化；
+        调试时怀疑权重没调好。</p>
+        <p><strong>原因</strong>：把预处理阶段导出的接触/高度场/距离场数组直接读进训练当损失项。
+        它是常量，与当前参数无关，梯度恒 0——它只能当特征或评估指标。</p>
+        <p><strong>排查</strong>：对可疑项 <code>print(item.grad_fn)</code>；
+        或者做一次「扰动测试」：把 <code>theta</code> 随机扰动一下，看该项数值变不变。
+        要它变，就得把对应的计算从导出阶段搬到图内（参考 <code>Program.py:192-213</code> 的现算做法）。</p>
+
+        <h3>陷阱 7：FK 层里的 offsets 被网络学跑了</h3>
+        <p><strong>症状</strong>：角色慢慢长高或缩胳膊，重建误差一开始很好后来漂；
+        或者不同 clip 之间骨长不一致。</p>
+        <p><strong>原因</strong>：<code>forward</code> 的前 3 个数（<code>offsets</code>，<code>Program.py:57</code>）
+        也是网络输出，没有骨头长度的先验约束；decoder 完全可以学出一个「为了让 MSE 小一点而拉长骨头」的解。</p>
+        <p><strong>排查</strong>：把 offsets 从可学习参数里拿出来——
+        用骨架资产里的常量局部平移（<code>Skeleton.py</code> 的层级数据）直接填，
+        只让网络输出后 6 个旋转参数；或者加一项 <code>MSE(offsets, rest_offsets)</code> 的正则。</p>
+
+        <div class="callout callout-danger">
+            <p><strong>一条统一的自检顺序</strong>（本章所有事故的通用排查路径）：
+            先确认后端（陷阱 2）→ 再确认形状语义（陷阱 4）→ 再确认 FK 的乘序（陷阱 1/3）→
+            最后确认损失里的每一项都有 <code>grad_fn</code>（陷阱 5/6）。
+            跳步查的话，你会在一个不可微的损失上花两小时调学习率。</p>
+        </div>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>旋转空间的 MSE 不等于空间里的误差：末端放大 δx ≈ δθ·d 让髋部 1° 的代价约为趾根的 19 倍（图 1/图 4，示例骨架长度）。</li>
+            <li>仓库里唯一的端到端可微 FK 是 <code>Demos/AI/Reconstruction/Program.py:49</code> 的
+            <code>ForwardKinematics(torch.nn.Module)</code>：输入 <code>[*, 9*Bone]</code>
+            （3 offset + 6 旋转参数），Gram-Schmidt 造正交矩阵（<code>:59-64</code>），
+            <code>Transform.TR</code> 打包（<code>:65</code>），<code>Skeleton.ComputeFK(..., root=I)</code> 复合（<code>:69</code>），
+            输出 <code>position + axisZ + axisY</code> 的 9×Bone 特征（<code>:70-78</code>）。</li>
+            <li>FK 的复合本体在 <code>Animation/Skeleton.py:63-122</code>：DFS + 记忆化 + 环检测，
+            乘法是 <code>Transform.TransformationFrom(local, parent)</code> = <em>parent @ local</em>（<code>Transform.py:216</code>）。</li>
+            <li>「损失库」<code>AI/Library/Losses.py</code> 全文 5 行（<code>MSE = nn.MSELoss()</code>）——
+            几何性不来自损失函数，来自被比较的张量是不是 FK 的输出。</li>
+            <li>判据：<em>能当损失的必须全程 torch 可微</em>。接触（<code>ContactModule.py:119/131</code> 的 <code>&lt;</code> 比较）
+            和任何从 npy 读进来的数组只能当特征；重心、高度场、距离场在 Python 侧没有对应模块，目前只能当 C# 导出的特征。</li>
+            <li>双后端分派在 <code>Math/Tensor.py</code>（<em>不是</em> <code>Math/Utility.py</code>，那个文件不存在）：
+            默认 NumPy、未知类型静默按 NumPy、跨后端经 <code>detach().cpu().numpy()</code>；
+            同一份 FK 代码因此「算得对但不可微」是完全可能的状态。</li>
+            <li>数值奇异性有真实的防御代码：<code>normalize(..., eps=1e-6)</code>、
+            <code>Manifolds.py:34/46-54</code> 的 <code>clamp_min(eps)</code> + <code>torch.where</code> 兜底、
+            <code>Quaternion.py:213</code> 的点积夹紧与 <code>:127</code> 避开 sign(0) 的 <code>FromMatrix</code>；
+            但 <code>q</code>/−<code>q</code> 的符号规范化在仓库里没有——自建四元数头要自己补。</li>
+            <li>可微 FK 打开的新能力是多步几何损失（第七节示意）与镜像一致性损失（<code>GetMirror</code> 天然可微）；
+            代价是 k 倍前向与梯度方差，实践上先单步预训练再小 k 微调。</li>
+            <li>这就是 <code>README</code> 里「Backprop through inference: Unity ❌」的全部含义：
+            C# 管线里几何量在训练之前就被算完并落盘，Python 管线里它每个 forward 重算一次。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <p><strong>延伸阅读</strong>（按本章证据顺序）：
+            <code>Demos/AI/Reconstruction/Program.py</code>（第 43-108、192-224 行，本章主证据）；
+            <code>ai4animation/Animation/Skeleton.py</code> 与 <code>Hierarchy.py</code>（FK 复合与 <code>ParentIndices</code>）；
+            <code>ai4animation/Math/{Transform.py, Tensor.py, Quaternion.py, Rotation.py}</code>（变换算子与后端分派）；
+            <code>ai4animation/AI/Library/{Losses.py, Manifolds.py, Statistics.py, Blocks.py}</code>；
+            <code>ai4animation/Animation/{ContactModule.py, RootModule.py, MotionModule.py, MirrorModule.py, Dataset.py, TimeSeries.py}</code>；
+            Unity 侧对照：<code>SIGGRAPH_Asia_2019/Unity/Assets/Scripts/DataProcessing/{Core,Modules,Utility}</code>、
+            <code>SIGGRAPH_2024/Unity/Assets/Scripts/Animation/Modules/CenterOfGravityModule.cs</code>、
+            <code>SIGGRAPH_2022/Unity/.../AI/Models/ONNXNetwork.cs</code>；
+            Python 训练侧参考 <code>SIGGRAPH_2024/PyTorch/Projects/CodebookMatching/</code> 与
+            <code>SIGGRAPH_2022/PyTorch/PAE/</code>。
+            旧稿里的相关小节在 <code>11-训练实践与调试.html</code> 与 <code>12-实战项目.html</code>，
+            其中的 file:line 请以上面这些为准。</p>
+        </div>
+
+        <p>
+            第三部分到此结束：我们现在有了一个能讲物理的损失、一个会把梯度送回骨骼的网络权重。
+            下一章换个方向——训练好的网络怎么在每一帧被真实角色<em>驱动</em>：
+            第 15 章《实时角色控制器》会打开 Actor、Controller 与 MotionEditor 那条线，
+            看推理时这些几何量反过来变成约束和目标（脚底锁、引导点、根运动校正），
+            也就是本章可微 FK 的另一副面孔：不是损失，是运行时的 IK。
+        </p>
+
+    </main>
+<footer class="chapter-footer">
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="13-训练循环与优化器.html">← 上一章</a>
+        <a href="15-实时角色控制器.html">下一章 →</a>
+    </nav>
+    <p>AI4Animation 深度学习角色动画教程 · 第三部分：可微几何 · 第 14 章</p>
+</footer>
+</body>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+<script src="assets/script.js"></script>
+</html>

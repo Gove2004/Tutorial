@@ -1,0 +1,1536 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>运动数据：一段表演如何变成一个数组 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="01-两份代码库与整体地图.html">← 上一章</a>
+        <a href="03-数学层变换四元数与样条.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>运动数据：一段表演如何变成一个数组</h1>
+
+        <p class="intro">
+            上一章给出了两张地图：Unity/C# 研究线和 Python 重写线。这一章把 Python 线上最核心的那个数据结构钉死——
+            <strong>一段动捕表演在代码里到底是什么</strong>。答案朴素得有点扫兴：一个四维数组、一个浮点数、一棵树。
+            但「为什么是这个表示而不是关节角」决定了后面每一章的写法，
+            而「这个数组怎么从磁盘上那个 GLB / BVH 文件里长出来」决定了你第一次跑 demo 会不会半小时内放弃。
+        </p>
+
+        <h2>一句话定义：一个数组、一个帧率、一棵树</h2>
+
+        <div class="definition">
+            <h4>运动数据（motion data / 动捕数据，Motion）</h4>
+            <p>
+                一段离散时间采样的角色姿态序列。在 Python 版里它由三样东西完全确定：
+                <strong>世界空间齐次变换数组</strong> <code>Frames</code>，形状 <code>[F, J, 4, 4]</code>
+                （F = 帧数，J = 骨骼数）；<strong>帧率</strong> <code>Framerate</code>（浮点，单位 fps）；
+                以及<strong>骨骼层级</strong> <code>Hierarchy</code>（骨名列表 + 父骨名列表）。
+                三者共同构成 <code>ai4animation.Animation.Motion</code> 的一个实例。
+            </p>
+        </div>
+
+        <p>构造函数就是这三样的赋值，没有第四个字段：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 13-17 行）
+    def __init__(self, name, hierarchy, frames, framerate, operation=None):
+        self.Name = name
+        self.Hierarchy = hierarchy
+        self.Frames = frames  # [num_frames, num_joints, 4, 4]
+        self.Framerate = framerate</code></pre>
+
+        <p>
+            从这个赋值立刻能读出四个派生量（<code>Motion.py:32-46</code>）：
+            帧数取 <code>Frames.shape[0]</code>、骨骼数取 <code>Frames.shape[1]</code>、
+            帧间隔是 <code>1.0 / Framerate</code>、总时长是 <code>(NumFrames - 1) / Framerate</code>。
+            注意最后一个是 <strong>F−1</strong>：5483 帧不是 91.38 秒而是 91.37 秒，
+            因为采样点之间的间隔只有 F−1 段。写「按秒取整段数据」的代码时，这个减一决定了末尾会不会越界。
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 32-46 行）
+    @property
+    def NumFrames(self) -> int:
+        return self.Frames.shape[0]
+
+    @property
+    def NumJoints(self) -> int:
+        return self.Frames.shape[1]
+
+    @property
+    def DeltaTime(self) -> float:
+        return 1.0 / self.Framerate
+
+    @property
+    def TotalTime(self) -> float:
+        return (self.NumFrames - 1) / self.Framerate</code></pre>
+
+        <p>
+            下面这张图回答的问题是：这个数组在内存里怎么摆，以及两种最常用的切片各拿走哪一块。
+            形状顺序是 <code>[帧, 骨, 4, 4]</code>——帧在最外层，所以「取一整段」是连续内存，
+            「取一根骨的时间线」要跨行跳。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 430" role="img" aria-label="形状为 F 乘 J 乘 4 乘 4 的世界矩阵数组的内存布局：最外层是帧，第二层是骨骼，最内层是单个 4×4 齐次矩阵；下方两条箭头分别表示按帧切片得到所有骨骼，和按骨骼切片得到一根骨的时间线">
+                <text x="450" y="24" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">Motion.Frames —— numpy 数组，shape == (F, J, 4, 4)</text>
+
+                <g font-size="12.5">
+                    <rect x="40" y="50" width="150" height="54" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="115" y="74" text-anchor="middle" fill="var(--text-strong)">帧 f = 0</text>
+                    <text x="115" y="92" text-anchor="middle" fill="var(--text-muted)">shape (J, 4, 4)</text>
+
+                    <rect x="200" y="50" width="150" height="54" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="275" y="74" text-anchor="middle" fill="var(--text-strong)">帧 f = 1</text>
+                    <text x="275" y="92" text-anchor="middle" fill="var(--text-muted)">shape (J, 4, 4)</text>
+
+                    <rect x="360" y="50" width="120" height="54" fill="var(--bg-soft)" stroke="var(--border)"/>
+                    <text x="420" y="80" text-anchor="middle" fill="var(--text-muted)">⋯</text>
+
+                    <rect x="490" y="50" width="180" height="54" fill="var(--primary)" fill-opacity="0.18" stroke="var(--primary)"/>
+                    <text x="580" y="74" text-anchor="middle" fill="var(--text-strong)">帧 f = F−1</text>
+                    <text x="580" y="92" text-anchor="middle" fill="var(--text-muted)">最后一帧，不是 F</text>
+
+                    <text x="40" y="126" fill="var(--text-muted)">最外层维度：连续存放，整段采样是一整块内存</text>
+                </g>
+
+                <g font-size="12.5">
+                    <text x="40" y="160" fill="var(--text-strong)" font-weight="bold">把「帧 f = 3」这一格摊开（第二层维度 = 骨骼 j）</text>
+                    <rect x="40" y="172" width="110" height="50" fill="var(--callout-tip-bar)" fill-opacity="0.2" stroke="var(--callout-tip-bar)"/>
+                    <text x="95" y="192" text-anchor="middle" fill="var(--text-strong)">j = 0 根骨</text>
+                    <text x="95" y="210" text-anchor="middle" fill="var(--text-muted)">b_root</text>
+
+                    <rect x="160" y="172" width="110" height="50" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="215" y="192" text-anchor="middle" fill="var(--text-strong)">j = 1</text>
+                    <text x="215" y="210" text-anchor="middle" fill="var(--text-muted)">b_l_upleg</text>
+
+                    <rect x="280" y="172" width="90" height="50" fill="var(--bg-soft)" stroke="var(--border)"/>
+                    <text x="325" y="200" text-anchor="middle" fill="var(--text-muted)">⋯</text>
+
+                    <rect x="380" y="172" width="110" height="50" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="435" y="192" text-anchor="middle" fill="var(--text-strong)">j = J−1</text>
+                    <text x="435" y="210" text-anchor="middle" fill="var(--text-muted)">b_r_wrist</text>
+                </g>
+
+                <g font-size="12.5">
+                    <text x="560" y="160" fill="var(--text-strong)" font-weight="bold">再摊一层：单个 4×4 齐次矩阵</text>
+                    <rect x="560" y="172" width="150" height="110" fill="none" stroke="var(--border)"/>
+                    <rect x="560" y="172" width="112" height="82" fill="var(--primary)" fill-opacity="0.14" stroke="var(--primary)"/>
+                    <rect x="672" y="172" width="38" height="82" fill="var(--callout-warning-bar)" fill-opacity="0.22" stroke="var(--callout-warning-bar)"/>
+                    <rect x="560" y="254" width="150" height="28" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="616" y="212" text-anchor="middle" fill="var(--text-strong)">旋转 R</text>
+                    <text x="616" y="230" text-anchor="middle" fill="var(--text-muted)">3×3 列即轴</text>
+                    <text x="691" y="212" text-anchor="middle" fill="var(--text-strong)">t</text>
+                    <text x="691" y="230" text-anchor="middle" fill="var(--text-muted)">位置</text>
+                    <text x="635" y="272" text-anchor="middle" fill="var(--text-muted)">0 0 0 1（齐次补位）</text>
+                </g>
+
+                <g font-size="12.5">
+                    <text x="40" y="316" fill="var(--text-strong)" font-weight="bold">两种取法，形状完全不同</text>
+                    <rect x="40" y="328" width="400" height="34" fill="var(--bg-soft)" stroke="var(--border)"/>
+                    <text x="52" y="350" fill="var(--text-strong)">Frames[f]　→　[j, 4, 4]　「第 f 帧全身的姿态」</text>
+                    <rect x="40" y="370" width="400" height="34" fill="var(--bg-soft)" stroke="var(--border)"/>
+                    <text x="52" y="392" fill="var(--text-strong)">Frames[:, j]　→　[f, 4, 4]　「第 j 根骨的轨迹」</text>
+
+                    <text x="470" y="336" fill="var(--text-muted)">特征提取（第 12 章）走右边这条路：</text>
+                    <text x="470" y="356" fill="var(--text-muted)">一次取一批时间戳 × 一批骨骼，</text>
+                    <text x="470" y="376" fill="var(--text-muted)">即 GetBoneTransformations 里的</text>
+                    <text x="470" y="396" fill="var(--text-muted)">两次 fancy indexing。</text>
+                </g>
+            </svg>
+            <figcaption>形状顺序「帧在最外层、矩阵在最内层」不是风格选择：它让整段采样连续、让批量维自然落在 <code>...</code> 上，也和第 03 章数学层的批量约定完全对齐</figcaption>
+        </figure>
+
+        <h3>为什么是世界矩阵，不是关节角</h3>
+
+        <p>
+            直觉上「一段舞蹈 = 每个关节在每个时刻转了多少度」，字段更少、更紧凑。
+            这个仓库（以及它继承的 Unity 研究线）选择反过来存<em>结果</em>而不是<em>原因</em>，理由有三条，每条都在代码里能找到对应：
+        </p>
+
+        <ul>
+            <li><strong>距离、速度、接触都是一行代码</strong>。<code>GetBoneVelocities</code> 就是两个位置数组相减除以 <code>DeltaTime</code>（<code>Motion.py:141-157</code>），
+                <code>ContactModule</code> 把这个速度和一个阈值比一下就得到脚是否着地（<code>ContactModule.py:107-119</code>）。
+                如果存的是关节角，这三件事都要先做一遍 FK（正向运动学，forward kinematics）才能问。</li>
+            <li><strong>网络友好</strong>。第 12 章的特征几乎全是「某个骨在根空间里的位置 + 两个朝向向量」，
+                那就是直接读这个数组的 <code>[:, :, :3, 3]</code> 和第 1、2 列，不需要任何链式乘法。</li>
+            <li><strong>批量与插值免费</strong>。<code>Frames</code> 的最内层是矩阵，于是第 03 章的
+                <code>Transform.TransformationTo</code> / <code>GetMirror</code> / <code>Normalize</code> 全部可以一次作用在 F×J 个元素上。</li>
+        </ul>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>表示方式</th><th>每骨每帧</th><th>能直接回答的问题</th><th>代价</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>[F, J, 4, 4]</code> 世界矩阵（本仓库）</td>
+                    <td class="bad">16 个浮点数，严重过参数化</td>
+                    <td class="good">位置、速度、骨长、接触、根空间特征</td>
+                    <td>旋转块会因数值误差失去正交性，需要显式重正交</td>
+                </tr>
+                <tr>
+                    <td>关节角 / 欧拉角 <code>[F, J, 3]</code></td>
+                    <td class="good">3 个数</td>
+                    <td>「这个关节转了多少」</td>
+                    <td class="bad">位置类问题要跑 FK；欧拉角有万向节死锁（gimbal lock）与顺序歧义</td>
+                </tr>
+                <tr>
+                    <td>局部四元数 <code>[F, J, 4]</code></td>
+                    <td class="good">4 个数</td>
+                    <td>紧凑、无死锁、适合插值</td>
+                    <td class="bad">要世界位置仍需 FK；四元数符号双覆盖（q 与 −q 同旋转）让回归目标不连续</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            代价是真代价。第一，16 个数里有 10 个是冗余的（旋转 9 个含 6 个约束、最后一行 4 个恒定）。
+            第二，也是会咬人的那个：任何「平均、插值、镜像」之后，左上 3×3 就不再是合法旋转矩阵了。
+            框架的处置办法是显式重正交（re-orthogonalization），而不是假装问题不存在：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Rotation.py（第 173-175 行）
+def Normalize(tensor):
+    # Option 1
+    return Look(GetAxisZ(tensor), GetAxisY(tensor))</code></pre>
+
+        <p>
+            做法是取前轴和上轴两列、重新正交化、拼回矩阵（<code>Rotation.Look</code>，第 03 章细讲）。
+            注释里被注掉的另两个选项——Option 2 用 SVD、Option 3 走「转四元数再转回来」（第 177-183 行）——说明作者试过更贵的路子。
+            调用点之一在特征管线里：<code>MotionModule.py:96-105</code> 在平滑之后对整个曲线数组做
+            <code>Transform.Normalize(...)</code>，而 <code>Transform.Normalize</code>（<code>Transform.py:181-183</code>）
+            就是「取旋转块、重正交、写回」三行。
+            更能说明问题的是：框架里<em>会破坏正交性的算子从来不带病返回</em>——
+            <code>Transform.Interpolate</code>（<code>Transform.py:175-178</code>）先线性插值、紧接着
+            <code>SetRotation(m, Rotation.Normalize(GetRotation(m)))</code>；
+            <code>Transform.Mean</code>（<code>186-189</code>）对旋转块求均值后同样立刻归一。
+            另一处防御更硬：<code>Skeleton.py:49-52</code> 直接检查父矩阵的秩
+            （<code>np.linalg.matrix_rank(parents) &lt; 4</code>），秩不够就退回单位矩阵并打警告（第 55-61 行会点名是哪几根骨）——
+            因为一个退化的父矩阵会让 <code>TransformationTo</code> 里的求逆产生 NaN。
+        </p>
+
+        <div class="sidebar-note">
+            <p>读这个仓库时有一个判断题很好用：「这个函数是问姿态，还是问运动？」
+            问姿态（某一帧什么样）就取 <code>Frames[f]</code>；问运动（怎么变过去的）就把 <code>Frames</code> 沿帧维做差分。
+            世界矩阵之所以值钱，正因为第二类问题在这里是一行代码而不是一个模块。</p>
+        </div>
+
+        <h2>层级：三张表和一个 <code>None</code></h2>
+
+        <p>
+            有了数组还需要知道「第 j 列是哪根骨头、它的爸是谁」。<code>Hierarchy</code>（层级，hierarchy）
+            只有两个输入字段，其余全部派生：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Hierarchy.py（第 7-21 行）
+    def __init__(self, bone_names, parent_names):
+        self.BoneNames = bone_names
+        self.BoneCount = len(bone_names)
+        self.ParentNames = parent_names
+        self.NameToIndex = {name: i for i, name in enumerate(bone_names)}
+
+        # Convert parent names to parent indices
+        self.ParentIndices = []
+        for parent_name in parent_names:
+            if parent_name is None:
+                self.ParentIndices.append(None)  # Root bone
+            else:
+                parent_idx = self.NameToIndex.get(parent_name)
+                self.ParentIndices.append(parent_idx)</code></pre>
+
+        <p>
+            三个必须记住的事实：<strong>根骨的 <code>ParentIndices</code> 项是 Python 的 <code>None</code></strong>，
+            不是 <code>-1</code>、不是自指；名字查不到时 <code>NameToIndex.get</code> 静默塞进一个 <code>None</code>（下一节会看到它怎么炸）；
+            没有缓存的索引数组，所以 <code>Skeleton</code> 里要自己 <code>np.array(hierarchy.GetParentIndices(), dtype=np.int64)</code>。
+        </p>
+
+        <p>
+            查询入口只有一个 <code>GetBoneIndices</code>，它同时接受名字、下标、以及三者的混合列表，
+            而且<em>保留你给的顺序</em>——这就是第 12 章里「特征顺序由 <code>FULL_BODY_NAMES</code> 列表顺序决定」的机制来源：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Hierarchy.py（第 26-40 行）
+        def Resolve(value):
+            if isinstance(value, int):
+                if not self.IsValidBoneIndex(value):
+                    raise IndexError(f"Bone index {value} is out of range")
+                return value
+            if not isinstance(value, str):
+                raise TypeError("Bone selections must be names, indices, or lists")
+            try:
+                return self.NameToIndex[value]
+            except KeyError as error:
+                raise KeyError(f"Bone '{value}' not found") from error
+
+        if isinstance(names_or_indices, list):
+            return [Resolve(value) for value in names_or_indices]
+        return Resolve(names_or_indices)</code></pre>
+
+        <p>
+            <code>GetParentIndices</code> 多做一件事：给定一组「候选骨」时，它沿祖先链往上找到第一个落在候选集里的骨当父骨。
+            这是<em>选骨重父级</em>（re-parenting）的实现——你在 <code>Definitions.py</code> 里删掉中间若干根脊柱骨时，
+            剩下的骨会自动挂到最近的被保留祖先上：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Hierarchy.py（第 48-60 行）
+        def GetParent(index):
+            if index is None:
+                return None
+
+            parent_index = self.ParentIndices[index]
+            if candidate_indices is None:
+                return index if parent_index is None else parent_index
+
+            while parent_index is not None:
+                if parent_index in candidate_indices:
+                    return parent_index
+                parent_index = self.ParentIndices[parent_index]
+            return index</code></pre>
+
+        <p>
+            <code>GetChainIndices</code> 取的是从 source 到 target 的整条骨链下标（含两端、从 root 侧开始），
+            它是 IK（逆向运动学，inverse kinematics）唯一的层级入口——
+            <code>IK/FABRIK.py:14</code> 用 <code>skeleton.Hierarchy.GetChainIndices(...)</code> 拿到要迭代的骨骼；
+            走不到 source 时抛 <code>ValueError</code>，即「target 不是 source 的后代」。
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Hierarchy.py（第 73-81 行）
+        chain = [target_index]
+        pivot = target_index
+        while pivot != source_index:
+            pivot = self.ParentIndices[pivot]
+            if pivot is None:
+                raise ValueError(f"Bone '{target}' is not a descendant of '{source}'")
+            chain.append(pivot)
+        chain.reverse()
+        return chain</code></pre>
+
+        <p>
+            真实的骨骼命名长这样。Cranberry（仓库自带的两足角色资源包）在
+            <code>Demos/_ASSETS_/Cranberry/Definitions.py</code> 里用一个常量列表固定了骨序，
+            根骨恒在 <code>[0]</code>：
+        </p>
+
+        <p>
+            注意仓库里<strong>同时存在两套骨名体系</strong>，这是复制 demo 代码时最容易撞上的坑：
+            Cranberry 用 <code>b_root</code> / <code>b_l_upleg</code> / <code>body_world</code> 这种带前缀的名字，
+            而 Geno（BVH demo 用的那套资源）用 <code>Hips</code> / <code>LeftUpLeg</code> / <code>LeftToeBase</code> 这种
+            Mixamo 风格的名字（<code>Demos/_ASSETS_/Geno/Definitions.py:3-29</code>），
+            而且那个文件第 2 行把 <code>RootName</code> 整行注释掉了——BVH 层级里根本没有 <code>body_world</code> 这个虚拟根节点。
+            两套名字不能混用：<code>GetBoneIndices</code> 查不到就抛 <code>KeyError: Bone 'b_root' not found</code>。
+            顺带一提，<code>Geno/Definitions.py</code> 的 <code>FULL_BODY_NAMES</code>（第 31 行起）正好是 23 个名字，
+            和后面要看的 <code>WalkingStickLeft_BR.npz</code> 的 <code>NumJoints == 23</code> 严丝合缝；
+            Cranberry 那份是 27 个。这个「列表长度」就是数据文件第二维的定义。
+        </p>
+
+        <p>
+            这两套命名还分别命中 <code>MirrorModule</code> 的不同猜测规则：Cranberry 的 <code>b_l_upleg</code> 系列
+            走 <code>_l_</code>/<code>_r_</code> 那条子串规则，Geno 的 <code>LeftUpLeg</code> 系列走
+            <code>Left</code>/<code>Right</code> 那条——规则表本身在下面「镜像」那一段展开。
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/_ASSETS_/Cranberry/Definitions.py（第 2-3、37-45 行，节选）
+RootName = "body_world"
+HipName = "b_root"
+
+FULL_BODY_NAMES = [
+    HipName,
+    LeftHipName,
+    LeftKneeName,
+    LeftAnkleName,
+    LeftBallName,
+    RightHipName,
+    ...
+]</code></pre>
+
+        <p>
+            「哪一项是根骨」这件事在 demo 里是现场查的，用的正是 <code>None</code> 这个哨兵：
+            <code>Demos/ForwardKinematics/Program.py:25</code> 写
+            <code>root_index = self.Hierarchy.ParentIndices.index(None)</code>。
+            如果你自己写一遍这段而层级用的是 <code>-1</code>，这行会 <code>ValueError: tuple.index(x): x not in tuple</code>。
+        </p>
+
+        <h2>rest pose 与 FK：本章只建立接口</h2>
+
+        <p>
+            <code>Frames</code> 存的是<em>世界</em>矩阵。世界矩阵不能直接生产动画——骨骼会互相穿插，因为它不含「骨长」约束。
+            真正被动画师和 IK 操作的是<em>局部</em>（local）矩阵：相对父骨的位移加旋转。两者的转换就是
+            FK（正向运动学）。这里只给两个接口。
+        </p>
+
+        <p>
+            第一个是 <code>Skeleton.ZeroTransforms</code>（零位变换，也就是 rest pose / bind pose 的局部表达）。
+            它在 <code>Skeleton</code> 构造时算一次，公式是「自己 ÷ 父骨」：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Skeleton.py（第 43-53 行）
+        parent_indices = np.array(hierarchy.GetParentIndices(), dtype=np.int64)
+        sources = self.Transforms.copy()
+        parents = self.Transforms[parent_indices].copy()
+        root_mask = np.array(
+            [parent_index is None for parent_index in hierarchy.ParentIndices]
+        )
+        singular_mask = np.linalg.matrix_rank(parents) &lt; 4
+        fallback_mask = root_mask | singular_mask
+        sources[fallback_mask] = Transform.Identity()
+        parents[fallback_mask] = Transform.Identity()
+        self.ZeroTransforms = Transform.TransformationTo(sources, parents)</code></pre>
+
+        <p>
+            注意 <code>GetParentIndices()</code> 不传候选时<strong>根骨返回自己的下标</strong>（上一节那段代码的第 54 行），
+            所以 <code>parents[root]</code> 拿到的其实是根骨自己，除法结果自然是单位矩阵；
+            上面的 <code>root_mask</code> 是第二重保险，和「父矩阵奇异」共用同一条 identity 回退路径（<code>Skeleton.py:55-61</code> 会打印警告点名是哪几根骨）。
+        </p>
+
+        <p>第二个是 <code>ComputeFK</code>，局部 → 世界的递推。核心只有四行，其余是批量形状检查：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Skeleton.py（第 102-114 行，ComputeFK 内的递归，节选）
+        def ComputeTransform(index):
+            transform = global_transforms[index]
+            if transform is not None:
+                return transform
+            if index in visiting:
+                raise ValueError(f"Hierarchy contains a cycle at bone index {index}")
+
+            visiting.add(index)
+            parent_index = self.Hierarchy.ParentIndices[index]
+            parent = root if parent_index is None else ComputeTransform(parent_index)
+            transform = Transform.TransformationFrom(
+                local_transforms[..., index, :, :], parent
+            )</code></pre>
+
+        <p>
+            三件事值得注意：<strong>根骨挂的是 <code>self.Root</code>（或调用时传入的 root），不是世界原点</strong>——
+            这就是「角色在世界里被搬来搬去但动作不变」的实现位置；
+            记忆化（<code>global_transforms</code> 缓存 + <code>visiting</code> 环检测）让一棵深链只走一遍；
+            批量维 <code>...</code> 允许一次算 F 帧：<code>Demos/ForwardKinematics/Program.py:80</code>
+            就是 <code>pose = self.Actor.Skeleton.ComputeFK(local_transforms, root=self.Root)</code>，
+            把滑块叠出来的关节角加上绑定位 <code>BindLocalTransforms</code>（第 27 行，直接抄 <code>ZeroTransforms</code>）一次算成世界姿态。
+        </p>
+
+        <div class="callout callout-info">
+            <strong>本章不展开 FK</strong>。批量广播形状、可微 FK、以及 <code>ComputeFK</code> 与
+            <code>RestoreZeroTransforms</code> / <code>RestoreBoneLengths</code>（<code>Skeleton.py:216-285</code>）
+            这套「把被网络改坏的骨骼拉回合法骨长」的机制，是第 05 章的主题。
+            这一章你只需要接受一个区分：<strong>局部矩阵是可控量，世界矩阵是可观测量；磁盘上的动捕存后者，训练特征读后者，运行时写前者再由 FK 变回后者。</strong>
+        </div>
+
+        <p>
+            骨长这件事有个很小的实现，看完它你就明白为什么「世界矩阵」数组能直接回答几何问题：
+            <code>Skeleton.GetDefaultBoneLengths</code>（<code>Skeleton.py:253-256</code>）
+            取 <code>ZeroTransforms</code> 的位置列再算模长——绑定位里父骨到子骨的距离就是骨长，一行都不用 FK。
+        </p>
+
+        <h2>落盘格式：npz 的七个字段</h2>
+
+        <p>
+            内存里是 <code>[F, J, 4, 4]</code>，磁盘上不是。<code>SaveToNPZ</code> 在写之前做了一次降维——
+            矩阵拆成「位置 3 列 + 四元数 4 列」，因为压缩后的 <code>float32</code> 存 16 个数太浪费：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 221-235 行）
+        frames = self.GetBoneTransformations()
+        positions = Transform.GetPosition(frames)
+        rotations = Transform.GetRotation(frames)
+        quaternions = Quaternion.FromMatrix(rotations)
+
+        np.savez_compressed(
+            absolute_path,
+            name=self.Name,
+            framerate=self.Framerate,
+            positions=positions,
+            quaternions=quaternions,
+            bone_names=self.Hierarchy.BoneNames,
+            parent_names=self.Hierarchy.ParentNames,
+            parent_indices=self.Hierarchy.ParentIndices,
+        )</code></pre>
+
+        <p>
+            第一行那句 <code>self.GetBoneTransformations()</code>（不传参数）不是取整段数组的副本，
+            它走的是「按时间戳采样」那条路，顺带把 <code>self.Scale</code> 应用掉（<code>Motion.py:118-119</code>）——
+            所以缩放过的数据落盘时已经被烘进位置里，读回来不会再乘一次。
+        </p>
+
+        <p>
+            下面这张表是我直接解开仓库里 <code>Demos/MotionImport/BVH/WalkingStickLeft_BR.npz</code>
+            的 zip 成员、读每个 <code>.npy</code> 头部得到的，不是文档抄来的：
+        </p>
+
+        <table>
+            <thead>
+                <tr><th>字段</th><th>dtype</th><th>shape</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>name</code></td><td><code>&lt;U19</code></td><td><code>()</code></td><td>文件stem，<code>WalkingStickLeft_BR</code></td></tr>
+                <tr><td><code>framerate</code></td><td><code>&lt;f8</code></td><td><code>()</code></td><td>实测量值 <code>59.998800023999515</code></td></tr>
+                <tr><td><code>positions</code></td><td><code>&lt;f4</code></td><td><code>(5483, 23, 3)</code></td><td>世界位置，单位米</td></tr>
+                <tr><td><code>quaternions</code></td><td><code>&lt;f4</code></td><td><code>(5483, 23, 4)</code></td><td>世界旋转，<code>(x, y, z, w)</code></td></tr>
+                <tr><td><code>bone_names</code></td><td><code>&lt;U13</code></td><td><code>(23,)</code></td><td>实测内容：<code>Hips, LeftUpLeg, LeftLeg, LeftFoot, LeftToeBase, RightUpLeg, ... RightShoulder, RightArm, RightForeArm, RightHand</code>（BVH 原始命名，<em>不是</em> Cranberry 那套 <code>b_root</code>）</td></tr>
+                <tr><td><code>parent_names</code></td><td><code>|O</code></td><td><code>(23,)</code></td><td><strong>object 数组</strong>——pickle 流里第一项就是 <code>None</code> 操作码（根骨没有父），后面才是 <code>'Hips'</code>、<code>'LeftUpLeg'</code>…</td></tr>
+                <tr><td><code>parent_indices</code></td><td><code>&lt;i4</code></td><td><code>(23,)</code></td><td>这份历史产物里根骨写 <code>-1</code>；当前代码保存的是含 <code>None</code> 的列表</td></tr>
+            </tbody>
+        </table>
+
+        <p>读取端只重建三样东西，四元数一进内存就变回矩阵：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 265-276 行）
+        with np.load(absolute_path, allow_pickle=True) as data:
+            hierarchy = Hierarchy(
+                bone_names=data["bone_names"].tolist(),
+                parent_names=data["parent_names"].tolist(),
+            )
+
+            positions = Tensor.Create(data["positions"])  # [NumFrames, NumJoints, 3]
+            quaternions = Tensor.Create(
+                data["quaternions"]
+            )  # [NumFrames, NumJoints, 4]
+
+            frames = Transform.TR(positions, Quaternion.ToMatrix(quaternions))</code></pre>
+
+        <p>
+            两个必须核对清楚的细节。<strong>一，层级是从 <code>parent_names</code> 重建的，
+            <code>parent_indices</code> 字段读回来根本没人用</strong>（对比 <code>Motion.py:266-269</code> 与 <code>234</code>）——
+            它是写给「外部工具」看的，不是往返通道。<strong>二，四元数是 <code>(x, y, z, w)</code>，<code>w</code> 在最后一位</strong>，
+            这一点由 <code>ToMatrix</code> 的实现钉死：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Quaternion.py（第 101-105 行）
+def ToMatrix(q):
+    q = Normalize(q)
+
+    # Storage layout is [x, y, z, w]; unpack as (w, x, y, z).
+    q0, q1, q2, q3 = q[..., 3], q[..., 0], q[..., 1], q[..., 2]</code></pre>
+
+        <div class="callout callout-danger">
+            <strong>症状</strong>：换成自己写的 npz，或者从旧脚本导出的 npz，
+            <code>Motion.LoadFromNPZ</code> 抛 <code>ValueError: Unable to load arrays with dtype=object</code>（或类似提示）。<br>
+            <strong>原因</strong>：<code>parent_names</code> 里混了 <code>None</code> 和字符串，numpy 只能把它存成 object 数组（上表的 <code>|O</code>），
+            而 object 数组的序列化就是 pickle。<code>allow_pickle=True</code>（<code>Motion.py:265</code>）
+            正是为这个字段开的口子——<code>bone_names</code> 和 <code>positions</code> 都不需要。<br>
+            <strong>怎么办</strong>：把它当安全边界看。<code>np.load(..., allow_pickle=True)</code> 会执行文件里的任意 Python 对象重建逻辑，
+            等价于 <code>pickle.load</code>。只加载你自己或你信任的转换管线产出的 npz；
+            网上下载的动捕包请先用 <code>zipfile</code> 打开看成员名，再决定要不要喂给 <code>LoadFromNPZ</code>。
+            <code>Dataset</code>（<code>Animation/Dataset.py:24-37</code>）会 <code>os.walk</code> 整个目录、
+            对每个 <code>.npz</code> 无条件调用 <code>LoadFromNPZ</code>，指错目录就是把整棵子树当代码执行。
+        </div>
+
+        <p>
+            帧率值得单独说一句，因为 <code>59.998800023999515</code> 这个数会一路传到特征里。
+            BVH 侧的推导只有一行倒数：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/BVHImporter.py（第 166-168 行、第 63 行）
+            fmatch = re.match(r"\s*Frame Time:\s+([\d\.eE\+\-]+)", line)
+            if fmatch:
+                framerate = float(fmatch.group(1))
+            ...
+        self._framerate = 1.0 / framerate          # 第 63 行</code></pre>
+
+        <p>
+            那个 BVH 文件头写的是 <code>Frame Time: 0.016667</code>，倒数就是 59.9988。
+            GLB 侧则更绕，它不看 keyframe 间隔而是反推总时长（<code>GLBImporter.py:466</code>）：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/GLBImporter.py（第 462-466 行）
+        accessor_input = self._glb.accessors[glb_anim.samplers[0].input]
+        timestamps = parse_from_accessor(accessor_input, self._glb)
+        num_nodes = len(self._nodes)
+        num_frames = len(timestamps)
+        framerate = float((num_frames - 1) / timestamps[-1])</code></pre>
+
+        <p>
+            于是「60 fps 的数据」在这里从来不是 <code>60.0</code>。写测试时不要断言帧率相等，
+            要么 <code>math.isclose</code> 带容差，要么直接测 <code>TotalTime</code> 和帧数。
+        </p>
+
+        <h2>按时间取帧：<code>round(t × fps)</code> 的语义、边界与形状</h2>
+
+        <p>这张图回答的问题是：给一个秒数，为什么落到的帧号不一定等于你心算的结果，以及边界之外会发生什么。</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 300" role="img" aria-label="时间轴到帧号的映射：秒数乘以帧率后四舍五入并夹在 0 与 F−1 之间，左侧超出范围被夹到第 0 帧，右侧超出被夹到最后一帧；中间标出 np.round 的银行家舍入使得半格落向偶数帧">
+                <text x="450" y="24" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">GetFrameIndices：index = clip(round(t × Framerate), 0, NumFrames − 1)</text>
+
+                <line x1="60" y1="170" x2="840" y2="170" stroke="var(--border)" stroke-width="2"/>
+                <g font-size="12">
+                    <line x1="120" y1="160" x2="120" y2="180" stroke="var(--text-muted)"/>
+                    <text x="120" y="200" text-anchor="middle" fill="var(--text-muted)">f0</text>
+                    <line x1="240" y1="160" x2="240" y2="180" stroke="var(--text-muted)"/>
+                    <text x="240" y="200" text-anchor="middle" fill="var(--text-muted)">f1</text>
+                    <line x1="360" y1="160" x2="360" y2="180" stroke="var(--text-muted)"/>
+                    <text x="360" y="200" text-anchor="middle" fill="var(--text-muted)">f2</text>
+                    <line x1="480" y1="160" x2="480" y2="180" stroke="var(--text-muted)"/>
+                    <text x="480" y="200" text-anchor="middle" fill="var(--text-muted)">f3</text>
+                    <line x1="600" y1="160" x2="600" y2="180" stroke="var(--text-muted)"/>
+                    <text x="600" y="200" text-anchor="middle" fill="var(--text-muted)">f4</text>
+                    <line x1="720" y1="160" x2="720" y2="180" stroke="var(--text-muted)"/>
+                    <text x="720" y="200" text-anchor="middle" fill="var(--text-muted)">f5</text>
+                </g>
+
+                <g font-size="12.5">
+                    <rect x="60" y="212" width="60" height="46" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="90" y="230" text-anchor="middle" fill="var(--text-strong)">t &lt; 0</text>
+                    <text x="90" y="248" text-anchor="middle" fill="var(--text-muted)">→ clip 到 0</text>
+
+                    <rect x="780" y="212" width="60" height="46" fill="var(--bg-muted)" stroke="var(--border)"/>
+                    <text x="810" y="230" text-anchor="middle" fill="var(--text-strong)">t &gt; T</text>
+                    <text x="810" y="248" text-anchor="middle" fill="var(--text-muted)">→ clip 到 F−1</text>
+                </g>
+
+                <g font-size="12.5">
+                    <circle cx="300" cy="170" r="6" fill="var(--callout-warning-bar)"/>
+                    <text x="300" y="140" text-anchor="middle" fill="var(--text-strong)">t = 1.5 / fps</text>
+                    <text x="300" y="124" text-anchor="middle" fill="var(--text-muted)">正中间：np.round 是「四舍六入五成双」，落到 f2 而不是 f1</text>
+
+                    <circle cx="660" cy="170" r="6" fill="var(--primary)"/>
+                    <text x="660" y="140" text-anchor="middle" fill="var(--text-strong)">t = TotalTime = (F−1)/fps</text>
+                    <text x="660" y="124" text-anchor="middle" fill="var(--text-muted)">乘回 fps 得 5482.0，正好等于最后一帧号</text>
+                </g>
+
+                <text x="60" y="70" fill="var(--text-muted)" font-size="12.5">时间戳先经过 Tensor.Create，被强制成 float32（Tensor.py:129-136）；</text>
+                <text x="60" y="90" fill="var(--text-muted)" font-size="12.5">因此 t × Framerate 的乘积本身带量化误差，「刚好半格」这种情况在真实数据里几乎不会出现，但值得知道规则。</text>
+                <text x="60" y="284" fill="var(--text-muted)" font-size="12.5">超出范围是「夹住」不是「取模」，也不是「回绕」——所以 demo 里循环播放必须自己写 Time.TotalTime % Motion.TotalTime。</text>
+            </svg>
+            <figcaption>把越界处理成「停在首/末帧」而不是报错，是为了让网络采样窗口（第 12 章）可以随意问 t ± 0.5 s 而不用到处判边界</figcaption>
+        </figure>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 69-76 行）
+    def GetFrameIndices(self, timestamps=None):
+        if timestamps is None:
+            timestamps = Tensor.LinSpace(0, self.TotalTime, self.NumFrames)
+        timestamps = Tensor.Create(timestamps)
+        indices = Tensor.Clamp(
+            Tensor.Round(timestamps * self.Framerate), 0, self.NumFrames - 1
+        )
+        return Tensor.ToInt(indices)</code></pre>
+
+        <p>
+            两个细节藏在被调用的函数里。<code>Tensor.Create</code>（<code>Tensor.py:129-136</code>）
+            把任何输入变成 <code>np.float32</code> 数组，单个 Python <code>float</code> 会被包成 <em>长度为 1 的数组</em>；
+            <code>Tensor.Round</code>（<code>Tensor.py:506-509</code>）就是 <code>np.round</code>，
+            也就是 numpy 的「四舍六入五成双」（banker's rounding，向偶数舍入），不是「逢五进一」。
+            <code>ToInt</code> 是 <code>astype(np.int32)</code>，直接截断已经取整的结果，安全。
+        </p>
+
+        <p>
+            取帧之后就是花式索引（fancy indexing），一次搞定「时间 × 骨骼」两个维度的选择。
+            <code>GetBoneTransformations</code> 的开头留着作者自己写的一条 TODO 性质注释，值得原文引用：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 88-94 行，含第 91 行作者注释原文）
+    def GetBoneTransformations(
+        self, timestamps=None, bone_names_or_indices=None, mirrored=False
+    ):
+        # This fails if only one (float) timestamp is given because only one (int) frame_indices is returned. The rest of the function works tho. Expected?
+        # if len(frame_indices) == 0 or len(bone_indices) == 0:
+        #     print("Failed sampling bone transformations because frame specifications were invalid")
+        #     return None</code></pre>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 107-123 行，节选）
+        frame_indices = self.GetFrameIndices(timestamps)
+        bone_indices = self.Hierarchy.GetBoneIndices(bone_names_or_indices)
+
+        transformations = (
+            self.Frames[frame_indices.flatten()][:, bone_indices]
+            if not mirrored
+            else self.MirrorModule.GetBoneTransformations(
+                frame_indices.flatten(), bone_indices
+            )
+        )
+        ...
+        transformations = transformations.reshape(
+            frame_indices.shape + transformations.shape[1:]
+        )</code></pre>
+
+        <p>
+            把这两段合起来读：那条注释说的「只给一个 float 时只返回一个 int」是早期直接
+            <code>self.Frames[frame_indices]</code> 的写法留下的问题（标量索引会把帧维吃掉）。
+            现在靠 <code>.flatten()</code> 先把索引强制成一维、再用最后一行的
+            <code>reshape(frame_indices.shape + ...)</code> 把形状还原。
+            也就是说：<strong>返回形状由你传进 <code>timestamps</code> 的东西的<em>形状</em>决定</strong>。
+            传 Python <code>float</code> 得到 <code>(1, J, 4, 4)</code>（<code>Create</code> 把标量包成长度 1 的数组）；
+            传名字列表得到 <code>(F, len(names), 4, 4)</code>；
+            而如果你传的是一个 <code>np.float32</code> 标量（<code>isinstance(np.float32(...), float)</code> 为假，走 <code>else</code> 分支），
+            还原目标形状是 <code>()</code>，帧维就此消失。第 6 个陷阱会给你一个可复现的检查动作。
+        </p>
+
+        <p><code>mirrored=True</code> 那条分支的「降级」行为也必须知道：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 96-105 行）
+        if mirrored:
+            if self.MirrorModule is None:
+                from ai4animation.Animation.MirrorModule import MirrorModule
+
+                self.MirrorModule = self.GetModule(MirrorModule)
+                if self.MirrorModule is None:
+                    print("Warning: Mirror module not found. Skipping mirroring.")
+                    return self.GetBoneTransformations(
+                        timestamps, bone_names_or_indices, False
+                    )</code></pre>
+
+        <p>
+            镜像数据不是预先存好的副本，而是查询时现算，逻辑在
+            <code>MirrorModule.GetBoneTransformations</code>（<code>MirrorModule.py:52-58</code>）：
+            先用对称表 <code>self.Symmetry</code> 把骨骼下标换成左右对侧，再对取出的矩阵做反射
+            （<code>Transform.GetMirror</code>），最后右乘一个每骨的补偿旋转——注意它取的是
+            <code>self.Delta[:, sym_bone_indices]</code>，也就是<em>对侧那根骨</em>的补偿角（第 44 行构造 <code>Delta</code>
+            时已经用 <code>correctives[self.Symmetry]</code> 换过一次序）。
+            对称表是<em>靠骨名猜</em>出来的：先试 <code>_SYMMETRY_SUBSTRINGS</code> 的三组子串替换
+            <code>("_l_", "_r_")</code>、<code>("_left_", "_right_")</code>、<code>("Left", "Right")</code>
+            （第 90-94 行），再试 <code>_SYMMETRY_PREFIXES</code> 的一组前缀替换 <code>("l_", "r_")</code>（第 97-100 行），
+            两者都对每根骨正反各试一遍。
+        </p>
+
+        <div class="callout callout-warning">
+            <strong>两个静默失败点</strong>：
+            <ul>
+                <li><code>mirrored=True</code> 但这段 motion 没 <code>AddModule(MirrorModule)</code> 时，
+                    只打一行 warning 就返回<strong>未镜像</strong>的数据（上面第 101-105 行）。训练里这会表现为
+                    「镜像增强好像生效了又好像没生效」，损失曲线完全看不出来。检查办法：
+                    <code>len(motion.Modules)</code>，或直接 <code>motion.GetModule(MirrorModule)</code> 看是不是 <code>None</code>。</li>
+                <li>骨名不符合上面那四组替换模式时（比如 <code>L_Hip</code> / <code>R_Hip</code>：大写 <code>L_</code>
+                    不匹配小写前缀 <code>("l_", "r_")</code>，也找不到 <code>_l_</code> 子串），
+                    <code>DetectSymmetry</code> 会让这根骨的对称项指向<strong>它自己</strong>（<code>MirrorModule.py:110</code>），
+                    于是镜像结果里这根骨没被翻；而且唯一那句提示是<em>被注释掉的 print</em>（第 130 行），运行时什么都不会说。
+                    四足或机械骨骼无所谓，两足就同手同脚了。一行自检：
+                    <pre><code class="language-python"># 自检：对称表是否真的建立起来（MirrorModule.py:32 的 self.Symmetry）
+mm = motion.GetModule(MirrorModule)
+print(list(mm.Symmetry))                       # 若与 range(NumJoints) 相同，则左右完全没配对
+print(motion.Hierarchy.BoneNames[0], mm.Symmetry[0])</code></pre>
+                </li>
+            </ul>
+        </div>
+
+        <p>
+            速度是有限差分（finite difference），实现里两端各有不同的偏置：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 144-157 行）
+        timestamps = (
+            Tensor.LinSpace(0, self.TotalTime, self.NumFrames)
+            if timestamps is None
+            else timestamps
+        )
+        t_previous = Tensor.Clamp(
+            timestamps - self.DeltaTime, 0.0, self.TotalTime - self.DeltaTime
+        )
+        t_current = Tensor.Clamp(timestamps, self.DeltaTime, self.TotalTime)
+        pos_previous = self.GetBonePositions(
+            t_previous, bone_names_or_indices, mirrored
+        )
+        pos_current = self.GetBonePositions(t_current, bone_names_or_indices, mirrored)
+        return (pos_current - pos_previous) / self.DeltaTime</code></pre>
+
+        <p>
+            中间帧是后向差分 <code>(p(t) − p(t−dt))/dt</code>；<code>t = 0</code> 时两个 clamp 把区间翻过来，
+            变成前向差分 <code>(p(dt) − p(0))/dt</code>。数量上确实还是 F 个值，一个不少，
+            但<strong>端点的那个速度属于另一个语义区间</strong>：第 0 帧的速度描述「0→1 这一段」，
+            第 k 帧（k ≥ 1）的速度描述「k−1→k 这一段」。
+            如果你的损失按帧对齐地拿位置减速度做比较，这两端的对齐关系是错的。
+            另一个极端：<code>F == 1</code> 时 <code>TotalTime == 0</code>，两个 clamp 的上下界互相穿过，
+            差分恒为 0——单帧动捕的速度永远是零，别指望它当特征。
+        </p>
+
+        <p>
+            这两个函数合起来就把「世界矩阵」的优势兑现成了训练标签。接触判定就是速度阈值：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Animation/ContactModule.py（第 107-119 行）
+    def GetContacts(self, timestamps, mirrored):
+        velocities = self.Motion.GetBoneVelocities(
+            timestamps, self.BoneIndices, mirrored
+        )
+        velocities = Tensor.Norm(velocities, keepDim=False)
+        if self.Proportional:
+            lengths = self.Motion.GetBoneLengths(
+                timestamps=timestamps, mirrored=mirrored
+            )
+            scales = Tensor.Sum(lengths, axis=-2, keepDim=False)
+        else:
+            scales = 1
+        return velocities &lt; (self.VelocityThresholds * scales)</code></pre>
+
+        <p>
+            <code>Proportional</code> 这个开关解释了一个很实际的问题：为什么狗数据集的接触阈值不能照抄人的。
+            打开它之后阈值乘上「全身骨长之和」，于是阈值单位从「米/秒」变成「每秒多少个身长」，
+            不同体型可以共用一组数字。
+        </p>
+
+        <p>
+            下面这张图用仓库里那份真实数据画了两个量：<code>Hips</code>（这份 npz 的根骨，骨名列表的第 0 号）
+            在世界里的 Y 高度、以及它的三维合成速度。数据是我逐字节解出那个 npz 的 <code>positions</code> 数组、
+            按 60 帧为一步取值（也就是约 1.0000 秒一格——注意每格比 1 秒长了 0.00002 秒，因为帧率不是整数 60）得到的，
+            不是示意图。
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="hip-spec" style="height:380px">
+                <div class="chart-fallback">
+                    Hips（这份 npz 的根骨）在世界里的 Y 高度（m）与一阶差分速度（m/s），按约 1 秒一格采样共 92 个点，
+                    逐字节解出 positions 数组得到，不是示意图：高度稳定在 0.83 m 上下，速度在 0.06 到 1 m/s 之间起伏。
+                </div>
+            </div>
+            <script type="application/json" id="hip-spec">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 58, "right": 58, "top": 44, "bottom": 40 },
+                "xAxis": { "type": "category", "name": "秒", "data": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0, 35.0, 36.0, 37.0, 38.0, 39.0, 40.0, 41.0, 42.0, 43.0, 44.0, 45.0, 46.0, 47.0, 48.0, 49.0, 50.0, 51.0, 52.0, 53.0, 54.0, 55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.0, 63.0, 64.0, 65.0, 66.0, 67.0, 68.0, 69.0, 70.0, 71.0, 72.0, 73.0, 74.0, 75.0, 76.0, 77.0, 78.0, 79.0, 80.0, 81.0, 82.0, 83.0, 84.0, 85.0, 86.0, 87.0, 88.0, 89.0, 90.0, 91.0] },
+                "yAxis": [
+                    { "type": "value", "name": "高度 m", "min": 0.78, "max": 0.9 },
+                    { "type": "value", "name": "速度 m/s", "min": 0, "max": 1.8 }
+                ],
+                "series": [
+                    { "name": "Hips 世界 Y 高度", "type": "line", "smooth": true, "showSymbol": false,
+                      "data": [0.853, 0.848, 0.849, 0.828, 0.853, 0.849, 0.852, 0.853, 0.847, 0.853, 0.816, 0.823, 0.822, 0.828, 0.831, 0.823, 0.824, 0.832, 0.834, 0.827, 0.853, 0.868, 0.849, 0.873, 0.853, 0.857, 0.843, 0.833, 0.83, 0.828, 0.834, 0.848, 0.838, 0.837, 0.85, 0.848, 0.864, 0.833, 0.835, 0.828, 0.827, 0.833, 0.838, 0.864, 0.86, 0.811, 0.822, 0.826, 0.846, 0.854, 0.868, 0.862, 0.827, 0.846, 0.842, 0.837, 0.836, 0.835, 0.835, 0.828, 0.806, 0.835, 0.845, 0.853, 0.83, 0.838, 0.85, 0.825, 0.841, 0.852, 0.855, 0.849, 0.847, 0.852, 0.844, 0.863, 0.867, 0.869, 0.835, 0.831, 0.83, 0.848, 0.859, 0.873, 0.833, 0.836, 0.856, 0.844, 0.844, 0.84, 0.857, 0.858] },
+                    { "name": "Hips 速度（一阶差分）", "type": "line", "yAxisIndex": 1, "smooth": true, "showSymbol": false,
+                      "data": [0.059, 0.367, 0.597, 0.965, 0.465, 0.23, 0.06, 0.048, 0.016, 0.184, 1.18, 0.795, 0.837, 1.211, 1.091, 0.872, 0.891, 0.926, 0.946, 1.332, 1.212, 1.556, 0.305, 1.31, 1.123, 1.355, 0.992, 0.994, 1.055, 0.851, 1.272, 1.332, 1.037, 1.057, 1.082, 1.398, 1.455, 0.592, 0.984, 0.842, 1.23, 1.161, 1.071, 1.436, 1.194, 1.011, 0.925, 1.167, 1.177, 1.337, 1.115, 1.324, 1.135, 0.641, 0.892, 1.168, 1.125, 1.084, 1.07, 1.142, 0.544, 1.078, 0.373, 0.087, 1.087, 0.623, 0.05, 0.968, 0.881, 0.028, 0.647, 1.194, 1.137, 0.091, 0.678, 1.007, 1.152, 1.119, 1.026, 0.606, 1.051, 1.081, 1.139, 1.159, 1.094, 0.436, 0.038, 0.245, 0.811, 0.61, 0.326, 0.074] }
+                ]
+            }
+            </script>
+            <figcaption>同一根骨、同一段数据：91.37 秒里根骨高度起伏不到 12 cm（逐帧 min/max 为 0.781 / 0.899 m），而水平位移在 X 方向跨 2.79 m、Z 方向跨 3.98 m——角色是在几米见方的范围内来回走。速度曲线有明显的「慢速移动 → 静止 → 行走 → 停下」四段结构，高度曲线却看不出这四段。特征的物理意义来自差分，这一点在第 12 章会变成具体的维度表</figcaption>
+        </figure>
+
+        <h2>导入管线：从 GLB / BVH / FBX 到 <code>Frames</code></h2>
+
+        <p>
+            下图回答的问题是：一条数据从文件到能 <code>GetBoneTransformations</code> 的 Motion 对象，中间经过哪几个模块，
+            以及同一份文件如何在「模型（rest pose）」和「动作（世界矩阵）」两条路上分岔。
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A1["GLB / GLTF<br/>pygltflib"] --> B1["GLBImporter.GLB"]
+    A2["BVH<br/>正则解析文本"] --> B2["BVHImporter.BVH"]
+    A3["FBX<br/>Autodesk SDK"] --> B3["FBXImporter.FBX"]
+
+    A1 --> C["skinds / joints<br/>= rest pose"]
+    C --> D["Actor 组件<br/>Skeleton.ZeroTransforms"]
+
+    B1 --> E["node 局部矩阵"]
+    B2 --> E
+    B3 --> E
+    E --> F["逐节点前缀乘<br/>= 世界矩阵"]
+    F --> G["Motion.Frames<br/>[F, J, 4, 4]"]
+    G --> H["SaveToNPZ<br/>positions + quaternions"]
+    H --> I["Dataset / LoadFromNPZ"]
+    I --> J["Demos：Actor、MotionEditor<br/>Locomotion、Authoring"]
+    G --> J
+</pre>
+            <figcaption>注意 rest pose 那条支路只服务于「渲染和 IK」，动捕数组本身是自洽的：它已经含了骨长和朝向，不需要 rest pose 就能被查询</figcaption>
+        </figure>
+
+        <h3>GLB：rest pose 来自 skin，动画来自第一个 animation</h3>
+
+        <p>
+            <code>GLBImporter</code> 把节点树摊平后做一次前缀乘，得到的就是绑定位（T-pose / A-pose）的世界矩阵：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/GLBImporter.py（第 425-435 行，节选）
+    @cached_property
+    def _nodeGlobalMatrices(self):
+        # FK on nodes
+        global_matrices = np.zeros((len(self._nodes), 4, 4))
+        for node_idx, node in enumerate(self._nodes):
+            global_matrices[node_idx] = (
+                node.LocalMatrix
+                if node.Parent is None
+                else Transform.Multiply(global_matrices[node.Parent], node.LocalMatrix)
+            )
+        return global_matrices</code></pre>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/GLBImporter.py（第 437-449 行）
+    @cached_property
+    def JointNames(self) -> List[str]:
+        return [self._nodeNames[joint_idx] or None for joint_idx in self.Skin.Joints]
+
+    @cached_property
+    def JointParents(self) -> List[str]:
+        return [
+            self._nodeParentNames[joint_idx] or None for joint_idx in self.Skin.Joints
+        ]
+
+    @cached_property
+    def JointMatrices(self):
+        return self._nodeGlobalMatrices[self.Skin.Joints]</code></pre>
+
+        <p>
+            这三个属性就是 <code>Actor.Start</code> 拿来建骨骼的那三样
+            （<code>Components/Actor.py:38-49</code>：三元组喂给 <code>CreateEntities</code>，
+            后者在第 180 行一次性调用 <code>AssignZeroPose(names, transforms, self.Entity)</code> 把绑定位写进场景实体；
+            第 48-49 行还有一次，只在「同时给了外部层级且模型存在」时用模型自己的绑定位覆盖回去）。
+            换句话说：<strong>模型文件负责 rest pose，动画数据负责时间序列</strong>，两者在 Actor 里会合。
+        </p>
+
+        <p>
+            顺便看一眼那个 <code>None</code> 哨兵在场景树里的下游效果：<code>CreateEntities</code> 第 174-177 行用
+            <code>self.NameToEntity.get(parent_name)</code> 找父实体，根骨的 <code>parent_name</code> 是 <code>None</code>，
+            查表得到 <code>None</code>，于是<em>不做</em> <code>SetParent</code>——它自然挂在 Actor 自身的实体下面。
+            同一个「没有爸爸」的语义，从磁盘一路贯穿到场景层级，没有第二种编码。
+        </p>
+
+        <p>动画通道只取第一个：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/GLBImporter.py（第 452-458 行）
+    @cached_property
+    def _animations(self) -> List[Animation]:
+        if len(self._glb.animations) == 0:  # no animation
+            print("No animation found in " + self._path)
+            return []
+
+        animations: List[Animation] = []
+        glb_anim = self._glb.animations[0]  # only handles first animation for now</code></pre>
+
+        <p>
+            局部矩阵建好以后，再一次前缀乘把整段动画变成世界矩阵（<code>GLBImporter.py:554-563</code>），
+            然后 <code>LoadMotion</code> 决定「全节点」还是「按你给的骨名重选骨骼」：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/GLBImporter.py（第 579-596 行，节选）
+    def LoadMotion(self, names=None, operation=None):
+        anim = self._animations[0]
+        if names is None:
+            hierarchy = Hierarchy(self._nodeNames, self._nodeParentNames)
+            frames = anim.GlobalTransformations
+        else:
+            parents = [self.FindParent(name, names) for name in names]
+            parentNames = [
+                parent.Name if parent is not None else None for parent in parents
+            ]
+            hierarchy = Hierarchy(names, parentNames)
+            ...
+            frames = anim.GlobalTransformations[:, indices]</code></pre>
+
+        <p>
+            <code>names=</code> 这个参数做两件事，缺一不可：<strong>重选列</strong>（把 <code>[:, indices]</code> 裁成新骨序）
+            和<strong>重父级</strong>（<code>FindParent</code> 沿祖先链找第一个也被保留的骨当父骨，见 <code>GLBImporter.py:568-577</code>）。
+            这就是 <code>Demos/MotionImport/GLB/Program.py:21</code> 那句
+            <code>Motion.LoadFromGLB(self.Path, names=Definitions.FULL_BODY_NAMES)</code> 的真实含义：
+            cranberry.glb 的节点树有几十根骨（含 twist、face、End Site），demo 只要 27 根可用的。
+        </p>
+
+        <h3>BVH：文本正则 + 欧拉角顺序 + 厘米</h3>
+
+        <p>BVH（BioVision Hierarchy，一种纯文本的动捕格式）没有矩阵，只有欧拉角曲线：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/BVHImporter.py（第 11-27 行，节选）
+channelmap = {"Xrotation": "x", "Yrotation": "y", "Zrotation": "z"}
+
+def _euler_to_rotation_matrix(angles, order):
+    angles = Tensor.Create(angles)
+    axis_to_rotation = {
+        "x": Rotation.RotationX,
+        "y": Rotation.RotationY,
+        "z": Rotation.RotationZ,
+    }
+    r0 = axis_to_rotation[order[0]](angles[..., 0])
+    r1 = axis_to_rotation[order[1]](angles[..., 1])
+    r2 = axis_to_rotation[order[2]](angles[..., 2])
+    return Tensor.MatMul(r0, Tensor.MatMul(r1, r2))</code></pre>
+
+        <p>
+            顺序 <code>order</code> 不是配进去的，是从文件里第一个 <code>CHANNELS</code> 行现读的
+            （<code>BVHImporter.py:113-118</code>）：拿后三个 token 映射成 <code>x/y/z</code> 拼成字符串。
+            这份 WalkingStick 的 BVH 头写的是 <code>CHANNELS 6 ... Zrotation Yrotation Xrotation</code>，
+            也就是 <code>order = "zyx"</code>。三个事实连起来看：
+            <strong>欧拉角顺序完全由文件决定</strong>、<strong>矩阵乘法方向在导入器里已经钉死</strong>、
+            <strong>第一个碰到的 CHANNELS 行代表全文件</strong>（<code>if order is None</code>）——
+            遇到「不同骨用不同顺序」的文件就会出错，不过这种文件在实践里几乎没有。
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/BVHImporter.py（第 192-199 行）
+                if num_channels == 3:
+                    rotations[fi, joint_idx] = joint_block
+                elif num_channels == 6:
+                    positions[fi, joint_idx] = joint_block[0:3]
+                    rotations[fi, joint_idx] = joint_block[3:6]
+                elif num_channels == 9:
+                    positions[fi, joint_idx] += joint_block[0:3] * joint_block[6:9]
+                    rotations[fi, joint_idx] = joint_block[3:6]
+                else:
+                    raise ValueError(
+                        f"Unsupported BVH channel count {num_channels} for joint {names[joint_idx]}."
+                    )</code></pre>
+
+        <p>
+            最后一步是「局部 → 世界」，同样是前缀乘，但注意 <code>_scale</code> 只作用在位置上：
+        </p>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/BVHImporter.py（第 233-242 行）
+        rotation_matrices = _euler_to_rotation_matrix(self._rotations, self._order)
+        local_positions = Tensor.Create(self._positions)
+        local_positions = self._scale * local_positions
+        local_matrices = Transform.TR(local_positions, rotation_matrices)
+
+        global_matrices = np.zeros((num_frames, num_joints, 4, 4), dtype=np.float32)
+        for joint_idx in range(num_joints):
+            parent_idx = self._parents[joint_idx]
+            if parent_idx == -1:
+                global_matrices[:, joint_idx] = local_matrices[:, joint_idx]</code></pre>
+
+        <p>
+            <strong>BVH 没有单位元数据</strong>， OFFSET 和 Xposition 的数值直接就是文件里写的数。
+            那份 WalkingStick 的 <code>OFFSET -44.9 85.26 67.2</code> 里 85.26 显然是厘米（人的髋高），
+            所以 <code>Demos/MotionImport/BVH/Program.py:31</code> 明确写了
+            <code>Motion.LoadFromBVH(bvh_path, scale=0.01)</code>。忘了这一句的症状非常具体：
+            角色变成 60 米高、或者你的 contact 阈值全部失效。
+            GLB 和 FBX 走的是另一条路——GLB 规范本身是米，FBX 从场景设置读缩放
+            （<code>FBXImporter.py:143-144</code>：<code>GetSystemUnit().GetScaleFactor() / 100.0</code>，同样是除以 100 换米）。
+        </p>
+
+        <h3>FBX：能不用就不用</h3>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/FBXImporter.py（第 30-40 行，节选）
+    except ImportError as exc:
+        raise ImportError(
+            "Autodesk FBX SDK Python bindings not found.\n"
+            "Install guide:\n"
+            "  1. Download FBX SDK from https://aps.autodesk.com/developer/overview/fbx-sdk \n"
+            '  3. Set FBXSDK_ROOT env var to the FBX SDK install path ... \n'
+            "  5. pip install --force-reinstall -v sip==6.6.2\n"
+            "  6. pip install . (in the Python Bindings folder)\n"
+        ) from exc</code></pre>
+
+        <p>
+            注意这条安装路径：sip 固定 6.6.2、官方绑定的 wheel 要自己编、Python 版本一升级就得重来。
+            而且它一次导入要遍历所有节点 × 所有帧做 SDK 求值（<code>FBXImporter.py:291-305</code>，
+            作者自己在上面写了 <code># this needs to be optimized</code>），每 1000 帧打一行进度。
+            所以实践建议是：<strong>把 FBX 当成入口格式，把 GLB / BVH 当成工作格式</strong>——
+            有别的工具能导出 GLB 就导成 GLB，然后一切走 npz。
+            顺便，<code>Motion.LoadFromFBX</code> 的 <code>scale</code> 参数当前是摆设
+            （<code>Motion.py:316-328</code> 收了 <code>scale=1.0</code> 却没往下传，签名上行注释就是
+            <code># TODO: not yet supported</code>），单位靠 <code>_get_unit_scale</code> 自己解决。
+        </p>
+
+        <h3>命令行入口 convert：位置参数与可选参数的差别</h3>
+
+<pre><code class="language-python"># 文件：setup.py（第 14-18 行）
+    entry_points={
+        "console_scripts": [
+            "convert=ai4animation.Import.BatchConverter:main",
+        ],
+    },</code></pre>
+
+<pre><code class="language-python"># 文件：ai4animation/Import/BatchConverter.py（第 179-203 行，节选）
+    parser.add_argument(
+        "input_dir",
+        help="Input directory containing GLB/FBX/BVH files",
+    )
+    parser.add_argument(
+        "--output_dir", help="Output directory for NPZ files (default: input_dir/NPZ)"
+    )
+    parser.add_argument(
+        "--definitions",
+        nargs=2,
+        metavar=("PATH", "VARIABLE"),
+        help="Absolute path to a definitions file and the variable name within it ...",
+    )
+    parser.add_argument(
+        "--scale",
+        help="Scale factor for files to convert betweem m/cm units etc. (default: 1.0 for m)",
+        type=float,
+    )
+
+    args = parser.parse_args()
+
+    # output directory
+    output_dir = (
+        args.output_dir if args.output_dir else os.path.join(args.input_dir, "NPZ")
+    )</code></pre>
+
+        <p>
+            <code>input_dir</code> 是<strong>位置参数</strong>，不带前缀；<code>--output_dir</code> 缺省时写到
+            <code>&lt;input_dir&gt;/NPZ</code>，且 <code>BatchConverter.FindFiles</code> 会 <code>os.walk</code> 整棵子树、
+            用 <code>os.path.relpath</code> 保留子目录结构（<code>BatchConverter.py:114-117、130-142</code>）。
+            真实可用的写法，抄自两个 demo 的 <code>Instructions.txt</code>：
+        </p>
+
+<pre><code class="language-bash"># 文件：ai4animation/Import/BatchConverter.py（main，第 172-221 行）；用法来自 Demos/MotionImport/Import_LaFan/Instructions.txt
+# 前提：pip install -e . 已执行（setup.py 注册了 convert 入口），且当前目录里有子目录 bvh
+convert bvh --definitions Demos/_ASSETS_/Geno/Definitions.py FULL_BODY_NAMES --scale 0.01
+
+# 显式指定输出目录（注意 input_dir 不加 --）
+convert path/to/motions --output_dir path/to/out --scale 0.01</code></pre>
+
+        <div class="callout callout-warning">
+            <strong><code>--scale</code> 的 help 写了「default: 1.0」，但它没有 <code>default=</code></strong>
+            （<code>BatchConverter.py:192-196</code>），不传时 <code>args.scale</code> 是 <code>None</code>，
+            一路原样传到 <code>Motion.LoadFromBVH(..., scale=None)</code>（<code>BatchConverter.py:106-110</code>），
+            然后在 <code>BVHImporter.py:235</code> 那句 <code>self._scale * local_positions</code> 上翻车。
+            换句话说：<strong>转 BVH 必须显式给 <code>--scale</code></strong>。
+            GLB / FBX 分支不受影响，因为它们的 <code>LoadMotion</code> 压根不接 scale。
+            顺带一条：README 里那行 <code>convert --input_dir path/to/motions --output_dir ...</code>
+            （<code>README.md:116</code>）在当前 argparse 定义下会报「unrecognized arguments」——<code>input_dir</code> 只能是位置参数。
+        </div>
+
+        <p>
+            三个 demo 的加载写法对比，正好是这一节的落点：<code>SCRIPT_DIR</code>（脚本自己所在的目录）
+            有没有被用来拼路径，决定了你必须 <code>cd</code> 到哪里。
+        </p>
+
+<pre><code class="language-python"># 文件：Demos/MotionImport/BVH/Program.py（第 9、26、31 行）
+SCRIPT_DIR = Path(__file__).parent
+        bvh_path = os.path.join(str(SCRIPT_DIR), self.Filename + ".bvh")
+        self.BVHMotion = Motion.LoadFromBVH(bvh_path, scale=0.01)</code></pre>
+
+<pre><code class="language-python"># 文件：Demos/MotionImport/GLB/Program.py（第 9、21、57 行）
+ASSETS_PATH = str(SCRIPT_DIR.parent.parent / "_ASSETS_/Cranberry")
+        glb_motion = Motion.LoadFromGLB(self.Path, names=Definitions.FULL_BODY_NAMES)
+...
+    AI4Animation(Program("cranberry.glb"))               # ★ 裸文件名，相对当前工作目录</code></pre>
+
+        <p>
+            GLB 那个 demo 只把 <code>SCRIPT_DIR</code> 用在资源包（模型、Definitions）上，
+            动捕文件本身是<strong>裸相对路径</strong>；FBX demo 同理（<code>Demos/MotionImport/FBX/Program.py:24、63</code>，
+            <code>Motion.LoadFromFBX(self.Filename)</code>，文件名 <code>"geno.fbx"</code>）。
+            而 <code>LoadFromGLB</code> / <code>LoadFromFBX</code> 第一件事就是
+            <code>if not os.path.isfile(absolute_path): raise FileNotFoundError(...)</code>（<code>Motion.py:296-297、326-327</code>）。
+            所以 <code>cd Demos/MotionImport/GLB</code> 是必须的；在仓库根目录跑同样这条命令会得到
+            <code>FileNotFoundError: GLB file not found: cranberry.glb</code>。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>格式</th><th>骨骼/rest pose</th><th>单位</th><th>旋转来源</th><th>依赖</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>GLB</td>
+                    <td class="good">skin + node 树，取第一个 skin</td>
+                    <td class="good">米（规范固定）</td>
+                    <td>动画通道里的四元数，<code>(x,y,z,w)</code></td>
+                    <td class="good"><code>pygltflib</code>，pip 装得上</td>
+                </tr>
+                <tr>
+                    <td>BVH</td>
+                    <td>正则读 HIERARCHY，End Site 会被命名成 <code>...Site</code></td>
+                    <td class="bad">无元数据，靠 <code>scale=0.01</code> 手动声明</td>
+                    <td>欧拉角，顺序从 CHANNELS 行猜</td>
+                    <td class="good">无外部依赖</td>
+                </tr>
+                <tr>
+                    <td>FBX</td>
+                    <td>scene 树 + skin cluster 反查</td>
+                    <td>从 GlobalSettings 换算</td>
+                    <td>SDK 求值得到局部 TRS</td>
+                    <td class="bad">Autodesk FBX SDK + sip 6.6.2 手工绑定</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>Unity 研究线：同一个数据结构，另一种宿主</h2>
+
+        <p>
+            两条线的「运动数据」定义是一字对应的：<em>世界矩阵数组 + 帧率 + 层级</em>。
+            下面两块把同一件事的两侧写法并排放在一起，方便你交叉验证自己真的读懂了。
+        </p>
+
+        <div class="tabs">
+            <div class="tab-buttons" role="tablist">
+                <button role="tab" aria-selected="true" aria-controls="data-unity" class="active">Unity / C# 侧</button>
+                <button role="tab" aria-selected="false" aria-controls="data-python">Python 侧的对应</button>
+            </div>
+
+            <div class="tab-content active" id="data-unity" role="tabpanel">
+                <p>
+                    Unity 侧的容器不是 ndarray，而是 <code>ScriptableObject</code> 资产
+                    <code>MotionAsset</code>：帧数组作为序列化字段直接进版本库，
+                    附带 <code>Translation</code> / <code>Rotation</code> / <code>Scale</code> /
+                    <code>MirrorAxis</code> / <code>Symmetry</code> 这些在 Python 侧被拆成模块字段的编辑期设置。
+                </p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Scripts/Animation/Framework/MotionAsset.cs（第 12-24、27 行，节选）
+	public class MotionAsset : ScriptableObject {
+		public Hierarchy Source = null;
+		public Frame[] Frames = new Frame[0];
+		public Module[] Modules = new Module[0];
+		public Interval[] Sequences = new Interval[0];
+
+		public float Framerate = 1f;
+
+		public string Model = string.Empty;
+		public Vector3 Translation = Vector3.zero;
+		public Vector3 Rotation = Vector3.zero;
+		public float Scale = 1f;
+		public Axis MirrorAxis = Axis.XPositive;
+		public int[] Symmetry = new int[0];</code></pre>
+
+                <p>一帧就是一个矩阵数组，语义与 <code>Motion.Frames[f]</code> 完全相同：</p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Scripts/Animation/Framework/Frame.cs（第 5-16 行）
+	public class Frame {
+		public MotionAsset Asset;
+		public int Index;
+		public float Timestamp;
+		public Matrix4x4[] Transformations;
+
+		public Frame(MotionAsset asset, int index, float timestamp, Matrix4x4[] matrices) {
+			Asset = asset;
+			Index = index;
+			Timestamp = timestamp;
+			Transformations = (Matrix4x4[])matrices.Clone();
+		}</code></pre>
+
+                <p>
+                    取帧的公式两边一样，但有一个会坑人的差异：<code>Frame.Index</code> 是 1 基的——
+                    证据有三处：按索引取时写的是 <code>index-1</code>（第 119 行）、
+                    被注释掉的旧校验说「index 必须在 1 与 GetTotalFrames 之间」（第 121-122 行）、
+                    编辑器滑块直接把 <code>frame.Index</code> 当 1..TotalFrames 显示（<code>MotionEditor.cs:1022</code>）。
+                    按时间取则不减一：
+                </p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Scripts/Animation/Framework/MotionAsset.cs（第 118-119、127、129-131 行；中间第 120-126 行是被注释掉的旧实现）
+		public Frame GetFrame(int index) {
+			return Frames[Mathf.Clamp(index-1, 0, Frames.Length-1)];
+		}
+
+		public Frame GetFrame(float time) {
+			return Frames[Mathf.Clamp(Mathf.RoundToInt(time * Framerate), 0, Frames.Length-1)];
+		}</code></pre>
+
+                <p>
+                    层级是 <code>Hierarchy.Bone[]</code>，父骨用整数 <code>Parent</code> 表示、<code>-1</code> 当根骨哨兵
+                    （第 760 行：文件里父名写 <code>None</code> 才映射成 <code>-1</code>，否则查 <code>FindBone(parent).Index</code>），
+                    还多带两个 Python 侧不存在的编辑字段 <code>Alignment</code> 与 <code>Correction</code>
+                    （<code>MotionAsset.cs:742-774</code>）：
+                </p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Scripts/Animation/Framework/MotionAsset.cs（第 742-748、757-760 行；行尾中文注释为本课所加）
+		public class Bone {
+			public int Index = -1;
+			public int Parent = -1;
+			public string Name = string.Empty;
+			public string Override = string.Empty;   // 骨骼改名后的查询别名
+			public Vector3 Alignment = Vector3.zero; // 每骨的静态对齐旋转
+			public Vector3 Correction = Vector3.zero;
+
+			public Bone(int index, string name, string parent, Hierarchy hierarchy) {
+				Index = index;
+				Name = name;
+				Parent = parent == "None" ? -1 : hierarchy.FindBone(parent).Index;
+			}</code></pre>
+
+                <p>
+                    <code>Override</code> 这个字段值得单独说：骨名查询走的是 <code>GetName()</code>，
+                    它写的是 <code>Override == string.Empty ? Name : Override</code>（第 765-767 行）。
+                    也就是说研究线允许「数据里保留旧骨名、外面套一层别名」而<em>不必重导数据</em>；
+                    Python 侧没有这个机制，骨名就是 <code>Hierarchy.BoneNames</code> 里的字符串，改名必须重新转换一遍 npz。
+                    另外 <code>HasParent()</code> 的判据是 <code>Parent != -1</code>（第 768-770 行），
+                    和 Python 侧的 <code>parent is None</code> 是同一个事实的两种编码。
+                </p>
+
+                <p>
+                    特征导出的写法也和 Python 侧同构：<code>TransformationTo(reference)</code> 就是
+                    <code>Transform.TransformationTo</code>，取 forward / up 两列就是「每骨 6 个数」：
+                </p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Projects/CodebookMatching/MotionCapture/ExportPipeline.cs（第 327-341 行，节选）
+        private void InputPose(Container current, float timestamp, Matrix4x4 reference, int[] indices=null, ...) {
+            Matrix4x4[] transformations = current.Asset.GetFrame(timestamp).GetBoneTransformations(indices, current.Mirror);
+            Vector3[] velocities = current.Asset.GetFrame(timestamp).GetBoneVelocities(indices, current.Mirror);
+            for(int k=0; k&lt;indices.Length; k++) {
+                string name = current.Asset.Source.Bones[indices[k]].GetName();
+                Matrix4x4 m = transformations[k].TransformationTo(reference);
+                Vector3 v = velocities[k].DirectionTo(reference);
+                if(usePositions) {
+                    X.Feed(m.GetPosition(), "BonePosition"+":"+name+":"+id);
+                }
+                if(useRotations) {
+                    X.Feed(m.GetForward(), "BoneForward"+":"+name+":"+id);
+                    X.Feed(m.GetUp(), "BoneUp"+":"+name+":"+id);
+                }</code></pre>
+
+                <p>
+                    速度差分也是同一套两端偏置，只是第一帧的处理被写成了显式分支而不是 clamp
+                    （<code>Frame.cs:179-185</code>：<code>Timestamp - Asset.GetDeltaTime() &lt; 0f</code> 时用后一帧减当前帧）。
+                    另外 Unity 还多一个角度速度 <code>GetAngularVelocity</code>（<code>Frame.cs:215-221</code>），
+                    用 <code>Quaternion.Angle(...) / dt</code> 得「度/秒」，Python 侧目前没有对应实现。
+                </p>
+            </div>
+
+            <div class="tab-content" id="data-python" role="tabpanel">
+                <p>逐概念对照，左边是你在 Unity 工程里看到的名字，右边是 Python 版里该 grep 的东西：</p>
+
+                <table>
+                    <thead>
+                        <tr><th>Unity / C#</th><th>Python</th><th>差异要点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>MotionAsset</code>（ScriptableObject 资产）</td>
+                            <td><code>Motion</code> 实例 + <code>.npz</code> 文件</td>
+                            <td>资产带编辑期字段与 <code>AssetDatabase</code> 依赖；Python 侧只剩数据</td>
+                        </tr>
+                        <tr>
+                            <td><code>Frame[] Frames</code></td>
+                            <td><code>Frames</code> ndarray <code>[F, J, 4, 4]</code></td>
+                            <td>Unity 每个 Frame 反查 <code>Asset</code> 才能算镜像/速度；Python 用整块数组切片</td>
+                        </tr>
+                        <tr>
+                            <td><code>Hierarchy.Bone[]</code>，<code>Parent = -1</code></td>
+                            <td><code>Hierarchy</code>，根骨 <code>ParentIndices[i] is None</code></td>
+                            <td>哨兵不同；Python 没有 <code>Alignment</code> / <code>Correction</code>，靠 <code>MirrorModule</code> 的 correction 参数替代</td>
+                        </tr>
+                        <tr>
+                            <td><code>GetFrame(time)</code> = <code>RoundToInt(t*fps)</code> + clamp</td>
+                            <td><code>GetFrameIndices(t)</code> = <code>np.round(t*fps)</code> + clamp</td>
+                            <td>半格归属不同：<code>Mathf.RoundToInt</code> 逢五进一，<code>np.round</code> 向偶数</td>
+                        </tr>
+                        <tr>
+                            <td><code>Matrix4x4Extensions.GetMirror(Axis)</code></td>
+                            <td><code>Transform.GetMirror(tensor, axis)</code></td>
+                            <td>符号翻转规则完全一致（<code>Matrix4x4Extensions.cs:99-122</code> 对比 <code>Transform.py:193-213</code>），后者还先 <code>tensor.copy()</code></td>
+                        </tr>
+                        <tr>
+                            <td><code>Asset.Symmetry</code>（人工在 Inspector 里配）</td>
+                            <td><code>MirrorModule.DetectSymmetry</code>（按骨名自动猜）</td>
+                            <td>换来的是「不用手配」，代价是命名不合三种模式就悄悄失效</td>
+                        </tr>
+                        <tr>
+                            <td>导出：Unity 编辑器菜单跑 ExportPipeline，写 HDF5 / CSV</td>
+                            <td><code>convert</code> CLI + <code>Dataset</code> / <code>DataSampler</code></td>
+                            <td>这一条才是第 12 章的入口</td>
+                        </tr>
+                    </tbody>
+                </table>
+
+                <p>
+                    骨名两边也是刻意对齐的：Unity 的 <code>Blueman.cs:5-6</code> 定义
+                    <code>RootName = "body_world"</code>、<code>HipsName = "b_root"</code>，
+                    Python 的 <code>Demos/_ASSETS_/Cranberry/Definitions.py:2-3</code> 是
+                    <code>RootName = "body_world"</code>、<code>HipName = "b_root"</code>。
+                    同一套资产、同一套名字，意味着你从研究线搬数据集过来时不用重命名。
+                </p>
+            </div>
+        </div>
+
+        <h2>陷阱清单：症状 → 原因 → 怎么办</h2>
+
+        <details>
+            <summary>点击展开：GLB 里有多段动画，导入后只剩第一段</summary>
+            <div class="details-content">
+                <p><strong>症状</strong>：Blender / Mixamo 导出的 GLB 里有十几个动作，
+                    <code>Motion.LoadFromGLB</code> 出来只有一段，剩下的名字都看不见。</p>
+                <p><strong>原因</strong>：<code>GLBImporter.py:458</code> 明写
+                    <code>glb_anim = self._glb.animations[0]  # only handles first animation for now</code>，
+                    而且 <code>LoadMotion</code> 里又取了一次 <code>self._animations[0]</code>（第 580 行）。
+                    同一类限制还有 skin：<code>GLBImporter.py:320-321</code> 的
+                    <code>skin = self._glb.skins[0]  # only handles first skin for now</code>。
+                    FBX 侧一样：<code>_load_animation_data</code> 只取第 0 个 AnimStack（<code>FBXImporter.py:535</code>）。</p>
+                <p><strong>怎么办</strong>：一个动作导一个文件（Blender 里按 action 逐个导出 GLB 是最省事的做法），
+                    然后交给 <code>convert</code> 批量转 npz——<code>Dataset</code> 是按目录收集文件的，
+                    「多段动画」在 Python 版里的正确表达就是「多个 npz」。
+                    如果你必须原地取第 k 段，得自己改 <code>LoadMotion</code> 增加一个 index 参数，
+                    别指望它悄悄工作。</p>
+            </div>
+        </details>
+
+        <details>
+            <summary>点击展开：BVH 的单位坑，以及 <code>--scale</code> 不传更糟</summary>
+            <div class="details-content">
+                <p><strong>症状 A</strong>：角色巨大，或者相机找不到人；contact 全判成「在动」；骨长统计出来是 80 而不是 0.8。</p>
+                <p><strong>原因 A</strong>：BVH 没有单位字段。默认 <code>scale=1.0</code>（<code>Motion.py:301-306</code>）
+                    意味着照原样把厘米当米用。</p>
+                <p><strong>怎么办 A</strong>：<code>Motion.LoadFromBVH(path, scale=0.01)</code>，
+                    或者批量时 <code>convert bvh --scale 0.01</code>。判据很简单：加载后立刻
+                    <code>print(motion.GetBoneLengths()[:5])</code>，大腿应该是零点几米量级。</p>
+                <p><strong>症状 B</strong>（更隐蔽）：命令行里省略 <code>--scale</code>，BVH 分支抛异常，
+                    GLB / FBX 分支却好好的。</p>
+                <p><strong>原因 B</strong>：<code>BatchConverter.py:192-196</code> 的 <code>--scale</code> 只声明了
+                    <code>type=float</code>，没有 <code>default=</code>，不传就是 <code>None</code>；
+                    <code>None</code> 会一路传到 <code>BVHImporter.py:235</code> 的 <code>self._scale * local_positions</code>。
+                    help 文本里那句「default: 1.0 for m」是骗人的。</p>
+                <p><strong>怎么办 B</strong>：把 <code>--scale</code> 当成 BVH 转换的必填项写进你的脚本和文档。
+                    长期修法是在 <code>main</code> 里补 <code>default=1.0</code>（自己改时注意别同时改坏 help）。</p>
+                </div>
+        </details>
+
+        <details>
+            <summary>点击展开：<code>allow_pickle=True</code>：功能与安全是一对矛盾</summary>
+            <div class="details-content">
+                <p><strong>症状</strong>：<code>Motion.LoadFromNPZ</code> 报 pickle 相关错误，
+                    或者反过来——你按网上教程关掉 <code>allow_pickle</code>，报错变成
+                    <code>ValueError: Object arrays cannot be loaded when allow_pickle=False</code>。</p>
+                <p><strong>原因</strong>：唯一的 object 字段是 <code>parent_names</code>（含根骨的 <code>None</code>，见上表的 <code>|O</code>）。
+                    numpy 只在允许 pickle 时才能读它。这是格式决定的，不是配置选择。</p>
+                <p><strong>怎么办</strong>：保留 <code>allow_pickle=True</code>，但把「数据来源」当信任边界管理：
+                    只加载自己 <code>SaveToNPZ</code> 产出的、或明确可信的公开数据集；
+                    来源可疑时先用 <code>zipfile.ZipFile(p).namelist()</code> 看成员名（合法产物只有 7 个 <code>.npy</code>，
+                    多出来的一律警惕）；<code>Dataset</code> 的目录参数不要指向下载缓存或他人共享盘。</p>
+            </div>
+        </details>
+
+        <details>
+            <summary>点击展开：大小写不一致的 <code>Postprocessor.pt</code>——Windows 上看不见的定时炸弹</summary>
+            <div class="details-content">
+                <p><strong>症状</strong>：四足控制器在 Windows 上正常，换到 Linux 机器或 CI 上直接
+                    <code>FileNotFoundError</code>。</p>
+                <p><strong>原因</strong>：磁盘上的文件名是 <code>Postprocessor.pt</code>（小写 p，
+                    我实测 <code>Demos/Locomotion/Quadruped/</code> 目录就是这个名字），
+                    代码里加载的却是 <code>os.path.join(SCRIPT_DIR, "PostProcessor.pt")</code>
+                    （大写 P，<code>Demos/Locomotion/Quadruped/Program.py:174-176</code>）。
+                    NTFS 默认大小写不敏感所以能读到；ext4 / APFS 区分大小写，读不到。
+                    同一目录下的 <code>Biped/Program.py:63-64</code> 用的名字与磁盘上的
+                    <code>Biped/PostProcessor.pt</code> 一致，问题只在 Quadruped。</p>
+                <p><strong>怎么办</strong>：本地先改名对齐代码（或改代码对齐文件名），别用 <code>git mv</code> 之外的一次性
+                    <code>mv</code> 做——大小写-only 的重命名在 git 里容易丢。长期看这是第 17 章「跨平台排错」的典型条目：
+                    <em>Windows 上跑通不等于路径正确</em>。</p>
+            </div>
+        </details>
+
+        <details>
+            <summary>点击展开：单帧与整段索引回来的形状不一样</summary>
+            <div class="details-content">
+                <p><strong>症状</strong>：<code>GetBonePositions(t, "b_root")</code> 回来是三维数组，
+                    你以为是二维，去做 <code>np.mean(..., axis=-1)</code> 得到一列数而不是一个数；
+                    或者 <code>Skeleton.SetTransforms(pose)</code> 之后角色不动 / 抽成一片。</p>
+                <p><strong>原因</strong>：最终形状由
+                    <code>transformations.reshape(frame_indices.shape + transformations.shape[1:])</code>
+                    （<code>Motion.py:121-123</code>）决定，也就是说形状<em>跟着你传的时间戳形状走</em>。
+                    Python <code>float</code> 会被 <code>Tensor.Create</code> 包成长度 1 的数组（<code>Tensor.py:132-133</code>），
+                    所以保留一个帧维；<code>timestamps=None</code> 时是 <code>(F,)</code>；
+                    numpy 标量走另一条分支，帧维会消失。骨骼维同理：传字符串得一根骨、传列表得 N 根。</p>
+                <p><strong>怎么办</strong>：不要靠记忆推断形状。写特征代码时先跑三行：
+<pre><code class="language-python"># 形状自检：任何 GetBone* 调用之前先这样确认（示例片段，非仓库代码）
+for ts in (None, 0.5, [0.5], np.array([0.5, 0.6])):
+    print(type(ts), motion.GetBoneTransformations(ts).shape)</code></pre>
+                    然后在特征管线里固定成 <code>list</code> 输入（demo 全是这么写的，
+                    例如 <code>Demos/MotionImport/BVH/Program.py:66</code> 的
+                    <code>bone_names_or_indices=list(...)</code>），
+                    需要压扁就显式 <code>.reshape(-1, 3)</code>，别依赖上游恰好给对。</p>
+            </div>
+        </details>
+
+        <details>
+            <summary>点击展开：B 转换产物路径不可信：<code>SaveToNPZ</code> 没有返回值</summary>
+            <div class="details-content">
+                <p><strong>症状</strong>：<code>BatchConverter.Run(...)</code> 返回的 <code>output_paths</code> 是一串 <code>None</code>，
+                    但你检查目录，npz 明明都在。</p>
+                <p><strong>原因</strong>：<code>Motion.SaveToNPZ</code>（<code>Motion.py:213-235</code>）
+                    一路走完 <code>np.savez_compressed</code> 就结束了，没有 <code>return</code>；
+                    而 <code>BatchConverter.ProcessFile</code> 写的是
+                    <code>output_path = motion.SaveToNPZ(os.path.join(target_output_dir, stem))</code>
+                    （<code>BatchConverter.py:119-124</code>）。另外 <code>SaveToNPZ</code> 在函数内部给
+                    <code>absolute_path</code> 补 <code>.npz</code> 后缀（<code>Motion.py:218-219</code>），
+                    补完的名字没有传出来，所以调用方连「文件名」都拿不到。</p>
+                <p><strong>怎么办</strong>：把返回值当「成功标志」用，别当路径用；要路径就自己拼：
+                    <code>os.path.join(out_dir, rel_dir, stem + ".npz")</code>。
+                    顺带提醒：<code>Dataset</code>（<code>Dataset.py:24-30</code>）不读返回值，它是自己 <code>os.walk</code> 找
+                    <code>*.npz</code> 的，所以这条 bug 不影响训练管线，只影响你自己写的后续处理脚本。</p>
+            </div>
+        </details>
+
+        <details>
+            <summary>点击展开：<code>cd</code> 错目录导致的 FileNotFoundError，以及为什么有的 demo 不用 cd</summary>
+            <div class="details-content">
+                <p><strong>症状</strong>：<code>FileNotFoundError: GLB file not found: cranberry.glb</code>，
+                    或者 <code>FileNotFoundError: NPZ file not found: ...</code>，
+                    但文件确实躺在仓库里。</p>
+                <p><strong>原因</strong>：Python 的相对路径解析基准是<strong>当前工作目录</strong>，不是脚本所在目录。
+                    <code>Demos/MotionImport/GLB/Program.py:57</code> 传的是裸文件名 <code>"cranberry.glb"</code>，
+                    <code>Demos/MotionImport/FBX/Program.py:63</code> 传的是 <code>"geno.fbx"</code>；
+                    而 <code>Demos/MotionImport/BVH/Program.py:26</code> 用 <code>SCRIPT_DIR</code> 拼了绝对路径，
+                    所以 BVH 那个在任何目录跑都行。资源包路径（模型、Definitions）三边都用
+                    <code>SCRIPT_DIR</code>（<code>GLB/Program.py:9</code>、<code>BVH/Program.py:10</code>），
+                    所以只有动捕文件这一步依赖 CWD——症状看起来像「明明一半路径有效」。</p>
+                <p><strong>怎么办</strong>：写代码时统一用
+                    <code>SCRIPT_DIR = Path(__file__).parent</code> 拼所有资源路径（照 BVH 那个 demo 抄），
+                    或者约定「一切从 demo 目录启动」。判据一行：<code>print(os.getcwd())</code>，
+                    和你以为的目录不一致就是它。</p>
+            </div>
+        </details>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>运动数据 = <code>Frames</code> ndarray <code>[F, J, 4, 4]</code>（世界空间齐次矩阵）+ <code>Framerate</code>
+                + <code>Hierarchy</code>，三者都在 <code>Motion.__init__</code>（<code>Motion.py:13-17</code>）里赋值；
+                <code>TotalTime == (F-1)/fps</code>，减的那个 1 是边界 bug 的常见来源。</li>
+            <li>选世界矩阵是为了让距离、速度、骨长、接触、根空间特征都变成「切片 + 减法」；
+                代价是每骨 16 个数过参数化，以及旋转块在平滑 / 插值 / 镜像后不再正交——
+                必须显式重正交（<code>Rotation.Normalize:173-175</code>、<code>MotionModule.py:96</code>），
+                奇异父矩阵有秩检查兜底（<code>Skeleton.py:49-52</code>）。</li>
+            <li>层级只有 <code>BoneNames</code> 与 <code>ParentNames</code> 两个真字段，其余派生；
+                根骨哨兵是 <code>None</code>（不是 <code>-1</code>），查名失败会静默塞 <code>None</code>；
+                <code>GetBoneIndices</code> 保序 → 特征顺序等于 <code>Definitions.py</code> 的列表顺序。</li>
+            <li>局部 vs 世界的分工：<code>Skeleton.ZeroTransforms</code>（<code>Skeleton.py:53</code>）是 rest pose 的局部形式，
+                <code>ComputeFK</code> 用它做递推起点、把根骨挂到 <code>self.Root</code>（<code>Skeleton.py:102-114</code>）。
+                完整推导在第 05 章。</li>
+            <li>npz 存的是 <code>positions [F,J,3]</code> + <code>quaternions [F,J,4]</code>（float32，<code>(x,y,z,w)</code>，
+                由 <code>Quaternion.ToMatrix:101-105</code> 钉死）加三个层级字段；
+                读回时层级只由 <code>bone_names</code> + <code>parent_names</code> 重建，
+                <code>parent_indices</code> 是导出给外部看的，往返不依赖它。</li>
+            <li><code>allow_pickle=True</code> 是 <code>parent_names</code> 的 object dtype 逼出来的，
+                因此它是安全边界：只加载自己产出的 npz，可疑文件先看 <code>zipfile</code> 成员名。</li>
+            <li>取帧是 <code>clip(np.round(t * Framerate), 0, F-1)</code>：夹住而非回绕，循环播放必须自己
+                <code>Time.TotalTime % Motion.TotalTime</code>；<code>np.round</code> 向偶数舍入；
+                时间戳会被降成 float32。返回形状跟着输入形状走，用三行自检代替记忆。</li>
+            <li>速度是一阶差分，中间帧后向、首帧前向，两端语义不同；单帧 motion 的速度恒为 0。
+                接触 = 速度模长 &lt; 阈值，<code>Proportional</code> 让阈值变成「每秒多少身长」，人与狗才能共用参数。</li>
+            <li>导入侧记四条：GLB 只读 <code>animations[0]</code> 与 <code>skins[0]</code>；
+                BVH 必须显式给 scale 且欧拉顺序从文件读；FBX 的 SDK 依赖与逐帧求值让它只配当入口格式；
+                <code>convert</code> 的 <code>input_dir</code> 是位置参数、<code>--scale</code> 没有 default。
+                路径基准是 CWD，只有用 <code>SCRIPT_DIR</code> 拼过的部分才与 CWD 无关。</li>
+            <li>Unity 侧同构但更宽：<code>MotionAsset</code> + <code>Frame[]</code> + <code>Hierarchy.Bone[]</code>
+                带 <code>Alignment</code> / <code>Correction</code> / <code>Symmetry</code> 等编辑期字段，根骨哨兵是 <code>-1</code>，
+                <code>Frame.Index</code> 从 1 开始，<code>Mathf.RoundToInt</code> 逢五进一。读研究线代码时先对齐这四点。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><code>Demos/MotionImport/</code> —— <code>GLB/</code>、<code>BVH/</code>、<code>FBX/</code> 三个最小 demo，
+                    外加 <code>Import_LaFan/</code> 与 <code>Import_MANN/</code> 两个真实数据集的
+                    <code>Instructions.txt</code>（本章 <code>convert</code> 用法就来自它们）</li>
+                <li><code>Demos/Actor/Program.py</code> —— 只加载模型不加载动作的最小例子，
+                    看清楚 rest pose 从 <code>Model.glb</code> 到 <code>ZeroTransforms</code> 的那一步（第 18-21 行）</li>
+                <li><a href="12-特征工程与数据管线.html">第 12 章 · 特征工程与数据管线</a> —— 同一批世界矩阵如何被各 Module 消费、Unity 研究线的对应写法，
+                    以及特征维度量级的估算表</li>
+            </ul>
+        </div>
+
+        <p>
+            现在你知道这个数组是什么、从哪来、怎么按时间取。但「16 个数构成的旋转块」到底怎么乘、怎么求逆、
+            四元数的 <code>w</code> 在第几位、镜像为什么让行列式变负——这些是把上面每一行代码读懂的前置条件。
+            下一章 <a href="03-数学层变换四元数与样条.html">第 03 章</a> 就把这一层约定彻底钉死。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="01-两份代码库与整体地图.html">← 上一章：两份代码库与整体地图</a>
+            <a href="03-数学层变换四元数与样条.html">下一章：数学层——变换、四元数与样条 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-bash.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

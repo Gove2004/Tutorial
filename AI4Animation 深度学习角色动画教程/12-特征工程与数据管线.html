@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>特征工程与数据管线：导入、模块、导出协议 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="11-码本匹配与离散潜空间.html">← 上一章</a>
+        <a href="13-训练循环与优化器.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>特征工程：一条向量，两侧共用</h1>
+
+        <p class="intro">
+            从这里开始进入<em>第三部分：数据与训练工程</em>。前十一章每讲一代方法，都要重新交代一遍「网络的输入是什么」：
+            PFNN 要局部相位和接触，MANN 要 style 潜向量和专家路由，码本匹配要把动作压进离散索引。
+            讲三遍的原因是同一件事——<strong>输入并不是数据本身，而是为某个任务设计的一组预测目标</strong>。
+            这一章把这条流水线拆开：动捕原始文件怎么进来、模块怎么算特征、导出与读取协议为什么是两侧唯一的契约、
+            采样器怎么把一条动作切成一个 batch。读完你应该能回答一个问题：改了一个特征，到底要重跑哪些东西。
+        </p>
+
+        <div class="sidebar-note">
+            <h4>本章的行号口径</h4>
+            <p>
+                可执行线的所有行号来自 <code>E:\Projects\Study\AI4AnimationPy\</code> 下的实际文件；
+                研究线（Unity）的引用来自 <code>E:\Projects\Study\AI4Animation\AI4Animation\SIGGRAPH_Asia_2019\Unity\Assets\Scripts\DataProcessing\</code>。
+                只有 <code>Core/Module.cs</code> 被我整份读过，其余 C# 文件本章只谈文件名与职责，不给行号——
+                目录清单已核实，具体实现请自己打开看。
+            </p>
+        </div>
+
+        <h2>一、特征不是数据的属性，是任务的属性</h2>
+
+        <p>
+            整个框架里只有一份「动作数据」：<code>ai4animation/Animation/Motion.py:12</code> 的 <code>Motion</code> 类。
+            它加载一个 <code>.npz</code>，内部持有一个时间序列和一副骨架，再通过 <code>GetModule(...)</code> 挂上若干模块。
+            三种方法读同一份 <code>Motion</code>，产出的张量却毫无关系：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>方法（章节）</th>
+                    <th>它要网络预测什么</th>
+                    <th>因此输入里必须有什么</th>
+                    <th>因此输入里必须<em>没有</em>什么</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>PFNN（第 06 章）</td>
+                    <td>下一帧局部姿态 + 根位移</td>
+                    <td>相位、接触、过去窗口的姿态/速度</td>
+                    <td>未来帧的姿态（会把网络变成查表器）</td>
+                </tr>
+                <tr>
+                    <td>MANN（第 07 章）</td>
+                    <td>多个专家各自的姿态 + 路由权重</td>
+                    <td>style 向量、根位移历史、任务目标</td>
+                    <td>把 style 固定在训练均值上（专家会塌成一个）</td>
+                </tr>
+                <tr>
+                    <td>码本匹配（第 11 章）</td>
+                    <td>离散码字索引 / 连续潜向量</td>
+                    <td>整段可重建的姿态特征（量化器要能还原）</td>
+                    <td>只留根轨迹（编码器无从区分动作内容）</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            最右列才是真正的工程含义：特征是<strong>删出来的</strong>。
+            你把某列喂进网络，就等于宣布「这个量由网络负责预测」；你不删它，网络就学会抄它。
+            第 15 章的实时控制器之所以要用根位移历史而不是根位移本身，就是这个道理的最直白例子。
+        </p>
+
+        <div class="callout callout-info">
+            <p>
+                本章所有代码示例取自 <code>Demos/AI/SequencePrediction/Program.py</code>——它是这套库里最短的一个完整闭环：
+                同一份动作，训练期用 <code>FeedTensor</code> 写出一条输入向量和一条监督向量，
+                推理期用 <code>FeedTensor</code> 写同样的输入、用 <code>ReadTensor</code> 把网络输出读回来。
+                没有别的 demo 比它更适合讲协议。
+            </p>
+        </div>
+
+        <h2>二、导入侧：从原始文件到世界矩阵</h2>
+
+        <p>先看全貌。下面这张管线图是本章的地图，训练与推理共用右半段：</p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart LR
+    A[FBX 文件] --> IM[Import 导入器]
+    B[BVH 文件] --> IM
+    C[GLB 文件] --> IM
+    IM --> W["世界矩阵序列 F,J,4,4"]
+    W --> NPZ["Motion 资产 .npz"]
+    NPZ --> DS["Dataset 扫描目录"]
+    DS --> SAM["DataSampler 采样时间戳"]
+    SAM --> MOD["模块层 Motion/Root/Contact/Mirror"]
+    MOD --> FEED["FeedTensor 写入"]
+    FEED --> TR["训练期 网络学习"]
+    FEED --> IN["推理期 ReadTensor 读回"]
+            </div>
+            <figcaption>图 12-1　动捕文件到特征张量的完整链路。注意 <code>FeedTensor</code> 之后分成两条路：一条进网络训练，一条进实时控制器。分岔点是同一段代码，不是两份实现。链路各环节的文件归属见后文各节。</figcaption>
+        </figure>
+
+        <p>导入器住在 <code>ai4animation/Import/</code>，五个文件职责很清楚：</p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>文件</th><th>读什么</th><th>产出什么</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>BVHImporter.py</code></td><td>BVH 文本层级 + 通道表</td><td>骨架层级（<code>Hierarchy.py:6</code>）与局部通道序列；无全局缩放信息</td></tr>
+                <tr><td><code>FBXImporter.py</code></td><td>FBX 二进制（需外部转换）</td><td>带皮肤与骨架的中间表示，供 <code>ModelImporter</code> 合并</td></tr>
+                <tr><td><code>GLBImporter.py</code></td><td>glTF 二进制（依赖 <code>pygltflib</code>，见 <code>setup.py:23</code>）</td><td>网格 + 骨架 + 动画通道，是 <code>Model.glb</code> 那类资产的来源</td></tr>
+                <tr><td><code>ModelImporter.py</code></td><td>模型资产本身</td><td>把网格/骨架对齐到动作，供 <code>MotionEditor</code> 使用（<code>Program.py:101-106</code>）</td></tr>
+                <tr><td><code>BatchConverter.py</code></td><td>整个目录</td><td>批量把上述格式落成可训练的资产；类在 <code>:15</code>，入口 <code>main()</code> 在 <code>:172</code></td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            导入器的产出统一收敛到第 02 章讲过的那个东西：<code>[F, J, 4, 4]</code> 的世界矩阵序列。
+            骨架（<code>Skeleton.py:9</code>）定 <code>J</code> 与顺序，时间序列（<code>TimeSeries.py:9</code>，样本类 <code>Sample</code> 在 <code>:83</code>）定 <code>F</code>。
+            此后所有的特征计算都在这个数组上做变换，不再碰原始格式——这就是「导入一次、到处一致」的意义。
+        </p>
+
+        <h3>资产落盘：.npz 的扩展名是被强制补上的</h3>
+
+        <p><code>Animation/Motion.py</code> 的保存与加载路径各自补一次后缀：</p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py:218-219（节选，保存路径）
+        if not absolute_path.endswith(".npz"):
+            absolute_path = absolute_path + ".npz"
+</code></pre>
+
+        <pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py:260-261（节选，加载路径）
+        if not absolute_path.endswith(".npz"):
+            absolute_path = absolute_path + ".npz"
+</code></pre>
+
+        <p>
+            两段逻辑一模一样，分别长在保存和加载上。<code>Dataset</code> 扫描目录时用的是小写比较：
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Animation/Dataset.py:10, 27（节选）
+class Dataset:
+    ...
+                    if file.lower().endswith(".npz"):</code></pre>
+
+        <p>
+            这行决定了本章最后一个陷阱的形态：<em>写入</em>不区分大小写地补 <code>.npz</code>，<em>扫描</em>用 <code>lower()</code> 匹配，
+            但真正读回来的键名和大小写敏感的文件系统之间没有任何校验。Windows 上跑通的数据集，Linux 上可能一条都扫不到。
+        </p>
+
+        <h3>命令行入口 convert</h3>
+
+        <p>批量转换是被装进 PATH 的一个命令，注册点在 <code>setup.py</code>：</p>
+
+        <pre><code class="language-python"># 文件：setup.py:14-18
+    entry_points={
+        "console_scripts": [
+            "convert=ai4animation.Import.BatchConverter:main",
+        ],
+    },
+</code></pre>
+
+        <p>
+            也就是说 <code>pip install -e .</code> 之后敲 <code>convert</code>，执行的是 <code>ai4animation/Import/BatchConverter.py:172</code> 的 <code>main()</code>。
+            我在整个 <code>ai4animation</code> 包里检索过 <code>add_argument</code>，没有命中，
+            所以 <code>main()</code> 并不是标准 argparse 定义——<strong>本章不猜参数名</strong>，
+            要确认就在装好包的环境里跑 <code>convert --help</code>，或者直接读 <code>BatchConverter.py:172</code> 往下的十几行。
+        </p>
+
+        <div class="callout callout-warning">
+            <p>
+                这里有一条容易踩的空档：<code>convert</code> 产出的是<em>资产</em>，不是<em>特征</em>。
+                很多人以为改特征要重跑转换，其实 <code>.npz</code> 里装的是骨架、局部/世界变换与时间戳，
+                特征是在训练时由模块和 <code>FeedTensor</code> 现算的（见第四节）。
+                改了 <code>Program.py</code> 的特征拼接，不需要重导数据；改了导入器的骨架顺序或帧率元数据，<strong>必须</strong>重导。
+            </p>
+        </div>
+
+        <details>
+            <summary>附：把一批 BVH 转成资产的最小调用（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+                <pre><code class="language-python"># 本教程编写的示意脚本，不是仓库文件。
+# 只演示"包一层再调用"的形状；参数名请以 convert --help 为准。
+import subprocess
+
+subprocess.run(
+    ["convert"],                      # setup.py:14-18 注册的入口
+    check=True,
+)
+</code></pre>
+                <p>
+                    之所以给个空壳而不是抄 README，是因为本章的纪律是行号与参数只能来自亲眼读到的文件。
+                    示意脚本请复制到 <code>Standalone/</code> 之外的自己的目录里，不要放进仓库。
+                </p>
+            </div>
+        </details>
+
+        <h2>三、特征模块的分层：谁算哪一段</h2>
+
+        <p>所有模块继承同一个基类，基类薄得让人意外：</p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Animation/Module.py:13-32（节选）
+class Module(ABC):
+    """Base class for pluggable animation data extraction modules."""
+
+    Visualize = {}
+
+    def __init__(self, motion) -&gt; None:
+        """Initialize module with a motion asset and register visualization state."""
+        self.Motion = motion
+        if not type(self) in Module.Visualize:
+            Module.Visualize[type(self)] = False
+        ...
+
+    def Initialize(self):  # noqa: B027
+        pass
+</code></pre>
+
+        <p>
+            基类只干两件事：<strong>持有 <code>motion</code></strong>（<code>Module.py:20</code>）和管可视化开关（<code>Visualize</code> 字典按类型存，<code>:16</code>、<code>:50-57</code>）。
+            没有 <code>GetChannels()</code>，没有抽象的 <code>Feed()</code>。
+            C# 侧的基类反而是强的：<code>DataProcessing/Core/Module.cs:62-67</code> 声明了 <code>GetID / Initialise / Slice / Callback</code> 一组纯虚函数。
+            Python 侧把「通道怎么排」完全交给调用方，也就是 demo 里那两个 <code>FeedTensor</code>。
+            这是理解第四节的前提。
+        </p>
+
+        <p>子类清单与它们各自回答的问题：</p>
+
+        <div class="definition">
+            <h4>MotionModule（Animation/MotionModule.py:22）</h4>
+            <p>「这几帧的这些骨头，在世界/根空间里长什么样？」提供 <code>GetTransforms(timestamps, mirrored, BONES)</code> 之类的姿态查询，是姿态类特征的总入口。demo 里预测未来姿态就是直接从它取的（<code>Program.py:172-179</code>）。</p>
+        </div>
+        <div class="definition">
+            <h4>RootModule（Animation/RootModule.py:21）</h4>
+            <p>「根现在在哪、朝哪、往哪走？」单独管理根轨迹与朝向，并支持平滑与镜像（<code>Program.py:141-145</code>、<code>165-170</code>）。速度类、方向类特征的尺度全在这里定。</p>
+        </div>
+        <div class="definition">
+            <h4>ContactModule（Animation/ContactModule.py:13）</h4>
+            <p>「哪些末端此刻贴着地？」把脚/手触点算成布尔或概率通道。PFNN 一脉的监督信号离不开它，左右脚耦合是它最容易出事的地方（见第九节陷阱 3）。</p>
+        </div>
+        <div class="definition">
+            <h4>MirrorModule（Animation/MirrorModule.py:14）</h4>
+            <p>「这条动作左右翻转后是什么样？」提供镜像骨架与镜像后的通道顺序。它是数据增强的来源，也是「镜像后特征还对不对」的责任人。</p>
+        </div>
+        <div class="definition">
+            <h4>GuidanceModule（Animation/GuidanceModule.py:17）</h4>
+            <p>「有没有外部目标（路径、目标点）要跟着走？」目标类特征；它还会把自己的中间结果按 ID 写成 <code>f"{self.ID}.npz"</code>（<code>GuidanceModule.py:202</code>），是 Python 侧少数几个真的落盘的特征之一。</p>
+        </div>
+        <div class="definition">
+            <h4>Dataset（Animation/Dataset.py:10）</h4>
+            <p>它不是特征模块，是「哪些 <code>.npz</code> 属于这个训练集」的容器（<code>:27</code> 扫后缀）。列在这里是因为它的顺序会被采样器当成索引空间，改动它等于改动数据集本身。</p>
+        </div>
+
+        <h3>一条特征向量长什么样</h3>
+
+        <p>
+            图 12-2 画的是 <code>SequencePrediction</code> 的输入向量：它不是按「模块」分带，而是按 <code>FeedTensor</code> 的调用顺序分带，
+            每带再按骨数复制。<strong>只标注我从代码里数出来的通道数</strong>（每个 <code>Feed()</code> 一次 3 或 2 个 float），
+            骨数 <code>|BONES|</code> 与 <code>INPUT_DIM</code> 的具体数值定义在该 demo 文件顶部，本章没有读到，就不写。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 860 330" role="img" aria-label="SequencePrediction 输入与输出特征向量的分带布局">
+                <text x="10" y="24" fill="var(--text-strong)" font-size="15" font-weight="600">输入 X（每骨重复 |BONES| 次）</text>
+                <rect x="10" y="38" width="200" height="52" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="210" y="38" width="200" height="52" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="410" y="38" width="200" height="52" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="610" y="38" width="200" height="52" fill="var(--primary)" opacity="0.18" stroke="var(--primary)"/>
+                <text x="110" y="60" text-anchor="middle" fill="var(--text-strong)" font-size="13">位置 GetPosition</text>
+                <text x="110" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="12">3 通道</text>
+                <text x="310" y="60" text-anchor="middle" fill="var(--text-strong)" font-size="13">Z 轴 GetAxisZ</text>
+                <text x="310" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="12">3 通道</text>
+                <text x="510" y="60" text-anchor="middle" fill="var(--text-strong)" font-size="13">Y 轴 GetAxisY</text>
+                <text x="510" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="12">3 通道</text>
+                <text x="710" y="60" text-anchor="middle" fill="var(--text-strong)" font-size="13">速度 DirectionFrom</text>
+                <text x="710" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="12">3 通道</text>
+                <text x="10" y="112" fill="var(--text-muted)" font-size="12">Program.py:158-161 → 每骨 12 通道，总宽 12 × |BONES| = INPUT_DIM</text>
+
+                <text x="10" y="150" fill="var(--text-strong)" font-size="15" font-weight="600">监督 Y（未来根 + 未来姿态）</text>
+                <rect x="10" y="164" width="140" height="52" fill="var(--callout-tip-bar)" opacity="0.22" stroke="var(--primary)"/>
+                <rect x="150" y="164" width="140" height="52" fill="var(--callout-tip-bar)" opacity="0.22" stroke="var(--primary)"/>
+                <rect x="290" y="164" width="180" height="52" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="470" y="164" width="180" height="52" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="650" y="164" width="180" height="52" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="80" y="186" text-anchor="middle" fill="var(--text-strong)" font-size="13">根位移 XZ</text>
+                <text x="80" y="206" text-anchor="middle" fill="var(--text-muted)" font-size="12">2 通道</text>
+                <text x="220" y="186" text-anchor="middle" fill="var(--text-strong)" font-size="13">根朝向 XZ</text>
+                <text x="220" y="206" text-anchor="middle" fill="var(--text-muted)" font-size="12">2 通道</text>
+                <text x="380" y="186" text-anchor="middle" fill="var(--text-strong)" font-size="13">未来位置</text>
+                <text x="380" y="206" text-anchor="middle" fill="var(--text-muted)" font-size="12">3 通道 × 骨 × 未来帧</text>
+                <text x="560" y="186" text-anchor="middle" fill="var(--text-strong)" font-size="13">未来 Z 轴</text>
+                <text x="560" y="206" text-anchor="middle" fill="var(--text-muted)" font-size="12">3 通道 × 骨 × 未来帧</text>
+                <text x="740" y="186" text-anchor="middle" fill="var(--text-strong)" font-size="13">未来 Y 轴</text>
+                <text x="740" y="206" text-anchor="middle" fill="var(--text-muted)" font-size="12">3 通道 × 骨 × 未来帧</text>
+                <text x="10" y="238" fill="var(--text-muted)" font-size="12">Program.py:180-184：两次 FeedVector3(x, y=False, z) 各 2 通道，其后三个 Feed 各 3 通道</text>
+
+                <text x="10" y="278" fill="var(--text-strong)" font-size="14" font-weight="600">读取端必须按同一顺序前进</text>
+                <rect x="10" y="292" width="280" height="26" fill="var(--bg-muted)" stroke="var(--danger)"/>
+                <rect x="290" y="292" width="280" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="150" y="309" text-anchor="middle" fill="var(--text-strong)" font-size="12">ReadVector3(FUTURE_SAMPLES, True, False, True) ×2</text>
+                <text x="430" y="309" text-anchor="middle" fill="var(--text-muted)" font-size="12">姿态部分由后续读取消费</text>
+            </svg>
+            <figcaption>图 12-2　同一条向量的写入分带（上、中）与读取分带（下）。数字全部来自 <code>Demos/AI/SequencePrediction/Program.py</code> 的 <code>Feed</code> / <code>ReadVector3</code> 调用；红色框标出推理端与训练端严格配对的两次读取（<code>Program.py:214, 216</code>）。</figcaption>
+        </figure>
+
+        <p><strong>怎么自己算总维度。</strong>把每个 <code>Feed*</code> 调用的通道数加起来，再乘上它前面所有额外的批量维（骨数、未来帧数）：</p>
+
+        <details>
+            <summary>附：维度核对器（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+                <pre><code class="language-python"># 把它接到你自己的 Feature 函数旁边，跑一条数据对一下 INPUT_DIM。
+def audit():
+    # 原语 -&gt; 一次消耗的通道数（全部来自 Program.py 的调用行号）
+    return {
+        "Feed(position)": 3,          # 158
+        "Feed(axisZ)": 3,             # 159
+        "Feed(axisY)": 3,             # 160
+        "Feed(velocity)": 3,          # 161
+        "FeedVector3(XZ)": 2,         # 180-181
+    }
+# 输入侧：每骨 12 通道，总宽 = 12 * len(BONES)
+# 输出侧：根 4 通道 + 9 通道 * len(BONES) * FUTURE_SAMPLES
+</code></pre>
+                <p>
+                    这个函数不在仓库里，是把第四节的两张调用表写成代码而已。<code>BONES</code> 与 <code>FUTURE_SAMPLES</code> 的具体数值定义在 demo 顶部，本章没读到，所以这里只保留乘法结构。
+                </p>
+            </div>
+        </details>
+
+        <div class="callout callout-tip">
+            <p>
+                核对维度的正确姿势不是打开 <code>INPUT_DIM</code> 看一眼数字，而是<strong>让 <code>GetTensor()</code> 自己开口</strong>：
+                它在你写少了的时候打印一行 <code>Did not feed all inputs for tensor: X (n / D)</code>（<code>FeedTensor.py:56-61</code>），
+                写多了打印 <code>Attempting to feed more values than inputs available</code>（<code>:25-31</code>）。
+                这两行就是免费的维度校验，只是默认没人看控制台。
+            </p>
+        </div>
+
+        <h2>四、导出/读取协议：FeedTensor 与 ReadTensor</h2>
+
+        <p>这是本章的心脏。两个类各不到六十行，接口小到不像话，但它们定义了两侧唯一的契约。</p>
+
+        <h3>写入端：一个单调前进的光标</h3>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/FeedTensor.py:10-40（节选）
+    def __init__(self, name, shape, backend=None):
+        self.Name = name
+        self.Pivot = 0
+        self.Shape = [shape] if type(shape) is int else shape
+        self.Fixed = list(self.Shape[:-1])
+        self.Dims = self.Shape[-1]  # Dim should be last dimension of shape
+        self.Flatten = len(self.Shape) - 1
+        self.Data = Tensor.Zeros(shape, backend=backend)
+    ...
+    def Feed(self, values):
+        values = Tensor.Flatten(values, start_dim=self.Flatten)
+        count = values.shape[-1]
+        if not self.Verify(count):
+            return
+
+        self.Data[..., self.Pivot : self.Pivot + count] = values
+        self.Pivot += count
+</code></pre>
+
+        <p>
+            全部秘密在 <code>self.Pivot</code>：写入端不需要知道任何字段名，它只是把最后一维切成一段一段，按调用顺序往后填。
+            <code>FeedVector3(values, x, y, z)</code>（<code>:42-51</code>）连 mask 都是按 <code>[0,1,2]</code> 顺序 append 出来的，
+            所以 <code>XZ</code> 变体（<code>FeedXZ</code>，<code>:53-54</code>）产出的是<strong>紧挨着的 2 个通道</strong>，而不是「第 0 和第 2 个位置」。
+            读取端必须按同样的紧凑约定读回来——这一点是第六节陷阱 5 的直接来源。
+        </p>
+
+        <h3>读取端：同一个光标，另一个方向</h3>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/ReadTensor.py:42-59（节选）
+    def Read(self, shape, min=None, max=None):
+        size = Tensor.ShapeCapacity(shape)
+        if not self.Verify(size):
+            return
+        values = self.Data[..., self.Pivot : self.Pivot + size]
+        ...
+        self.Pivot += size
+        return values.reshape(self.DetermineShape(shape))
+
+    def ReadRootDelta(self):
+        if not self.Verify(3):
+            return
+        x, y, z = self.Data[self.Pivot : self.Pivot + 3]
+        self.Pivot += 3
+        return Transform.TR(Vector3.Create((x, 0, z)), Vector3.Create((0, y, 0)))
+</code></pre>
+
+        <p>
+            <code>ReadRootDelta</code>（<code>ReadTensor.py:54-59</code>）值得单独看一眼：它把 3 个 float 拆成「水平位移 + 垂直位移」两个向量，
+            中间的 <code>y</code> 被塞进第二个 <code>TR</code> 参数。这类「打包约定」在 <code>ReadRotation3D</code>（<code>:94-97</code>，两次 <code>ReadVector3</code> 共 6 通道，再 <code>Rotation.Look(z, y)</code>）上同样存在。
+            协议不只是顺序，还包括每个字段的<em>解释方式</em>。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 820 250" role="img" aria-label="FeedTensor 与 ReadTensor 的光标配对机制">
+                <text x="20" y="26" fill="var(--text-strong)" font-size="14" font-weight="600">写入端 FeedTensor：Pivot 从 0 递增</text>
+                <rect x="20" y="40" width="780" height="42" fill="none" stroke="var(--border)"/>
+                <rect x="20" y="40" width="156" height="42" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="176" y="40" width="156" height="42" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="332" y="40" width="156" height="42" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="488" y="40" width="104" height="42" fill="var(--primary)" opacity="0.18" stroke="var(--primary)"/>
+                <rect x="592" y="40" width="104" height="42" fill="var(--primary)" opacity="0.18" stroke="var(--primary)"/>
+                <rect x="696" y="40" width="104" height="42" fill="var(--bg-muted)" stroke="var(--danger)"/>
+                <text x="98" y="66" text-anchor="middle" fill="var(--text-muted)" font-size="12">pos 3</text>
+                <text x="254" y="66" text-anchor="middle" fill="var(--text-muted)" font-size="12">axisZ 3</text>
+                <text x="410" y="66" text-anchor="middle" fill="var(--text-muted)" font-size="12">axisY 3</text>
+                <text x="540" y="66" text-anchor="middle" fill="var(--text-strong)" font-size="12">rootXZ 2</text>
+                <text x="644" y="66" text-anchor="middle" fill="var(--text-strong)" font-size="12">rootXZ 2</text>
+                <text x="748" y="66" text-anchor="middle" fill="var(--danger)" font-size="12">未写：保持 0</text>
+                <text x="20" y="112" fill="var(--text-muted)" font-size="12">Verify() 只在越界时 print 并 return，不抛异常 → 缺口静默留零（FeedTensor.py:25-31）</text>
+
+                <text x="20" y="148" fill="var(--text-strong)" font-size="14" font-weight="600">读取端 ReadTensor：Pivot 必须按同样宽度递增</text>
+                <rect x="20" y="162" width="780" height="42" fill="none" stroke="var(--border)"/>
+                <rect x="20" y="162" width="156" height="42" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="176" y="162" width="156" height="42" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="332" y="162" width="156" height="42" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <rect x="488" y="162" width="208" height="42" fill="var(--callout-tip-bar)" opacity="0.25" stroke="var(--primary)"/>
+                <rect x="696" y="162" width="104" height="42" fill="none" stroke="var(--danger)" stroke-dasharray="5 4"/>
+                <text x="254" y="188" text-anchor="middle" fill="var(--text-muted)" font-size="12">…先消费前三个 3 通道段</text>
+                <text x="592" y="182" text-anchor="middle" fill="var(--text-strong)" font-size="12">ReadVector3(FUTURE, True, False, True) ×2</text>
+                <text x="592" y="198" text-anchor="middle" fill="var(--text-muted)" font-size="11">各 2 通道，合并 4 通道宽</text>
+                <text x="748" y="188" text-anchor="middle" fill="var(--danger)" font-size="12">若少读 → Verify 返回 None</text>
+                <text x="20" y="230" fill="var(--text-muted)" font-size="12">读越界时 Read() 直接 return None（ReadTensor.py:44-45）：错误不是异常，是一个后续会炸或更糟——会被当成合法数字的 None。</text>
+            </svg>
+            <figcaption>图 12-3　协议的两半。写入端按调用顺序累加 <code>Pivot</code>，读取端必须按同样的宽度序列累加 <code>Pivot</code>；任何一侧的宽度差异都会把后面所有字段整体平移，而校验函数只打印不抛错。</figcaption>
+        </figure>
+
+        <h3>配对的实际代码</h3>
+
+        <p>训练期写监督（<code>Program.py:180-184</code>）：</p>
+
+        <pre><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:180-186（节选）
+        outputs.FeedVector3(Transform.GetPosition(futureRoot), x=True, y=False, z=True)
+        outputs.FeedVector3(Transform.GetAxisZ(futureRoot), x=True, y=False, z=True)
+        outputs.Feed(Transform.GetPosition(futureMotion))
+        outputs.Feed(Rotation.GetAxisZ(futureMotion))
+        outputs.Feed(Rotation.GetAxisY(futureMotion))
+
+        return (inputs.GetTensor(), outputs.GetTensor())
+</code></pre>
+
+        <p>推理期读网络输出（<code>Program.py:207-217</code>）：</p>
+
+        <pre><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:207-217（节选）
+            xBatch = self.GetEditorFeatures()
+            yPred = Tensor.ToNumPy(self.Network(xBatch))
+            output = ReadTensor("Y", yPred)
+            root = self.Editor.Actor.Skeleton.Root
+
+            futureRoot = Transform.TransformationFrom(
+                Transform.TR(
+                    output.ReadVector3(FUTURE_SAMPLES, True, False, True),
+                    Rotation.Look(
+                        output.ReadVector3(FUTURE_SAMPLES, True, False, True),
+</code></pre>
+
+        <p>
+            注意 <code>GetTrainingFeatures</code>（<code>:132</code>）与 <code>GetEditorFeatures</code>（<code>:188</code>）里那四行 <code>Feed</code> 是完全同一顺序（<code>158-161</code> 对 <code>197-200</code>），
+            差别只在数据来源：一个从 <code>motion</code> 取，一个从 <code>self.Editor.Actor.Skeleton</code> 取。
+            <strong>这就是「一条向量，两侧共用」的字面实现</strong>，也是这套协议最值钱的地方——它让域偏移（domain gap）在特征层不可能发生，
+            除非有人手动往其中一个函数里加了列。
+        </p>
+
+        <h3>所谓「三同规则」，代码里到底约束了什么</h3>
+
+        <p>
+            旧稿把这条协议总结成「三同：同一份 Motion、同帧率、同骨架」。我在 Python 侧没有找到任何叫这个名字的常量、注释或断言——
+            <strong>这个说法不是代码里的，是文档里的</strong>。但我读到了三条真实的、可核对的约束，它们覆盖了同样的内容：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>约束</th><th>代码里的真身</th><th>违反后的症状</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>同一份 Motion</td>
+                    <td><code>DataSampler.DataBatch.Retrieve</code> 把 <code>(motion, timestamps)</code> 原样交给特征函数（<code>DataSampler.py:177-183</code>），特征不落盘；<code>Motion</code> 由 <code>.npz</code> 加载（<code>Motion.py:260-261</code>）</td>
+                    <td>训练与推理用了不同 <code>.npz</code>（或不同骨架模型）：行为漂移但损失正常</td>
+                </tr>
+                <tr>
+                    <td>同帧率</td>
+                    <td><code>DataSampler.__init__</code> 收下 <code>framerate</code>（<code>:40-52</code>），对每条动作调 <code>motion.GetTimestamps(self.Framerate, StartPadding, EndPadding)</code>（<code>:90-92</code>）</td>
+                    <td>采样器帧率与推理期控制器帧率不同：速度/动量类通道尺度全错</td>
+                </tr>
+                <tr>
+                    <td>同骨架顺序</td>
+                    <td>特征函数把 <code>BONES</code> 列表显式传给 <code>GetBoneTransformations(timestamps, BONES, mirrored=...)</code>（<code>Program.py:150</code>），同一列表也传给编辑器（<code>:101-106</code>）</td>
+                    <td>骨头顺序变了但 <code>INPUT_DIM</code> 没变：维度校验通过，语义整段错位</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-danger">
+            <h4>为什么错位不会报错</h4>
+            <p>
+                <code>FeedTensor.Verify</code> 与 <code>ReadTensor.Verify</code> 越界时都是 <code>print(...)</code> 之后 <code>return False</code>
+                （<code>FeedTensor.py:25-31</code> / <code>ReadTensor.py:25-31</code>），调用方 <code>Feed</code>/<code>Read</code> 收到 <code>False</code> 只是<strong>放弃这一次写入/读取</strong>，
+                流程继续跑。更糟的是「顺序错但总数对」：光标仍然单调，<code>Verify</code> 永远不触发，网络拿到的是一个字段整体平移过的向量。
+                这种模型能收敛——它学的是「这段数字预测那段数字」，只是推理期你按另一个含义解释它。
+                查法只有一条：把 <code>FeedTensor</code>/<code>ReadTensor</code> 的调用序列打成一个有序列表，和推理端逐行对齐看。
+            </p>
+        </div>
+
+        <h2>五、归一化与统计量：尺度必须跟着模型走</h2>
+
+        <p>
+            <code>ai4animation/AI/Library/Statistics.py</code> 里有两个类：<code>WelfordStatistics</code>（<code>:8</code>，用 Welford 单遍算法累积均值与方差）
+            和 <code>RunningStatistics</code>（<code>:48</code>）。关键在于第二个的基类——它继承 <code>nn.Module</code>：
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/Library/Statistics.py:8, 48（类声明）
+class WelfordStatistics:
+    ...
+
+class RunningStatistics(nn.Module):
+</code></pre>
+
+        <p>
+            于是统计量可以被注册成网络的子模块，被 <code>state_dict</code> 一并保存。事实也的确如此：
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/Models/SequentialMLP.py:21-22, 35-37, 42-43, 51（节选）
+        self.InputStatistics = RunningStatistics(input_dim)
+        self.OutputStatistics = RunningStatistics(output_dim)
+        ...
+        z = self.InputStatistics.Normalize(x)
+        ...
+        y = self.OutputStatistics.Denormalize(z)
+        ...
+            self.InputStatistics.Update(input)
+            self.OutputStatistics.Update(output)
+        ...
+        return {"Y": self.OutputStatistics.Denormalize(prediction)}, {"MSE Loss": loss}
+</code></pre>
+
+        <p>
+            这段代码把「尺度」这件事钉死在网络内部：前向先标准化输入、反标准化输出，损失算在归一化空间里，
+            预测接口吐出的已经是真实尺度。量化自编码器同理（<code>Models/QuantizedAutoencoder.py:24</code> 建 <code>RunningStatistics(feature_dim)</code>，<code>:57/:61</code> 做 Normalize/Denormalize，<code>:66-68</code> 在训练里 <code>Update</code>）。
+        </p>
+
+        <div class="callout callout-tip">
+            <p>
+                工程结论：<strong>统计量只要挂在网络上，就不会丢</strong>——它在 checkpoint 里。
+                会出问题的是另一种写法：在 demo 侧自己 new 一个统计器并在特征函数里归一化。
+                <code>Demos/AI/Reconstruction/Program.py</code> 就是这个形态——<code>:84</code> 建 <code>self.Statistics = RunningStatistics(FEATURE_DIM)</code>，
+                <code>:90</code> 归一化特征、<code>:102</code> 累积、<code>:104-106</code> 归一化特征与重建目标。
+                这条路能训练，但推理端必须拿到<em>同一份</em>统计量；一旦它没进 checkpoint，你只能靠「数据没变」这个假设活下来。
+                判断标准很简单：归一化那行代码写在哪，统计量就归谁版本化。
+            </p>
+        </div>
+
+        <p>
+            至于落盘位置：Python 侧的特征<em>不</em>落盘，只有资产落盘（<code>Motion.py:218-219</code> / <code>:260-261</code> 补 <code>.npz</code> 后缀）。
+            我在 <code>ai4animation</code> 全包检索 <code>.npz</code> 字面量，只有三处命中：上面那两行、<code>Dataset.py:27</code> 的目录扫描，
+            以及 <code>GuidanceModule.py:202</code> 的 <code>filename = f"{self.ID}.npz"</code>。<strong>没有找到形如 <code>*.stats.npz</code> 的统计量文件写入点</strong>——旧稿里那种「统计量单独存一个文件」的描述，在当前这条线上不成立，请当作研究线的做法理解。
+        </p>
+
+        <h2>六、采样器：一个 batch 是怎么拼出来的</h2>
+
+        <p>
+            <code>AI/DataSampler.py:39</code> 的 <code>DataSampler</code> 是这条线的入口。构造函数一次收六个可调量（<code>:40-50</code>）：
+            <code>dataset</code>、<code>framerate</code>、<code>batch_size</code>、<code>function</code>（特征函数）、<code>start_padding</code> / <code>end_padding</code>、<code>coverage</code>、<code>cache</code>。
+            注意第四个参数：<strong>特征函数是以回调形式传进采样器的</strong>，这就是「特征不落盘」的机制解释。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/DataSampler.py:52-60, 90-95（节选）
+        self.Dataset = dataset
+        self.Framerate = framerate
+        self.BatchSize = batch_size
+        self.Function = function
+        self.StartPadding = start_padding
+        self.EndPadding = end_padding
+        self.Coverage = coverage
+        self.Cache = LRUCache(
+            max(1, int(cache * len(self.Dataset))), self.Dataset.LoadMotion
+        )
+        ...
+                    self.Timestamps[index] = motion.GetTimestamps(
+                        self.Framerate, self.StartPadding, self.EndPadding
+                    )
+        ...
+        self.Samples = sum([len(t) for t in self.Timestamps])
+</code></pre>
+
+        <div class="steps">
+            <ol>
+                <li><strong>启动时建时间戳表。</strong>线程池并行 <code>Dataset.LoadMotion(i)</code>，对每条动作求 <code>GetTimestamps(Framerate, StartPadding, EndPadding)</code>，存进 <code>self.Timestamps[i]</code>（<code>:75-93</code>）。<em>帧率重采样只发生在这里一次。</em></li>
+                <li><strong>算 epoch 规模。</strong><code>BatchCount = Coverage * Samples // BatchSize</code>，<code>TrainingSamples = BatchCount * BatchSize</code>（<code>:101-107</code>）。<code>coverage &lt; 1.0</code> 就是每个 epoch 只看一部分数据。</li>
+                <li><strong>按长度加权抽一条动作。</strong>概率 <code>len(Timestamps[i]) / Samples</code>（<code>:119-124</code>）——长动作被抽中的概率更大，且<em>每个 batch 只来自一条动作</em>。</li>
+                <li><strong>在该动作的时间戳里随机抽 BatchSize 个。</strong><code>np.random.choice(self.Timestamps[index], self.BatchSize)</code>（<code>:129</code>）。这就是全部的「打乱」：batch 内不排序，跨动作不打乱。</li>
+                <li><strong>预取。</strong><code>_Iterator</code> 用线程池把后续 batch 的 <code>Retrieve</code> 排队，<code>deque</code> 先进先出地 <code>yield</code>（<code>:134-169</code>）。</li>
+                <li><strong>取数并现算特征。</strong><code>DataBatch.Retrieve</code> 在该动作的锁内从 LRU 缓存取 <code>motion</code>，然后 <code>return self.Sampler.Function((motion, timestamps))</code>（<code>:171-183</code>）——返回的就是 <code>GetTrainingFeatures</code> 那对张量。</li>
+            </ol>
+        </div>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI/DataSampler.py:117-132（节选）
+    def SampleBatchesWithinMotions(self, current_epoch, total_epochs):
+        indices = np.arange(len(self.Dataset))
+        probabilities = [
+            len(self.Timestamps[i]) / self.Samples for i in range(len(self.Dataset))
+        ]
+        batches = []
+        for _ in range(self.BatchCount):
+            index = np.random.choice(indices, 1, p=probabilities)[0]
+            batches.append(
+                self.DataBatch(
+                    self,
+                    index,
+                    np.random.choice(self.Timestamps[index], self.BatchSize),
+                )
+            )
+        return self._Iterator(batches, current_epoch, total_epochs)
+</code></pre>
+
+        <p>
+            窗口与镜像不在采样器里。它们发生在特征函数内部：
+            <code>window = Tensor.RandomUniform(min=0.0, max=1.0)</code> 再喂给 <code>TimeSeries(-window/2, window/2, 10)</code>（<code>Program.py:139-140</code>），
+            以及 <code>mirrored = Tensor.RandomBool()</code>（<code>Program.py:134</code>）。
+            也就是说：<strong>同一个时间戳，每个 epoch 会看到不同的平滑窗口和不同的左右镜像</strong>——这是数据增强的真正位置，
+            它跟着特征函数走，而不是跟着数据文件走。这条结论在第九节的陷阱 2、3 里会反复用到。
+        </p>
+
+        <p>
+            边界处理我只读到 <code>GetTimestamps</code> 的两个 padding 参数为止：截断与重复索引的细节在 <code>Animation/Motion.py</code> 的那个方法里，
+            <em>本章没有把它读完整，因此不复述旧稿里「边界帧重复索引 bug」的说法</em>。
+            要自查很简单：把某条短动作的 <code>StartPadding/EndPadding</code> 拉大，打印 <code>Timestamps</code>，看首尾值是否重复出现同一个索引。
+        </p>
+
+        <div class="callout callout-warning">
+            <p>
+                <code>DataSampler</code> 用位置索引串起三样东西：<code>Timestamps[index]</code>、<code>Locks[index]</code>（<code>:75-76</code>）、<code>Cache.Get(index)</code>（<code>:58-60</code>、<code>:181</code>）。
+                这三者都对 <code>Dataset</code> 的目录扫描顺序敏感。中途往数据集目录里增删一个 <code>.npz</code>，索引全体平移；
+                LRU 缓存不会失效，于是你会拿到「索引 7 对应另一条动作」的旧对象。改数据集之后请重启进程，别指望热加载。
+            </p>
+        </div>
+
+        <h2>七、Unity 侧的同名管线</h2>
+
+        <p>
+            研究线的对应物在 <code>SIGGRAPH_Asia_2019/Unity/Assets/Scripts/DataProcessing/</code>，分五层：<code>Core/</code>、<code>Events/</code>、<code>Importer/</code>、<code>Modules/</code>、<code>Utility/</code>。
+            <strong>本地不存在 <code>AssetPipeline</code> 目录</strong>，旧教程写过这个名字，是错的。
+            C# 侧的模块基类比 Python 侧强得多：
+        </p>
+
+        <pre><code class="language-csharp">// 文件：SIGGRAPH_Asia_2019/Unity/Assets/Scripts/DataProcessing/Core/Module.cs:5-9（节选）
+public abstract class Module : ScriptableObject {
+
+    public enum ID {TimeSeries, Root, Style, Goal, Phase, Contact, HeightMap, DepthMap,
+                    CylinderMap, CuboidMap, SphereMap, DistanceMap, Motion, Length};
+
+    public MotionData Data;
+</code></pre>
+
+        <pre><code class="language-csharp">// 文件：同上，Module.cs:62-67（抽象接口）
+    public abstract ID GetID();
+    public abstract Module Initialise(MotionData data);
+    public abstract void Slice(Sequence sequence);
+    public abstract void Callback(MotionEditor editor);
+    protected abstract void DerivedDraw(MotionEditor editor);
+    protected abstract void DerivedInspector(MotionEditor editor);
+</code></pre>
+
+        <p>
+            两边基类的差别很能说明问题：<code>Module.cs:9</code> 让模块持有 <code>MotionData</code>，<code>Module.py:20</code> 让模块持有 <code>motion</code>——同一件事；
+            但 <code>Slice(Sequence)</code> 这个纯虚函数在 Python 侧没有对应物，因为 Unity 是在<em>导出时</em>把特征切进数组，而 Python 是在<em>取 batch 时</em>现算。
+            这一个差别，就是下面这张对照表里所有「暂无等价物」的根因。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>C#（Modules / Core / Events）</th><th>Python 对应物</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>Core/MotionData.cs</code></td><td><code>Animation/Motion.py:12</code></td><td>动作资产容器 + 模块挂载点，语义一致</td></tr>
+                <tr><td><code>Core/Module.cs:5</code></td><td><code>Animation/Module.py:13</code></td><td class="good">Python 弱契约：无抽象 <code>Slice</code>，通道顺序由调用方决定</td></tr>
+                <tr><td><code>Core/MotionEditor.cs</code></td><td><code>Components/MotionEditor.py:13</code></td><td>编辑器/运行时入口，<code>Program.py:101-106</code> 就在用它</td></tr>
+                <tr><td><code>Modules/MotionModule.cs</code></td><td><code>Animation/MotionModule.py:22</code></td><td class="good">同名同职</td></tr>
+                <tr><td><code>Modules/RootModule.cs</code></td><td><code>Animation/RootModule.py:21</code></td><td class="good">同名同职</td></tr>
+                <tr><td><code>Modules/ContactModule.cs</code></td><td><code>Animation/ContactModule.py:13</code></td><td>C# 另有 <code>Utility/BakedContacts.cs</code> 预烘焙；Python 侧未见同名预烘焙工具</td></tr>
+                <tr><td><code>Modules/TimeSeriesModule.cs</code></td><td><code>Animation/TimeSeries.py:9</code>（<code>Sample</code> 在 <code>:83</code>）</td><td class="bad">Python 的 TimeSeries 是「一组采样时刻」这个数据结构，不是 Module 子类：第 09 章的局部相位窗口就靠它（<code>Program.py:140</code>）</td></tr>
+                <tr><td><code>Modules/PhaseModule.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>相位在 Python 里由 demo/模型侧构造，不是一个挂载模块（回链第 09/10 章）</td></tr>
+                <tr><td><code>Modules/StyleModule.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>第 07 章的 style 潜向量在 MANN 的模型代码里，不在 <code>Animation/</code></td></tr>
+                <tr><td><code>Modules/GoalModule.cs</code></td><td>部分由 <code>Animation/GuidanceModule.py:17</code> 承担</td><td>Guidance 还会把自身结果写成 <code>.npz</code>（<code>:202</code>）</td></tr>
+                <tr><td><code>Modules/{HeightMap, DepthMap, CylinderMap, CuboidMap, SphereMap, DistanceMap}Module.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>我在 <code>ai4animation</code> 全包检索类定义，<code>Animation/</code> 下的 Module 子类只有 Motion / Root / Contact / Mirror / Guidance 五个，没有任何空间占据图模块</td></tr>
+                <tr><td><code>Events/Mirror.cs</code></td><td><code>Animation/MirrorModule.py:14</code> + <code>Program.py:134</code> 的 <code>Tensor.RandomBool()</code></td><td>C# 把增强做成资产图上的节点；Python 就地随机，无图</td></tr>
+                <tr><td><code>Events/{Noise, RescaleChilds, RotateChilds, SampleChilds, RescaleDependency, Transformation}.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>这层「事件式变换」在 Python 重写版没有搬过来</td></tr>
+                <tr><td><code>Core/MotionExporter.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>Python 不导出特征，只导出/加载 <code>.npz</code> 资产；特征由 <code>Function((motion, timestamps))</code> 现算（<code>DataSampler.py:183</code>）</td></tr>
+                <tr><td><code>Importer/{BVH, FBX, TRC, Animator}Importer.cs</code></td><td><code>Import/{BVH, FBX, GLB, Model}Importer.py</code></td><td>C# 有 TRC、没有 GLB；Python 有 GLB、没有 TRC</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <p>
+                读这张表的正确方式：不是「Python 少了 8 个模块」，而是<strong>占据图类特征（heightmap / depthmap / 各类 map）与依赖重缩放类增强，在这条可执行线上还没有实现</strong>。
+                想做第 15 章那种「落地形成立方体约束」的控制器，Python 侧要么补模块，要么在 demo 的特征函数里直接算——后者更贴近现有风格，因为它不动资产格式。
+            </p>
+        </div>
+
+        <h2>八、原语的通道代价</h2>
+
+        <p>
+            最后把协议量化一次。下图完全由代码里能数出来的常数构成：<code>FeedTensor.FeedVector3</code> 按 <code>x/y/z</code> 三个布尔决定 mask 长度（<code>FeedTensor.py:42-51</code>），
+            <code>ReadTensor</code> 的三个轴对偶方法分别是 2 通道（<code>ReadXY/ReadXZ/ReadYZ</code>，<code>:85-92</code>）、3 通道（<code>ReadVector3</code> 全开，<code>:61-83</code>）、6 通道（<code>ReadRotation3D</code> = 两次 <code>ReadVector3</code>，<code>:94-97</code>），<code>ReadRootDelta</code> 固定 3（<code>:54-59</code>）。
+        </p>
+
+        <figure class="diagram">
+            <script type="application/json" id="channel-cost">
+                {
+                    "title": { "text": "各 Feed/Read 原语一次消耗的通道数" },
+                    "tooltip": {},
+                    "grid": { "left": 10, "right": 20, "bottom": 60, "containLabel": true },
+                    "xAxis": {
+                        "type": "category",
+                        "axisLabel": { "rotate": 30, "interval": 0 },
+                        "data": [
+                            "FeedVector3(XZ)",
+                            "ReadVector3(XZ)",
+                            "ReadVector3(全)",
+                            "Feed(3 向量)",
+                            "ReadRootDelta",
+                            "ReadRotation3D"
+                        ]
+                    },
+                    "yAxis": { "type": "value", "name": "通道数", "minInterval": 1 },
+                    "series": [
+                        {
+                            "type": "bar",
+                            "name": "通道数",
+                            "barMaxWidth": 44,
+                            "label": { "show": true, "position": "top" },
+                            "data": [2, 2, 3, 3, 3, 6]
+                        }
+                    ]
+                }
+                </script>
+                <div class="echart" data-spec="channel-cost" style="height:380px">
+                    <div class="chart-fallback">
+                        FeedVector3(XZ) 2、ReadVector3(XZ) 2、ReadVector3(全) 3、Feed(3 向量) 3、ReadRootDelta 3、ReadRotation3D 6 通道。
+                    </div>
+                </div>
+            <figcaption>图 12-4　通道代价条形图。数据出处：<code>ai4animation/AI/FeedTensor.py:42-54</code> 与 <code>ai4animation/AI/ReadTensor.py:54-97</code>（非示例数据，全部来自这两个文件的实现）。</figcaption>
+        </figure>
+
+        <p>
+            把这张图乘上骨数与未来帧数，就是你模型的 <code>INPUT_DIM</code> / <code>OUTPUT_DIM</code>。
+            反过来，任何一次「我想再加一个通道」的冲动，都要落在这条乘法链上：<em>加在哪个位置、两侧各改哪一行、维度常数改不改、推理端读法改不改</em>。
+        </p>
+
+        <h2>九、八个会静默毁掉模型的陷阱</h2>
+
+        <p>每条都按「症状 → 为什么 → 怎么查」写。前六条足以覆盖绝大多数「损失能降、角色不对」的现场。</p>
+
+        <h3>1. 帧率不一致：速度类通道尺度全错</h3>
+        <p>
+            <strong>症状</strong>：姿态预测正常，根轨迹滑步或原地打转；模型看起来学会了，脚不动。<br>
+            <strong>为什么</strong>：采样器用 <code>GetTimestamps(self.Framerate, ...)</code> 重采样（<code>DataSampler.py:90-92</code>），
+            而速度是在这个帧距上差分出来的（<code>Program.py:154-157</code>）。推理端若用另一个帧率构造同样语义的量，数值尺度直接差一个倍数。<br>
+            <strong>怎么查</strong>：同一份动作分别按训练帧率与推理帧率算一帧根位移的模长，比值应当等于帧率比。不等于就是你的两侧帧率没对齐。
+        </p>
+
+        <h3>2. 改了特征拼接却没同步推理端</h3>
+        <p>
+            <strong>症状</strong>：训练收敛，验证损失也降，但控制器一接上就乱。<br>
+            <strong>为什么</strong>：Python 侧的特征只在内存里，训练端 <code>GetTrainingFeatures</code> 与推理端 <code>GetEditorFeatures</code> / <code>ReadTensor</code> 是<em>三份手写代码</em>（<code>Program.py:132/188/203</code>）。加一列时很容易只改一份。<br>
+            <strong>怎么查</strong>：把 <code>Feed</code> / <code>Read</code> 调用序列按行号列成清单，三处对比；顺序一致但宽度不一致也照样致命。
+        </p>
+
+        <h3>3. 镜像与相位/接触通道的左右耦合</h3>
+        <p>
+            <strong>症状</strong>：模型只朝一个方向转，或左右脚触点同时亮。<br>
+            <strong>为什么</strong>：<code>mirrored = Tensor.RandomBool()</code>（<code>Program.py:134</code>）之后被同时传进 <code>RootModule.GetTransforms</code> 与 <code>GetBoneTransformations</code>（<code>:143, 150, 155, 167, 175</code>），
+            镜像语义由 <code>MirrorModule.py:14</code> 定义。如果你有自己手写的前进方向、左右脚通道或相位（回链第 03/06/09 章），镜像时它们必须一起翻；漏一个就是标签泄漏。<br>
+            <strong>怎么查</strong>：取一条明显左转的动作，强制 <code>mirrored=True</code> 与 <code>False</code> 各导一次特征，逐通道看：位置应当镜像，朝向的 X/Z 分量应当变号，左右脚通道应当交换。
+        </p>
+
+        <h3>4. 统计量没跟着模型一起版本化</h3>
+        <p>
+            <strong>症状</strong>：换了数据集或换了 checkpoint，角色抖一下然后动作幅度不对。<br>
+            <strong>为什么</strong>：内嵌式统计量（<code>SequentialMLP.py:21-22</code>）会随 <code>state_dict</code> 走；外挂在 demo 上的统计量（<code>Reconstruction/Program.py:84</code>）不会。<br>
+            <strong>怎么查</strong>：<code>print([k for k in model.state_dict().keys() if "Stat" in k])</code>。列不出东西就说明尺度不在 checkpoint 里，那就必须把统计量和模型一起存档。
+        </p>
+
+        <h3>5. C# 导出与 Python 读取的 reshape 顺序不一致</h3>
+        <p>
+            <strong>症状</strong>：Unity 导出的特征在 Python 里读出来，骨头顺序或时间轴「转置了一下」。<br>
+            <strong>为什么</strong>：<code>ReadTensor</code> 用 <code>DetermineShape</code>（<code>:33-37</code>）把 <code>self.Fixed + [shape]</code> 拼出批量维，再 <code>reshape</code>（<code>:52</code>、<code>:107-109</code>）；
+            <code>FeedTensor.Feed</code> 则是 <code>Tensor.Flatten(values, start_dim=self.Flatten)</code>（<code>:34</code>）压平最后一维。两边都是行主序的隐含假设，而 C# 侧数组写入顺序由 <code>MotionExporter.cs</code> 自己决定。<br>
+            <strong>怎么查</strong>：导一条 2 帧 2 骨的动作，把 flatten 后的一维数组打出来，人工比对「(帧, 骨, 分量)」的展开次序，而不是靠更多帧去猜。
+        </p>
+
+        <h3>6. .npz 键名大小写与路径差异</h3>
+        <p>
+            <strong>症状</strong>：数据集明明有 200 个文件，<code>Generating data sampler for 0 files</code>；或加载时 <code>KeyError</code>。<br>
+            <strong>为什么</strong>：写路径时是无条件补 <code>.npz</code>（<code>Motion.py:218-219</code>、<code>:260-261</code>），扫目录时靠 <code>file.lower().endswith(".npz")</code>（<code>Dataset.py:27</code>）——后缀大小写混着放能扫到，但按原名打开就可能打不开；键名（<code>npz</code> 内部的 key）两侧没有任何一致性校验。<br>
+            <strong>怎么查</strong>：<code>python -c "import numpy as np; print(list(np.load('x.npz').keys()))"</code>，对两条不同来源的资产比 key 列表。
+        </p>
+
+        <h3>7. Verify 越界只打印不抛异常</h3>
+        <p>
+            <strong>症状</strong>：日志里飘着一行 <code>Attempting to feed more values than inputs available</code>，训练照样跑完。<br>
+            <strong>为什么</strong>：<code>FeedTensor.py:25-31</code> 与 <code>ReadTensor.py:25-31</code> 返回 <code>False</code>，调用方 <code>Feed</code> 直接 <code>return</code>（<code>:36-37</code>），<code>Read</code> 返回 <code>None</code>（<code>:44-45</code>）；<code>GetTensor</code> 也只在写少时打印（<code>FeedTensor.py:56-61</code>）。<br>
+            <strong>怎么查</strong>：训练脚本最前面把 <code>print</code> 换成真断言，或把 stdout 抓下来 grep 这两个句子。宁可让训练崩在第一 batch。
+        </p>
+
+        <h3>8. batch 内只有一条动作</h3>
+        <p>
+            <strong>症状</strong>：梯度噪声大、风格单一，或某个 batch 里所有样本几乎一样。<br>
+            <strong>为什么</strong>：<code>SampleBatchesWithinMotions</code> 是「先抽一条动作、再在这条动作里抽 <code>BatchSize</code> 个时间戳」（<code>:124-131</code>）。这是设计，不是 bug——它保证时序局部性，代价是单 batch 跨动作多样性为零。<br>
+            <strong>怎么查</strong>：打乱或混合之前，先确认你的方法是否依赖 batch 内多样性（对比学习、码本的 commitment 类损失尤其敏感）。
+        </p>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>特征是<strong>任务的属性</strong>，不是数据的属性：同一份 <code>Motion</code>（<code>Motion.py:12</code>）在 PFNN / MANN / 码本匹配下需要完全不同的通道集合。</li>
+            <li>导入侧（<code>Import/*.py</code>，入口 <code>convert</code> 见 <code>setup.py:14-18</code>）把 FBX/BVH/GLB 统一收敛成 <code>[F,J,4,4]</code> 世界矩阵资产，此后没人再碰原始格式。</li>
+            <li>模块基类极薄：<code>Module.py:13-32</code> 只持 <code>motion</code> 和可视化开关；通道布局由调用方（demo）决定，这是 C# 侧 <code>Module.cs:62-67</code> 用纯虚 <code>Slice</code> 强制的东西。</li>
+            <li>协议的心脏是 <code>FeedTensor</code> / <code>ReadTensor</code> 那对单调前进的 <code>Pivot</code>：写序 = 读序，宽度也要相等。校验越界只 <code>print</code>，因此错位静默生效。</li>
+            <li>「同一份 Motion / 同帧率 / 同骨架」这个三同说法在代码里没有对应实体；真实约束分别在 <code>DataSampler.py:177-183</code>、<code>:90-92</code>、<code>Program.py:150</code>。它更值得记的版本是：<em>特征不落盘</em>，所以协议错了不会有任何文件来阻止你。</li>
+            <li>统计量最好是网络子模块（<code>Statistics.py:48</code> 是 <code>nn.Module</code>，<code>SequentialMLP.py:21-22</code> 内嵌）；挂在 demo 上的统计量不进 checkpoint，尺度就会随数据集漂移。</li>
+            <li>一个 batch = 按长度加权抽一条动作 → 在该动作时间戳里抽 <code>BatchSize</code> 个 → 线程预取 → 特征函数现算；窗口与镜像随机化在特征函数里（<code>Program.py:134, 139-140</code>），不在采样器里。</li>
+            <li>Unity 的 13 个模块与 8 个事件变换里，占据图（height/depth/cylinder/cuboid/sphere/distance map）、style、phase 与「特征导出」在 Python 侧<em>暂无等价物</em>；<code>AssetPipeline</code> 目录不存在。</li>
+            <li>改特征的正确影响半径是：一处 <code>Feed</code> 顺序、一处 <code>Read</code> 顺序、两个维度常数、以及帧率与镜像语义。数据文件不用重导——除非你动了骨架顺序或导入器。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <h4>延伸阅读</h4>
+            <p>
+                代码顺序建议：<code>AI/FeedTensor.py</code>（63 行）与 <code>AI/ReadTensor.py</code>（110 行）整读一遍，
+                然后读 <code>Demos/AI/SequencePrediction/Program.py:132-201</code> 这一段闭环，
+                再读 <code>AI/DataSampler.py:39-183</code>；C# 侧读 <code>DataProcessing/Core/Module.cs</code> 与 <code>Modules/</code> 里任意一个 map 模块，体会「导出期切特征」的写法差异。
+                概念上的前序章节：第 02 章（世界矩阵资产格式）、第 03 章（向量与旋转的分量约定，决定 XZ 那两通道到底是什么）、第 05 章（FK 让骨架顺序成为维度的来源）。
+            </p>
+        </div>
+
+        <p>
+            现在你手里有了一个能吐出 <code>(xBatch, yBatch)</code> 的迭代器，也知道了这两个张量的每个数字从哪来。
+            下一章 <a href="13-训练循环与优化器.html">训练循环与优化器</a> 接着处理它的下游：
+            <code>Program.py:120-130</code> 那十行训练循环里，<code>learn(..., epoch == 1)</code> 的惰性初始化、优化器的学习率调度，以及为什么统计量的 <code>Update</code> 必须和梯度步同步。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">目录</a>
+            <a href="11-码本匹配与离散潜空间.html">← 上一章</a>
+            <a href="13-训练循环与优化器.html">下一章 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

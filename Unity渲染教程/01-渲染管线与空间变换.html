@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>渲染管线与空间变换 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-Shader基础.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>渲染管线与空间变换</h1>
+
+        <p>屏幕上每个像素的颜色，都是一串顶点数据经过固定流水线加工后的结果。不理解这条流水线，写 Shader 时就只能靠试错；理解了它，后面所有光照、阴影、后处理技术都能落到流水线的某个具体阶段上。本章先把流水线走一遍，再把其中最容易被含糊带过的部分——矩阵与坐标空间——彻底讲清。</p>
+
+        <h2>一帧画面是怎么产生的</h2>
+
+        <p>CPU 侧每帧做三件事：剔除（哪些物体在视锥内）、排序（先画谁后画谁）、提交 Draw Call（告诉 GPU 画什么、用什么状态）。GPU 拿到一个 Draw Call 后，按下面的阶段加工：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A[顶点数据] --> B[顶点着色器<br>空间变换]
+    B --> C[图元装配<br>与裁剪]
+    C --> D[光栅化<br>三角形变片元]
+    D --> E[片元着色器<br>算颜色]
+    E --> F[逐片元测试<br>深度/模板/混合]
+    F --> G[帧缓冲]
+</pre>
+            <figcaption>GPU 渲染流水线：可编程的是顶点与片元两个阶段，其余阶段只能通过渲染状态配置</figcaption>
+        </figure>
+
+        <ul>
+            <li><strong>顶点着色器</strong>：每个顶点执行一次。核心任务是把顶点从模型空间变换到裁剪空间，顺带传递 UV、法线等数据。</li>
+            <li><strong>光栅化</strong>：把三角形覆盖到的像素转成"片元"（fragment）。片元不等于像素——同一像素可能被多个三角形覆盖，产生多个片元，最终谁能留下由测试阶段决定。</li>
+            <li><strong>片元着色器</strong>：每个片元执行一次，输入是顶点数据经过<strong>透视校正插值</strong>后的结果。光照计算、纹理采样都发生在这里。</li>
+            <li><strong>逐片元测试</strong>：裁剪测试（<code>clip</code>）、深度测试（ZTest）、模板测试、混合（Blend）。深度测试让近处物体挡住远处物体，混合让透明物体叠加。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>为什么顶点着色器里算光照效果差？</strong>顶点着色器只在顶点上执行，结果插值到整个三角形。高光这种非线性变化剧烈的信号，在低模上插值后会严重失真——这就是逐顶点光照（Gouraud）与逐片元光照（Phong）的本质区别。现代实时渲染几乎总是把光照放在片元着色器。
+        </div>
+
+        <h2>四个坐标空间</h2>
+
+        <p>一个顶点从建模软件到屏幕，要经过四次"换坐标系"。每个空间存在的理由都不同：</p>
+
+        <table>
+            <thead>
+                <tr><th>空间</th><th>原点与轴向</th><th>为什么需要它</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>模型空间 Object</td><td>模型自己的轴心</td><td>建模与复用：同一个网格可以摆在场景任何位置</td></tr>
+                <tr><td>世界空间 World</td><td>场景原点，Unity 左手系 Y 向上</td><td>全局一致的参照系：光照方向、摄像机位置都在这里表达</td></tr>
+                <tr><td>观察空间 View</td><td>摄像机位置，看向 -Z</td><td>把"谁在前谁在后"变成简单的 Z 比较</td></tr>
+                <tr><td>裁剪空间 Clip</td><td>齐次坐标 (x, y, z, w)</td><td>把视锥体压成规则立方体，方便裁剪与透视除法</td></tr>
+            </tbody>
+        </table>
+
+        <p>三次变换分别由三个矩阵完成，串起来就是常说的 MVP。这张图给出每个矩阵的输入输出和 Unity 中对应的内置变量：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 960 210" role="img" aria-label="MVP 变换链：模型空间顶点经 M 矩阵到世界空间，经 V 矩阵到观察空间，经 P 矩阵到裁剪空间，透视除法后到 NDC">
+                <rect x="10" y="60" width="130" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="75" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">模型空间</text>
+                <text x="75" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">positionOS</text>
+                <line x1="140" y1="95" x2="172" y2="95" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="172,90 180,95 172,100" fill="var(--primary)"/>
+                <text x="160" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="13">M</text>
+                <rect x="180" y="60" width="130" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="245" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">世界空间</text>
+                <text x="245" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">positionWS</text>
+                <text x="245" y="158" text-anchor="middle" fill="var(--text-muted)" font-size="13">光照计算在这里</text>
+                <line x1="310" y1="95" x2="342" y2="95" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="342,90 350,95 342,100" fill="var(--primary)"/>
+                <text x="330" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="13">V</text>
+                <rect x="350" y="60" width="130" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="415" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">观察空间</text>
+                <text x="415" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">positionVS</text>
+                <line x1="480" y1="95" x2="512" y2="95" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="512,90 520,95 512,100" fill="var(--primary)"/>
+                <text x="500" y="80" text-anchor="middle" fill="var(--text-muted)" font-size="13">P</text>
+                <rect x="520" y="60" width="130" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="585" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">裁剪空间</text>
+                <text x="585" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">positionCS</text>
+                <text x="585" y="158" text-anchor="middle" fill="var(--text-muted)" font-size="13">SV_POSITION</text>
+                <line x1="650" y1="95" x2="682" y2="95" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <polygon points="682,90 690,95 682,100" fill="var(--callout-warning-bar)"/>
+                <text x="670" y="72" text-anchor="middle" fill="var(--text-muted)" font-size="13">÷w</text>
+                <rect x="690" y="60" width="120" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="750" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">NDC</text>
+                <text x="750" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">[-1, 1]³</text>
+                <line x1="810" y1="95" x2="842" y2="95" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="842,90 850,95 842,100" fill="var(--callout-tip-bar)"/>
+                <rect x="850" y="60" width="100" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="900" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">屏幕像素</text>
+                <text x="900" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">视口映射</text>
+                <text x="245" y="35" text-anchor="middle" fill="var(--text-muted)" font-size="13">可编程：顶点着色器负责 M→V→P</text>
+                <text x="790" y="35" text-anchor="middle" fill="var(--text-muted)" font-size="13">固定管线：GPU 自动完成</text>
+            </svg>
+            <figcaption>MVP 变换链：顶点着色器只负责算到裁剪空间，透视除法与视口映射由 GPU 固定阶段完成</figcaption>
+        </figure>
+
+        <h3>M：模型矩阵里有什么</h3>
+
+        <p>模型矩阵是平移、旋转、缩放三个矩阵的乘积 \(M = T \cdot R \cdot S\)。注意顺序：<strong>先缩放、再旋转、最后平移</strong>。如果先平移再缩放，物体会连同它到原点的距离一起被缩放，位置就飘了。4×4 矩阵的左上 3×3 承载旋转与缩放，第四列承载平移：</p>
+
+<pre><code class="language-hlsl">// 一个典型的模型矩阵（缩放 2、绕 Y 转 90°、平移到 (3, 0, 5)）
+// Unity 中即 unity_ObjectToWorld / UNITY_MATRIX_M
+float4x4 M = float4x4(
+    0, 0, -2, 3,
+    0, 2,  0, 0,
+    2, 0,  0, 5,
+    0, 0,  0, 1
+);
+// 点：w = 1，平移生效
+float4 worldPos = mul(M, float4(posOS, 1.0));
+// 方向：w = 0，平移不生效——方向不该被物体位置影响
+float3 worldDir = mul((float3x3)M, dirOS);</code></pre>
+
+        <div class="callout callout-danger">
+            <strong>陷阱：非统一缩放下直接用法线变换矩阵</strong>。法线必须始终垂直于表面。当模型被非统一缩放（比如 Y 压扁一半）时，用 M 的 3×3 部分变换法线会让它不再垂直于表面，光照随之出错。正确做法是用<strong>模型矩阵的逆转置</strong>（Unity 里 <code>unity_WorldToObject</code> 的转置，即 <code>mul(normal, (float3x3)unity_WorldToObject)</code>）。统一缩放没有这个问题，所以很多示例代码"看起来能用"，一压扁模型就穿帮。
+        </div>
+
+        <h3>P：投影矩阵与透视除法</h3>
+
+        <p>透视投影矩阵做的事，本质上是把"远处的东西缩小"编码进 w 分量：变换后 \(w = -z_{view}\)（离摄像机越远 w 越大）。GPU 随后执行透视除法 \(x/w, y/w, z/w\)，近大远小就自然出现了。这解释了两个常见疑问：</p>
+
+        <ul>
+            <li><strong>为什么 <code>SV_POSITION</code> 是 float4 而不是 float3？</strong>因为裁剪和插值都需要 w。片元着色器里拿到的 <code>SV_POSITION.xy</code> 已经是屏幕像素坐标，而自定义插值器里的 positionCS 还保留着裁剪空间值。</li>
+            <li><strong>为什么屏幕深度不是线性的？</strong>透视除法后 z/w 与视距是倒数关系，精度集中在近处。拿深度纹理重建世界坐标时必须先线性化（<code>LinearEyeDepth</code> / <code>Linear01Depth</code>），第 10、13 章会反复用到。</li>
+        </ul>
+
+        <div class="sidebar-note">
+            <strong>平台差异</strong>：OpenGL 的 NDC z 范围是 [-1, 1]，D3D/Metal/Vulkan 是 [0, 1]；部分平台裁剪空间 Y 朝下。Unity 用 <code>UNITY_NEAR_CLIP_VALUE</code>、<code>_ProjectionParams.x</code> 等宏抹平差异。自己写投影相关代码（如屏幕空间效果）时优先用这些宏，不要硬编码，否则换个平台画面就上下颠倒。
+        </div>
+
+        <h2>动手：用矩阵画一个变换网格</h2>
+
+        <p>Catlike Coding 原系列的第一篇用 C# 手动构造矩阵来建立直觉，这里给出可直接运行的核心代码——一个把点阵从"网格布局"渐变到"圆环布局"的组件，变换完全由矩阵驱动：</p>
+
+<pre><code class="language-csharp">using UnityEngine;
+
+public class TransformationGrid : MonoBehaviour {
+    public Transform pointPrefab;      // 一个小立方体 Prefab
+    public int resolution = 10;
+    Transform[] points;
+
+    void Awake () {
+        points = new Transform[resolution * resolution];
+        for (int i = 0; i &lt; points.Length; i++) {
+            Transform p = points[i] = Instantiate(pointPrefab);
+            p.localScale = Vector3.one / resolution;
+            p.SetParent(transform, false);
+        }
+    }
+
+    void Update () {
+        // 用时间驱动的缩放矩阵：三个轴各自呼吸
+        float t = Time.time;
+        Matrix4x4 scale = Matrix4x4.Scale(new Vector3(
+            1f + 0.3f * Mathf.Sin(t),
+            1f + 0.3f * Mathf.Sin(t * 1.3f),
+            1f + 0.3f * Mathf.Sin(t * 0.7f)));
+        Matrix4x4 rotate = Matrix4x4.Rotate(Quaternion.Euler(0f, t * 30f, 0f));
+        Matrix4x4 m = rotate * scale;   // 先缩放后旋转，与 GPU 的 TRS 顺序一致
+
+        int i2 = 0;
+        for (int x = 0; x &lt; resolution; x++)
+        for (int z = 0; z &lt; resolution; z++) {
+            Vector3 gridPos = new Vector3(
+                (x + 0.5f) / resolution - 0.5f, 0f,
+                (z + 0.5f) / resolution - 0.5f);
+            points[i2++].localPosition = m.MultiplyPoint3x4(gridPos);
+        }
+    }
+}</code></pre>
+
+        <p>两个值得注意的细节：</p>
+
+        <ul>
+            <li><code>MultiplyPoint3x4</code> 假设 w=1 且结果 w=1，跳过第四行计算——它只适用于仿射变换（TRS）。投影变换必须用 <code>MultiplyPoint</code>，它会做透视除法。</li>
+            <li>Unity 的 <code>Matrix4x4</code> 是<strong>列主序</strong>存储、按 <code>m[row, col]</code> 访问；HLSL 的 <code>float4x4</code> 默认按行解释。C# 传矩阵给 Shader 时 Unity 自动处理，但如果你手动填数组就要小心转置问题。</li>
+        </ul>
+
+        <details>
+            <summary>点击展开：为什么 mul(M, v) 和 mul(v, M) 结果不同</summary>
+            <div class="details-content">
+                <p>HLSL 中向量放在 <code>mul</code> 第二个参数时被当作<strong>列向量</strong>（矩阵×列向量，常规数学写法）；放在第一个参数时被当作<strong>行向量</strong>（等价于乘转置矩阵）。两者互为转置关系。Unity 内置 Shader 两种风格都有：变换位置用 <code>mul(UNITY_MATRIX_MVP, v)</code>，变换法线用 <code>mul(v, (float3x3)unity_WorldToObject)</code>——后者正是"逆转置"的行向量写法，一行代码同时完成了求逆（WorldToObject 本身就是 M 的逆）和转置（行向量乘法）。</p>
+            </div>
+        </details>
+
+        <h2>调试思路</h2>
+
+        <ul>
+            <li><strong>物体全黑或位置错乱</strong>：先检查是不是把方向当点变换（w=0/1 用错），或把法线直接用 M 变换。</li>
+            <li><strong>画面上下颠倒</strong>：多半发生在采样 RenderTexture 或写屏幕空间效果时，用 <code>_ProjectionParams.x</code> 翻转 UV.y。</li>
+            <li><strong>远处物体闪烁（z-fighting）</strong>：深度精度不足。拉大 Near Clip、缩小 Far Clip 比改 Shader 更有效；共面几何用 <code>Offset</code> 微调。</li>
+            <li><strong>Frame Debugger</strong>（Window → Analysis → Frame Debugger）逐个 Draw Call 回放，能看到每次提交用的矩阵与渲染状态，是渲染调试的第一工具。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>GPU 流水线中只有顶点、片元两个阶段可编程，其余靠渲染状态配置</li>
+            <li>MVP 三次变换：M 到世界（光照参照系）、V 到观察、P 到裁剪；透视除法由 GPU 完成</li>
+            <li>点用 w=1、方向用 w=0；非统一缩放下法线要用逆转置矩阵</li>
+            <li>屏幕深度非线性，重建位置前必须线性化</li>
+            <li>渲染问题先开 Frame Debugger，别靠猜</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-1/" target="_blank">Catlike Coding: Rendering 1 - Matrices（本系列原文）</a></li>
+                <li><a href="https://zhuanlan.zhihu.com/p/137429554" target="_blank">知乎中文翻译系列目录：基础渲染 20 篇</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="02-Shader基础.html">下一章：Shader 基础 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

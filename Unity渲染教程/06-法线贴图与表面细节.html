@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>法线贴图与表面细节 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="05-多光源渲染.html">← 上一章</a>
+        <a href="07-阴影.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>法线贴图与表面细节</h1>
+
+        <p>低模 + 法线贴图是实时渲染最重要的"作弊"：几何保持几百个三角形，光照却表现出几万个三角形的凹凸。本章讲清切线空间的构造、法线贴图的解码与 DXT5nm 压缩，再叠加细节法线与视差映射，把"假凹凸"的能与不能划出清晰边界。</p>
+
+        <h2>为什么用切线空间</h2>
+
+        <p>法线贴图里存的不是世界空间法线，而是<strong>相对表面自身坐标系的偏移</strong>。这个坐标系叫切线空间：T（切线，沿 U 方向）、B（副切线，沿 V 方向）、N（法线）。三者构成 TBN 矩阵，负责把贴图里的法线转到世界空间：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 760 300" role="img" aria-label="切线空间示意：表面上一点，T 沿纹理 U 方向，B 沿 V 方向，N 垂直表面；法线贴图存的蓝色向量是相对 TBN 的偏移">
+                <path d="M 100 240 L 420 240 L 520 170 L 200 170 Z" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="150" y="265" fill="var(--text-muted)" font-size="13">表面（一个三角形片元区域）</text>
+                <circle cx="310" cy="205" r="4" fill="var(--text-strong)"/>
+                <line x1="310" y1="205" x2="452" y2="205" stroke="var(--primary)" stroke-width="2.5"/>
+                <polygon points="452,200 460,205 452,210" fill="var(--primary)"/>
+                <text x="470" y="210" fill="var(--text-strong)" font-size="15">T（U 方向）</text>
+                <line x1="310" y1="205" x2="376" y2="158" stroke="var(--callout-tip-bar)" stroke-width="2.5"/>
+                <polygon points="370,154 382,154 376,166" fill="var(--callout-tip-bar)"/>
+                <text x="390" y="148" fill="var(--text-strong)" font-size="15">B（V 方向）</text>
+                <line x1="310" y1="205" x2="310" y2="68" stroke="var(--callout-warning-bar)" stroke-width="2.5"/>
+                <polygon points="305,68 310,60 315,68" fill="var(--callout-warning-bar)"/>
+                <text x="322" y="66" fill="var(--text-strong)" font-size="15">N（几何法线）</text>
+                <line x1="310" y1="205" x2="368" y2="92" stroke="var(--callout-danger-bar)" stroke-width="2" stroke-dasharray="6 4"/>
+                <polygon points="362,92 372,84 372,98" fill="var(--callout-danger-bar)"/>
+                <text x="382" y="90" fill="var(--text-strong)" font-size="14">贴图解码出的扰动法线</text>
+                <text x="560" y="70" fill="var(--text-muted)" font-size="14">世界法线 =</text>
+                <text x="560" y="94" fill="var(--text-muted)" font-size="14">T·x + B·y + N·z</text>
+                <text x="560" y="130" fill="var(--text-muted)" font-size="13">贴图 (0.5, 0.5, 1) 解码为</text>
+                <text x="560" y="152" fill="var(--text-muted)" font-size="13">(0, 0, 1)：不扰动，沿 N</text>
+            </svg>
+            <figcaption>切线空间贴着表面走：同一张法线贴图可以贴到任何朝向的模型上，这就是它相对模型空间法线贴图的优势</figcaption>
+        </figure>
+
+        <p>切线空间还有两个工程红利：贴图可平铺复用（砖墙法线贴满整面墙）；模型变形（蒙皮动画）时 TBN 跟着顶点走，法线自动跟随。</p>
+
+        <h2>解码与 Unity 的约定</h2>
+
+<pre><code class="language-hlsl">struct v2f {
+    float4 position : SV_POSITION;
+    float2 uv : TEXCOORD0;
+    float4 tangentWS : TEXCOORD1;   // w 分量存副切线符号！
+    float3 normalWS : TEXCOORD2;
+    float3 worldPos : TEXCOORD3;
+};
+
+v2f vert (appdata_full v) {
+    v2f i;
+    i.position = UnityObjectToClipPos(v.vertex);
+    i.uv = TRANSFORM_TEX(v.texcoord, _MainTex);
+    i.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
+    i.normalWS = UnityObjectToWorldNormal(v.normal);
+    i.tangentWS = float4(UnityObjectToWorldDir(v.tangent.xyz), v.tangent.w);
+    return i;
+}
+
+float3 frag (v2f i) : SV_TARGET {
+    // UnpackNormal 处理 DXT5nm 平台差异，返回 [-1,1] 范围法线
+    float3 tangentNormal = UnpackNormal(tex2D(_BumpMap, i.uv));
+    tangentNormal.xy *= _BumpScale;               // 凹凸强度
+    tangentNormal.z = sqrt(1 - saturate(dot(tangentNormal.xy, tangentNormal.xy)));
+
+    float3 N = normalize(i.normalWS);
+    float3 T = normalize(i.tangentWS.xyz);
+    float3 B = cross(N, T) * i.tangentWS.w;       // 符号决定镜像 UV 的手性
+    float3 worldNormal = normalize(T * tangentNormal.x + B * tangentNormal.y + N * tangentNormal.z);
+    return worldNormal * 0.5 + 0.5;               // 可视化输出
+}</code></pre>
+
+        <ul>
+            <li><strong>tangent.w 不是摆设</strong>：镜像 UV（左右对称的模型共用半张贴图）会让副切线方向翻转，w = ±1 记录手性。丢掉它，模型一半的凹凸方向是反的。</li>
+            <li><strong>DXT5nm</strong>：法线只有 XY 是有效数据，Z 可重建。DXT5nm 把 X 塞进 A 通道、Y 留在 G 通道（这两通道压缩质量最高），<code>UnpackNormal</code> 自动处理。所以法线贴图导入类型必须选 Normal map，让 Unity 做重排。</li>
+            <li><strong>副切线用叉积重建</strong>而不是从顶点读，省一个插值器；<code>cross(N, T) * w</code> 的顺序与 Unity 约定一致，写反了凹凸上下颠倒。</li>
+        </ul>
+
+        <div class="callout callout-danger">
+            <strong>陷阱：凹凸强度不能简单整体缩放</strong>。<code>tangentNormal *= _BumpScale</code> 会连 Z 一起缩，归一化后强度根本没变。正确做法只缩 XY 再重建 Z（如上），这样 _BumpScale &gt; 1 能增强凹凸、0 能完全抹平。
+        </div>
+
+        <h2>细节法线：两级凹凸</h2>
+
+        <p>与第 3 章细节颜色同理：主法线定大结构，细节法线高 Tiling 补近距离颗粒。合并两组切线空间法线用 Whiteout 混合（快且效果足够好）：</p>
+
+<pre><code class="language-hlsl">float3 mainN = UnpackNormal(tex2D(_BumpMap, i.uv.xy));
+float3 detailN = UnpackNormal(tex2D(_DetailBump, i.uv.zw));
+// Whiteout 混合：XY 相加、Z 相乘
+float3 blended = normalize(float3(mainN.xy + detailN.xy, mainN.z * detailN.z));</code></pre>
+
+        <details>
+            <summary>点击展开：为什么不直接相加或只用细节法线</summary>
+            <div class="details-content">
+                <p>直接相加两个法线再归一化，会让两个都朝同一方向偏的区域过度偏转（双倍强度），且 Z 分量相加后整体变"平"。Whiteout 把 XY 扰动叠加、Z 用乘积保留两者的"平坦度"，视觉上接近重新烘焙的合并法线。要求更高的场合用 RNM（Reoriented Normal Mapping），多几条指令换更准确的旋转合成。远处细节法线应该淡出（按 mip 或距离 lerp 到主法线），否则高频法线在远处产生闪烁——法线的 mip 平均会自然变平，但 specular aliasing 仍需配合粗糙度 mip 修正（Toksvig / 法线方差转粗糙度，属于进阶话题）。</p>
+            </div>
+        </details>
+
+        <h2>视差映射：让凹凸"动起来"</h2>
+
+        <p>法线贴图的破绽在掠射角：凹凸只有明暗变化，没有遮挡与位移，看起来是画在平面上的。视差映射用高度图偏移采样 UV，模拟"高点挡住低点"：</p>
+
+<pre><code class="language-hlsl">// 切线空间视线方向（把世界视线乘 TBN 的转置）
+float3 viewTS = float3(dot(viewWS, T), dot(viewWS, B), dot(viewWS, N));
+
+// 朴素视差：一次高度采样，按视线倾斜程度偏移 UV
+float height = tex2D(_HeightMap, i.uv).r;
+float2 offset = viewTS.xy / viewTS.z * (height - 0.5) * _ParallaxStrength;
+float2 parallaxUV = i.uv + offset;
+// 之后所有贴图（albedo/法线/细节）都用 parallaxUV 采样</code></pre>
+
+        <div class="callout callout-warning">
+            <strong>朴素视差在掠射角会"游泳"</strong>：viewTS.z 趋近 0 时偏移爆炸。生产方案是<strong>陡峭视差/视差遮蔽映射（POM）</strong>：沿视线在高度场里做 8–32 层射线步进找交点，再在相邻两层间插值。成本随层数线性涨，只在近景重要材质（地面、砖墙特写）上使用，并随距离淡出回普通法线贴图。
+        </div>
+
+        <p>视差的能力边界要清楚：它只偏移采样，<strong>轮廓仍是平的</strong>，也没有自阴影。要真轮廓位移得用曲面细分 + 顶点位移（第 12 章）。</p>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>凹凸方向反了</strong>：查 cross 顺序与 tangent.w；法线贴图绿通道约定 OpenGL（Y+）与 DirectX（Y−）相反，导入设置 Flip Green Channels 可切换。</li>
+            <li><strong>一半模型凹凸镜像错乱</strong>：丢了 tangent.w 手性符号。</li>
+            <li><strong>法线贴图发蓝紫色但没效果</strong>：导入类型没设 Normal map，或采样后忘了 UnpackNormal（直接用 [0,1] 值当法线，整体朝一个方向偏）。</li>
+            <li><strong>接缝处光照断裂</strong>：UV 接缝两侧切线不连续，建模端软化法线/统一切线（MikkTSpace）是根治手段。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>切线空间 TBN 让法线贴图可复用、随动画变形；tangent.w 承载镜像手性</li>
+            <li>UnpackNormal + 只缩 XY 重建 Z 是正确的解码与强度控制</li>
+            <li>细节法线用 Whiteout 混合，远处淡出防闪烁</li>
+            <li>视差映射补遮挡感但不改轮廓；掠射角需要 POM，轮廓位移交给细分</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-6/" target="_blank">Catlike Coding: Rendering 6 - Bumpiness</a></li>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-20/" target="_blank">Catlike Coding: Rendering 20 - Parallax</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="05-多光源渲染.html">← 上一章：多光源渲染</a>
+            <a href="07-阴影.html">下一章：阴影 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,5 +1,11 @@
 [
   {
+    "dir": "AI4Animation 深度学习角色动画教程",
+    "title": "AI4Animation 深度学习角色动画教程 - 目录",
+    "chapters": 17,
+    "updated": "2026-11-26"
+  },
+  {
     "dir": "AI4Animation教程",
     "title": "AI4Animation 深度教程 - 数据驱动角色动画与神经运动控制",
     "chapters": 14,
@@ -16,6 +22,12 @@
     "title": "Unity DOTS 与 Netcode for GameObjects 入门教程",
     "chapters": 11,
     "updated": "2026-11-18"
+  },
+  {
+    "dir": "Unity渲染教程",
+    "title": "Unity 渲染教程",
+    "chapters": 18,
+    "updated": "2026-11-25"
   },
   {
     "dir": "ecs-dot-tutorial",

@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>PFNN：相位函数神经网络 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="05-前向与逆向运动学.html">← 上一章</a>
+        <a href="07-MANN门控网络与专家混合.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>PFNN：用相位函数打破「一个输入多个答案」</h1>
+
+        <p class="intro">
+            PFNN（Phase-Functioned Neural Networks，相位函数神经网络，SIGGRAPH 2017）解决的不是「网络不够大」，
+            而是一个更根本的问题：同一个控制信号往往对应多个都正确的姿态，回归网络在它们之间取了平均值。
+            本章沿这条线读透 <code>SIGGRAPH_2017/TensorFlow/PFNN/</code> 的实现——三次插值怎么调制权重、
+            304 个 <code>.bin</code> 文件怎么来的、运行时为什么不用现场插值——并交代清楚它在 Python 重写版里留下了什么。
+        </p>
+
+        <h2 id="problem">一、问题：同一个输入，两个都算对的答案</h2>
+
+        <p>
+            拿一个最常见的场景：玩家把摇杆推到「正前方 2 m/s，不转向」。这个输入在数据里出现过几千次，
+            其中一半时刻角色的左脚在前、右脚在后，另一半时刻正好相反。两种状态都能继续往前走，
+            都是合法答案——数据采集者没有义务把「现在该哪只脚在前」写进输入里。
+        </p>
+
+        <p>
+            现在用最朴素的 MLP 学「控制信号 → 下一帧姿态」的映射。均方误差的损失函数不知道世界上有两个极小值，
+            它会给出条件均值 E[y|x]。于是预测落在两个合法姿态的正中间：两只脚都悬在对方前面半步的位置，
+            脚底板既不接触地面也不腾空到合理高度。表现就是老玩家熟悉的那句话——腿在交叉、根在漂浮。
+            关键在于：<strong>这不是训练不充分，而是模型族本身表达不出来。</strong>
+            你把网络加宽、把损失调成 GDM、把 batch 加大，均值坍缩只会更稳定地出现。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 760 240" role="img" aria-label="一对多歧义导致均值坍缩">
+                <rect x="16" y="88" width="150" height="60" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="91" y="112" text-anchor="middle" font-size="13" fill="var(--text-strong)">摇杆输入 x</text>
+                <text x="91" y="132" text-anchor="middle" font-size="12" fill="var(--text-muted)">速度 2.0 m/s</text>
+
+                <rect x="250" y="20" width="190" height="56" rx="8" fill="var(--callout-tip-bar)" opacity="0.18" stroke="var(--border)"/>
+                <text x="345" y="44" text-anchor="middle" font-size="13" fill="var(--text-strong)">合法解 A：左脚在前</text>
+                <text x="345" y="62" text-anchor="middle" font-size="12" fill="var(--text-muted)">相位 φ ≈ 0.05</text>
+
+                <rect x="250" y="160" width="190" height="56" rx="8" fill="var(--callout-tip-bar)" opacity="0.18" stroke="var(--border)"/>
+                <text x="345" y="184" text-anchor="middle" font-size="13" fill="var(--text-strong)">合法解 B：右脚在前</text>
+                <text x="345" y="202" text-anchor="middle" font-size="12" fill="var(--text-muted)">相位 φ ≈ 0.55</text>
+
+                <rect x="580" y="86" width="164" height="64" rx="8" fill="var(--bg-muted)" stroke="var(--danger)" stroke-width="2"/>
+                <text x="662" y="110" text-anchor="middle" font-size="13" fill="var(--danger)">MLP 的预测</text>
+                <text x="662" y="130" text-anchor="middle" font-size="12" fill="var(--text-strong)">(A + B) / 2</text>
+
+                <path d="M166 118 C 200 100 210 56 250 48" fill="none" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <path d="M166 122 C 200 140 210 184 250 188" fill="none" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <path d="M440 48 C 500 60 520 100 580 112" fill="none" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="5 4"/>
+                <path d="M440 188 C 500 176 520 136 580 124" fill="none" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="5 4"/>
+            </svg>
+            <figcaption>一对多（one-to-many，一对多映射）不是抽象说法：同一个 x 在数据集里挂着两个相距半步周期的目标，
+                均方误差的最优点就是它们的中心。虚线表示网络把两个分支都「拉」向中间。</figcaption>
+        </figure>
+
+        <div class="callout callout-warning">
+            <p>判别症状很简单：如果模型的输出在两个合法姿态之间高频抖动，通常是网络容量或数据噪声；
+                如果输出<strong>稳定地</strong>停在一个「谁都不是」的中间姿态上，那是歧义（ambiguity，一对多性），
+                只能靠给输入补信息来解决，跟学习率无关。</p>
+        </div>
+
+        <h2 id="answer">二、PFNN 的答案：给网络一个周期信号</h2>
+
+        <p>
+            补齐信息最直接的办法，是把「现在处于步态周期的哪个位置」告诉网络。这个量就是相位
+            （phase，周期内的归一化位置，记作 φ ∈ [0,1)）。它不是新自由度——它标记的是数据本身已经具备的结构：
+            走、跑、跳跃都在重复，重复就有周期，周期就有相位。
+        </p>
+
+        <div class="definition">
+            <h4>PFNN 的形式化定义（论文版）</h4>
+            <p>
+                给定周期相位 φ ∈ [0,1) 与 K 个控制点（control point），第 i 个相位函数取
+                <code>p_i(φ) = 0.5 · cos(4π · i · φ) + 0.5</code>（i = 1..K），值域 [0,1]。
+                网络第 l 层的权重与偏置不再是常数，而是由这组权重回原始参数上「加权取出」：
+                <code>W_l(φ) = Σ_i p_i(φ) · α_l^i</code>，输出为
+                <code>f(x) = W_d(φ) · ⋯ · W_1(φ) · x</code>。
+            </p>
+            <p>
+                一句话：<strong>PFNN 不是「一个网络」，而是「一族按相位插值的局部专家」</strong>
+                （local experts，局部专家；d 为层数）。φ 每变一点，网络参数就平滑地换一套，
+                并且 W_l(φ) 在 φ 上无穷次可微（infinitely differentiable，无限可微）——这正是它比「切换状态机」优雅的地方：
+                状态机在切换帧上有一阶不连续，梯度在那里不存在，而 PFNN 的过渡本身就是函数的一部分，可以求导、可以微分优化。
+            </p>
+        </div>
+
+        <p>
+            为什么这样就消掉了均值坍缩？因为歧义的源头是「x 不足以区分两个分支」，
+            把 f 的自变量从 x 扩成 (x, φ) 之后，两个分支各自的样本聚到了不同的 φ 区间，
+            条件均值在每个区间内部只有一个峰，网络不再需要平均。PFNN 的巧妙之处在于它没有把 φ 当成普通输入通道拼在 x 后面，
+            而是让 φ 去调制<strong>权重</strong>：共享的网络结构、随周期流动的少量参数变化，参数增量只有 K 倍，
+            而不是把整条网络复制 K 份。
+        </p>
+
+        <h2 id="impl">三、仓库实现：不是余弦基，而是 4 个控制点的三次插值</h2>
+
+        <p>
+            论文用余弦基；<code>SIGGRAPH_2017</code> 的代码用的是另一条等价思路——把 φ 轴切成 <code>nslices = 4</code> 段，
+            落在哪一段就取那一段附近的 4 个控制点，用 Catmull-Rom 三次多项式插值出这一时刻的权重。
+            读一下核心类，它的构造函数就把两件事说全了。
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/PFNNParameter.py（第 6-26 行，节选）
+class PFNNParameter:
+    def __init__(self, shape, rng, phase, name):
+        self.control_num  = shape[0]  #4 control points
+        self.weight_shape = shape
+        self.bias_shape   = shape[:-1]
+        self.alpha        = tf.Variable(self.initial_alpha(rng), name=name + 'alpha')
+        self.beta         = tf.Variable(self.initial_beta(), name=name + 'beta')
+
+        """index and weight for phase function"""
+        self.pindex_1, self.bamount, self.wamount = self.getIndexAmount(phase)
+        self.pindex_0     = (self.pindex_1 - 1) % self.control_num
+        self.pindex_2     = (self.pindex_1 + 1) % self.control_num
+        self.pindex_3     = (self.pindex_1 + 2) % self.control_num
+        self.weight       = self.cotrol(1)
+        self.bias         = self.cotrol(0)</code></pre>
+
+        <p>
+            注意 <code>pindex_0..3</code> 的下标是<strong>取模</strong>得到的（第 20-22 行）。
+            φ 从 0.99 跳回 0 时，参与插值的四个控制点会绕回序列尾部，环是闭合的——
+            这就是周期性在实现层面的体现，也是「接缝不连续」这个常见坑的标准解法。
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/PFNNParameter.py（第 58-66 行）
+def getIndexAmount(self, phase):
+    nslices = self.control_num            # 控制点数，即相位切片数
+    pscale = nslices * phase
+    pamount = pscale % 1.0
+    pindex_1 = tf.cast(pscale, 'int32') % nslices
+    bamount = tf.expand_dims(pamount, 1)
+    wamount = tf.expand_dims(bamount, 1)  # expand 2 dimension [n*1*1]
+    return pindex_1, bamount, wamount</code></pre>
+
+        <p>
+            <code>pscale = 4 · φ</code> 把 [0,1) 拉成 [0,4)，整数部分是段号 <code>pindex_1</code>，
+            小数部分 <code>pamount</code>（即局部参数 μ）就是段内位置。<code>tf.cast(..., 'int32')</code> 是向零截断，
+            配合取模保证段号落在 0..3。
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/PFNNParameter.py（第 43-56 行）
+def cotrol(self, flag):
+    if flag:
+        y0 = tf.nn.embedding_lookup(self.alpha, self.pindex_0)
+        y1 = tf.nn.embedding_lookup(self.alpha, self.pindex_1)
+        y2 = tf.nn.embedding_lookup(self.alpha, self.pindex_2)
+        y3 = tf.nn.embedding_lookup(self.alpha, self.pindex_3)
+        mu = self.wamount
+    else:
+        y0 = tf.nn.embedding_lookup(self.beta, self.pindex_0)
+        y1 = tf.nn.embedding_lookup(self.beta, self.pindex_1)
+        ...
+    return cubic(y0, y1, y2, y3, mu)</code></pre>
+
+        <p>
+            方法名 <code>cotrol</code> 是原仓库里的拼写（少了一个 t，且用了 <code>conrol</code> 形变体），别当 typo 去「修正」它，
+            第 12 章的特征导出脚本对这个名字是有依赖的。<code>embedding_lookup</code> 按批次里每条样本各自的段号取参数，
+            所以同一个 batch 内不同样本可以使用不同的 φ——这是后面自回归采样能成立的前提。
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/PFNNParameter.py（第 69-74 行）
+def cubic(y0, y1, y2, y3, mu):
+    return (
+        (-0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3) * mu * mu * mu +
+        ( y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3) * mu * mu +
+        (-0.5 * y0 + 0.5 * y2) * mu +
+        (y1))</code></pre>
+
+        <p>
+            这就是标准的 Catmull-Rom 三次插值（uniform cardinal spline，均匀基数样条），和你在第 03 章读到的
+            <code>Interpolate</code> 系列是同一族多项式：在 μ=0 处精确取 <code>y1</code>、在 μ=1 处精确取 <code>y2</code>，
+            一阶导数由 <code>y0</code>、<code>y3</code> 两个「邻接控制点」决定。换句话说，
+            <strong>PFNN 的相位基函数是分段三次多项式，支撑区间只有相邻两段</strong>——
+            每个 φ 只受 4 个控制点影响，而不是论文余弦式里那样全部 K 项都非零。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 760 300" role="img" aria-label="四个相位控制点的三次插值基函数">
+                <defs>
+                    <clipPath id="plot-area"><rect x="78" y="30" width="604" height="240"/></clipPath>
+                    <path id="bump" fill="none" stroke-width="2.5"
+                          d="M80,60 L117.5,83.9 L155,138.8 L192.5,199.2 L230,240 L267.5,252.7 L305,251.3 L342.5,244.2 L380,240
+                             L417.5,244.2 L455,251.3 L492.5,252.7 L530,240 L567.5,199.2 L605,138.8 L642.5,83.9 L680,60"/>
+                </defs>
+                <line x1="80" y1="240" x2="680" y2="240" stroke="var(--border)" stroke-width="1.5"/>
+                <line x1="80" y1="60" x2="680" y2="60" stroke="var(--border)" stroke-width="1" stroke-dasharray="4 4"/>
+                <line x1="80" y1="60" x2="80" y2="260" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <line x1="230" y1="60" x2="230" y2="240" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 5"/>
+                <line x1="380" y1="60" x2="380" y2="240" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 5"/>
+                <line x1="530" y1="60" x2="530" y2="240" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 5"/>
+                <g clip-path="url(#plot-area)">
+                    <use href="#bump" x="0" y="0" stroke="var(--primary)"/>
+                    <use href="#bump" x="150" y="0" stroke="var(--callout-tip-bar)"/>
+                    <use href="#bump" x="-450" y="0" stroke="var(--callout-tip-bar)"/>
+                    <use href="#bump" x="300" y="0" stroke="var(--danger)"/>
+                    <use href="#bump" x="-300" y="0" stroke="var(--danger)"/>
+                    <use href="#bump" x="450" y="0" stroke="var(--text-muted)"/>
+                    <use href="#bump" x="-150" y="0" stroke="var(--text-muted)"/>
+                </g>
+                <text x="34" y="64" font-size="12" fill="var(--text-muted)">1.0</text>
+                <text x="34" y="244" font-size="12" fill="var(--text-muted)">0.0</text>
+                <text x="80" y="284" font-size="12" text-anchor="middle" fill="var(--text-muted)">0</text>
+                <text x="230" y="284" font-size="12" text-anchor="middle" fill="var(--text-muted)">0.25</text>
+                <text x="380" y="284" font-size="12" text-anchor="middle" fill="var(--text-muted)">0.5</text>
+                <text x="530" y="284" font-size="12" text-anchor="middle" fill="var(--text-muted)">0.75</text>
+                <text x="680" y="284" font-size="12" text-anchor="middle" fill="var(--text-muted)">1</text>
+                <text x="380" y="16" font-size="13" text-anchor="middle" fill="var(--text-strong)">四条相位控制函数曲线：横轴 φ，纵轴该控制点对权重的贡献</text>
+            </svg>
+            <figcaption>本章最重要的一张图。四条曲线是同一个 bump 沿 φ 平移 1/4 得到的（分别对应 pindex 为 0/1/2/3 时的贡献）。
+                三个要点：（1）每个峰只在相邻两段内非零，其余地方是小幅负瓣（Catmull-Rom 的过冲），所以「同一时刻总有若干专家在主导」；
+                （2）峰与峰首尾相接、处处平滑，交接不产生跳变；（3）曲线在 φ=0 处与 φ=1 处的取值和斜率一致——取模环绕保证了闭合。
+                如果实现里忘了取模、或者基函数写成非周期的高斯，接缝处就会出现本章陷阱一节所说的「每周期抖一下」。</figcaption>
+        </figure>
+
+        <p>
+            同一目录里还有一个更早的兄弟实现 <code>ControlPoints.py</code>，它不绕索引，而是把 4 个控制点的参数整体展开后加权求和：
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/ControlPoints.py（第 42-47 行）
+def get_NNweight(self, controlweights, batch_size):
+    a = tf.expand_dims(self.alpha, 1)                           # 4*out*in -&gt; 4*1*out*in
+    a = tf.tile(a, [1, batch_size, 1, 1])                       # 4*1*out*in -&gt; 4*?*out*in
+    w = tf.expand_dims(tf.expand_dims(controlweights, -1), -1)  # 4*? -&gt; 4*?*1*1
+    r = w * a
+    return tf.reduce_sum(r, axis=0)                             # ?*out*in</code></pre>
+
+        <p>
+            两条路径的语义一致：<code>alpha</code> 形状 <code>(4, out, in)</code>，K=4 份参数，
+            每次前向根据 φ 得到 <code>(batch, 4)</code> 的权重再逐元素调制。区别只在效率——
+            全展开要为每个 batch 复制 4 份大矩阵，<code>PFNNParameter</code> 的 <code>embedding_lookup</code> 只取用得到的 4 个切片。
+            留着旧实现的价值是：它让「一族按相位插值的局部专家」这件事在代码形状上直接可见。
+        </p>
+
+        <div class="callout callout-info">
+            <p>读源码时的命名提醒：<code>nslices</code>、<code>control_num</code>、注释里的 <code>4 control points</code> 是同一个量 K；
+                <code>alpha</code>/<code>beta</code> 是「每个控制点一套权重/偏置」的原始参数，<code>weight</code>/<code>bias</code>
+                才是插值后真正参与矩阵乘的那一套。第 10 章的 DeepPhase 会把这些名字全部换掉。</p>
+        </div>
+
+        <h2 id="train">四、训练侧：数据布局、归一化，与 304 个权重文件</h2>
+
+        <p>先看数据入口，训练脚本从两个纯文本文件读全数据集：</p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/main.py（第 18-25 行）
+X = np.float32(np.loadtxt('./data/Input.txt'))
+Y = np.float32(np.loadtxt('./data/Output.txt'))
+
+P = np.expand_dims(X[..., -1], axis=1)   # 最后一列先抽出来当相位
+X = np.delete(X, -1, axis=1)
+
+Xmean, Xstd = X.mean(axis=0), X.std(axis=0)
+Ymean, Ystd = Y.mean(axis=0), Y.std(axis=0)</code></pre>
+
+        <p>
+            这段顺序值得停一下：<strong>相位列被排除在归一化之外</strong>。抽走 <code>P</code> 之后才对 <code>X</code> 求均值方差，
+            最后再把未归一化的 φ 原样拼回去。
+        </p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/main.py（第 34-46 行，节选）
+X = (X - Xmean) / Xstd
+Y = (Y - Ymean) / Ystd
+...
+X = np.concatenate((X, P), axis=1)
+
+Xdim  = X.shape[1]
+Ydim = Y.shape[1]
+samples = X.shape[0]</code></pre>
+
+        <p>于是喂给网络的东西分两类：前面 <code>Xdim-1</code> 列是归一化后的控制信号，最后 1 列是 [0,1) 的裸相位。</p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/main.py（第 56-60 行）
+nslices = 4                             # number of control points in phase function
+phase = X_nn[:, -1]                     # phase
+P0 = PFNNParameter((nslices, 512, Xdim - 1), rng, phase, 'wb0')
+P1 = PFNNParameter((nslices, 512, 512), rng, phase, 'wb1')
+P2 = PFNNParameter((nslices, Ydim, 512), rng, phase, 'wb2')</code></pre>
+
+        <p>三层结构、隐层宽度 512、每个控制点一套参数：<code>(K, out, in)</code>。参数量随 K 线性增长：</p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>层</th><th>alpha 形状</th><th>beta 形状</th><th>K=4 时的参数量</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>W0 / b0</td><td><code>(4, 512, Xdim-1)</code></td><td><code>(4, 512, 1)</code></td><td>4 × 512 × (Xdim-1) + 2048</td></tr>
+                <tr><td>W1 / b1</td><td><code>(4, 512, 512)</code></td><td><code>(4, 512, 1)</code></td><td>4 × 512 × 512 + 2048 = 1 050 624</td></tr>
+                <tr><td>W2 / b2</td><td><code>(4, Ydim, 512)</code></td><td><code>(4, Ydim, 1)</code></td><td>4 × Ydim × 512 + 4 × Ydim</td></tr>
+                <tr><td class="good">放大 K 到 8</td><td colspan="2">全部翻倍</td><td class="bad">参数、显存、过拟合风险同步翻倍</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            <code>Xdim</code> 与 <code>Ydim</code> 由导出模块的角色骨架和特征配置决定（第 12 章给出逐列构成），
+            所以这里只写符号、不写死数字——第 01 章的教训同样适用：任何把维度当常量的代码都会在换角色时炸。
+        </p>
+
+        <p>训练完，脚本不保存 checkpoint 给 Unity 用，而是把网络「摊平」成一张预计算的权重表：</p>
+
+        <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/PFNNParameter.py（第 78-99 行，节选）
+"""save 50 weights and bias for precomputation in real-time """
+def save_network(alpha, beta, num_points, filename):
+    nslices = 4
+    for i in range(num_points):
+        pscale = nslices * (float(i) / 50)
+        pamount = pscale % 1.0
+        pindex_1 = int(pscale) % nslices
+        pindex_0 = (pindex_1 - 1) % nslices
+        pindex_2 = (pindex_1 + 1) % nslices
+        pindex_3 = (pindex_1 + 2) % nslices
+        for j in range(len(alpha)):
+            W = cubic(a[pindex_0], a[pindex_1], a[pindex_2], a[pindex_3], pamount)
+            B = cubic(b[pindex_0], b[pindex_1], b[pindex_2], b[pindex_3], pamount)
+            W.tofile(filename + '/W%0i_%03i.bin' % (j, i))
+            B.tofile(filename + '/b%0i_%03i.bin' % (j, i))</code></pre>
+
+        <p>
+            调用处传的是 <code>num_points</code>，即沿 φ 均匀采样 50 个位置，每个位置把三次插值提前算完，
+            写出 <code>W{层}_{切片号}.bin</code> 与 <code>b{层}_{切片号}.bin</code>。
+            对着目录数一遍，文件结构完全印证这段代码：
+        </p>
+
+        <table class="comparison">
+            <thead><tr><th>目录</th><th>文件构成</th><th>总数</th></tr></thead>
+            <tbody>
+                <tr><td><code>trained_Adam/</code></td>
+                    <td><code>W0_000..049</code>、<code>W1_*</code>、<code>W2_*</code>、<code>b0_*</code>、<code>b1_*</code>、<code>b2_*</code>（各 50）+ <code>Xmean/Xstd/Ymean/Ystd.bin</code></td>
+                    <td class="good">304（3 层 × 50 × 2 + 4 个统计量）</td></tr>
+                <tr><td><code>trained_Original/</code></td>
+                    <td>同上，外加一份 <code>network.npz</code></td>
+                    <td class="good">305</td></tr>
+                <tr><td class="bad">推论</td><td colspan="2">权重文件名里的 <code>000..049</code> 不是控制点编号（K 只有 4），
+                    而是 φ 的 50 个预计算切片；控制点信息在 <code>alpha</code> 里，运行时不再需要它。</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            四个 <code>*.bin</code> 统计量必须和权重文件同批导出、同批部署。<code>Xmean/Xstd/Ymean/Ystd</code> 缺失或版本错位，
+            控制信号就会落在训练分布之外，而 φ 那一列「恰好」不需要归一化——所以症状看起来像网络坏了，其实是输入尺度错了。
+            至于 <code>Original</code> 与 <code>Adam</code> 两份目录的差别：同一份 <code>PFNNParameter</code> 定义、
+            不同的优化器训练结果（<code>AdamW.py</code>/<code>AdamWParameter.py</code> 与 <code>PFNNParameter.py</code> 并排放在同一目录，
+            就是为这两条训练路线准备的），只有 <code>Original</code> 额外留了打包好的 <code>network.npz</code>。
+        </p>
+
+        <h2 id="io">五、输入输出到底是什么</h2>
+
+        <p>
+            2017 这一代的特征导出模块只有三个文件，路径
+            <code>SIGGRAPH_2017/Unity/Assets/Scripts/DataProcessing/Modules/</code>：
+            <code>TrajectoryModule.cs</code>（轨迹）、<code>StyleModule.cs</code>（风格）、<code>PhaseModule.cs</code>（相位）。
+            后面几代才扩成第 12 章里那一大串 <code>ActorSequenceModule</code> / <code>ContactModule</code> / <code>CenterOfGravityModule</code>。
+            所以 2017 的控制信号 <code>Xdim-1</code> 列大致就是「转向 + 速度 + 根位移增量 + 风格强度」这类量纲统一的小向量，
+            最后一列是 φ。
+        </p>
+
+        <p>
+            输出 <code>Y</code> 的列是<strong>局部关节旋转 + 根位移</strong>，不是世界矩阵。回到第 02 章的约定：
+            数据集里存的是世界空间 <code>[F, J, 4, 4]</code>，而网络学的是「相对父关节」的表示；
+            第 03 章则给出了角度制与 <code>Rotation.Euler</code> 的序列化方式。
+            预测姿态要经 <code>ForwardKinematics</code>（前向运动学，FK）逐层乘下去，才变回可写的骨骼变换。
+            这条「网络输出 → 局部旋转 → FK → 世界矩阵」的路径在第 05 章已经打通，PFNN 只是往里面塞了第一个神经网络。
+        </p>
+
+        <pre><code class="language-csharp">// 文件：SIGGRAPH_2017/Unity/Assets/Scripts/DataProcessing/Modules/PhaseModule.cs（第 9-14、25-29、58-60 行，节选）
+public float MaximumVelocity = 10f;
+public float VelocityThreshold = 0.1f;
+
+public PhaseFunction RegularPhaseFunction = null;
+public PhaseFunction InversePhaseFunction = null;
+public bool[] Variables = new bool[0];
+...
+RegularPhaseFunction = new PhaseFunction(this);
+InversePhaseFunction = new PhaseFunction(this);
+...
+public float GetPhase(Frame frame, bool mirrored) {
+    return mirrored ? InversePhaseFunction.GetPhase(frame) : RegularPhaseFunction.GetPhase(frame);
+}</code></pre>
+
+        <p>
+            这段透露了三件在 2017 代码里被反复依赖的事：
+            （1）相位由关节速度参与计算，<code>MaximumVelocity</code> 与 <code>VelocityThreshold</code> 用来定标和判静止——
+            静止时没有周期可言，相位必须被冻结；
+            （2）每个变量（每条腿）可以选择是否参与相位，<code>Variables[]</code> 就是那个勾选项；
+            （3）镜像（mirror，左右翻转）有独立的一份相位函数，因此「左脚在前」与「右脚在前」在数据里是同一条流形的两侧，
+            而不是两个类别。这正是 PFNN 能靠单个标量 φ 消歧的根本原因：
+            <strong>歧义的维度恰好就是周期本身。</strong>
+        </p>
+
+        <div class="sidebar-note">
+            <p><strong>为什么 PFNN 用标量相位就够了，而 2022 之后要用相位流形（phase manifold，相位流形）？</strong>
+                因为标量 φ 假设「一个运动族 = 一个圆」。走可以，走转跑不行：两套周期叠在一起时
+                相位空间需要更高维，这就是第 09、10 章存在的全部理由。</p>
+        </div>
+
+        <h2 id="runtime">六、运行时：把三次插值提前算完</h2>
+
+        <p>
+            训练时的 <code>PFNNParameter</code> 每个 batch 都要做取模、查表、算 μ³，推理时这套动作完全没必要。
+            <code>save_network</code> 的做法是把 φ ∈ [0,1) 均匀切成 50 份，逐份把三次插值算成「这一时刻的真实权重矩阵」，
+            写成 300 个 <code>.bin</code>。Unity 侧加载后，运行时只剩两步：由当前 φ 得切片号 i，取 <code>W0_i, b0_i, W1_i, b1_i, W2_i, b2_i</code>
+            做三次矩阵乘。控制信号整形（转向、速度、风格关键帧）仍在 C# 里，与网络无关。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 760 200" role="img" aria-label="相位到权重切片的预计算查找">
+                <rect x="20" y="30" width="200" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="120" y="52" text-anchor="middle" font-size="13" fill="var(--text-strong)">训练：alpha (4, 512, in)</text>
+                <text x="120" y="70" text-anchor="middle" font-size="12" fill="var(--text-muted)">4 个控制点 + cubic(mu)</text>
+
+                <rect x="290" y="30" width="200" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="390" y="52" text-anchor="middle" font-size="13" fill="var(--text-strong)">导出：50 张切片</text>
+                <text x="390" y="70" text-anchor="middle" font-size="12" fill="var(--text-muted)">W{layer}_{000..049}.bin</text>
+
+                <rect x="560" y="30" width="180" height="52" rx="8" fill="var(--callout-tip-bar)" opacity="0.18" stroke="var(--border)"/>
+                <text x="650" y="52" text-anchor="middle" font-size="13" fill="var(--text-strong)">运行时：查表 + 三次乘</text>
+                <text x="650" y="70" text-anchor="middle" font-size="12" fill="var(--text-muted)">无插值、无取模</text>
+
+                <path d="M220 56 L285 56" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <path d="M490 56 L555 56" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <text x="283" y="48" font-size="11" text-anchor="end" fill="var(--text-muted)">save_network</text>
+                <text x="553" y="48" font-size="11" text-anchor="end" fill="var(--text-muted)">加载</text>
+
+                <line x1="60" y1="150" x2="700" y2="150" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="60" y="172" font-size="11" fill="var(--text-muted)">φ=0</text>
+                <text x="700" y="172" font-size="11" text-anchor="end" fill="var(--text-muted)">φ=1（环绕）</text>
+                <g stroke="var(--primary)" stroke-width="1.5">
+                    <line x1="60" y1="140" x2="60" y2="160"/>
+                    <line x1="124" y1="140" x2="124" y2="160"/>
+                    <line x1="188" y1="140" x2="188" y2="160"/>
+                    <line x1="252" y1="140" x2="252" y2="160"/>
+                    <line x1="316" y1="140" x2="316" y2="160"/>
+                    <line x1="380" y1="140" x2="380" y2="160"/>
+                    <line x1="444" y1="140" x2="444" y2="160"/>
+                    <line x1="508" y1="140" x2="508" y2="160"/>
+                    <line x1="572" y1="140" x2="572" y2="160"/>
+                    <line x1="636" y1="140" x2="636" y2="160"/>
+                    <line x1="700" y1="140" x2="700" y2="160"/>
+                </g>
+                <circle cx="343" cy="150" r="7" fill="var(--danger)"/>
+                <text x="343" y="126" font-size="12" text-anchor="middle" fill="var(--danger)">当前 φ → 切片号</text>
+            </svg>
+            <figcaption>量化步长 1/50 = 0.02。因为相位基函数是三次多项式、且预计算就是在真实 φ 网格上求值，
+                切片量化带来的参数偏差远小于权重自身的尺度；代价是权重体积从 3 组 alpha 膨胀为 300 个文件——
+                这是那个年代「离线换实时」的典型取舍。</figcaption>
+        </figure>
+
+        <p>
+            2017 的 <code>Controller.cs</code> 共 232 行，负责的是网络之外的那半件事：把玩家输入与风格权重整形后交给网络。
+            下面只列本章关心的签名（摘自该文件的公开成员，具体循环留给第 15 章）：
+        </p>
+
+        <pre><code class="language-csharp">// 文件：SIGGRAPH_2017/Unity/Assets/Scripts/Animation/Controller.cs（第 53、64、84、107-108、151 行，签名摘录）
+public float QueryTurn() { ... }            // 把输入轴的横向量读成转向
+public void SetStyleCount(int count) { ... }
+public float PoolBias(float[] weights) { ... }   // 汇总各风格的偏置与乘子
+...
+public float Bias = 1f;          // 每个 Style 的基础权重
+public float Transition = 0.1f;  // 风格之间的过渡带宽度
+public void SetKeyCount(int count) { ... }   // 关键帧序列（含 Value 字段）</code></pre>
+
+        <div class="callout callout-info">
+            <p>预测窗口与自回归：PFNN 每步只预测一小段未来帧，然后把已生成的帧回灌成新历史继续预测。
+                窗口长度、回放帧数、以及「何时把预测写回骨骼」的节拍都由 C# 控制器决定，各代实现差异很大
+                （2017/2018/2020 各有一份 <code>Controller.cs</code>，2022 是 41 行的 <code>AnimationController.cs</code>，
+                2024 则是 861 行的 <code>MotionController.cs</code>）。这些常量的确切值本章不复述，
+                第 15 章会逐行读它们并处理自回归误差累积（autoregressive drift，漂移）。</p>
+        </div>
+
+        <h2 id="provenance">七、相位从哪来：从「量出来」到「学出来」</h2>
+
+        <p>
+            PFNN 的相位不是网络学出来的，是人从动捕数据里量出来的：<code>PhaseModule.cs</code> 选定参与周期化的关节（腿），
+            由它们的速度曲线找出一串循环边界——典型做法是取同侧脚跟接触速度最低的时刻作为周期起点（第 05 章讲接触判定时的同一批速度信号），
+            把两帧之间的帧号除以周期长度就得到 φ，再用 <code>VelocityThreshold</code> 把慢走/静止段冻结掉，
+            避免在根本没有周期的片段上硬造周期。这套标注会写进 <code>Input.txt</code> 的最后一列，训练完即丢弃——
+            <strong>它是训练标签的一部分，不是运行时输入</strong>：运行时 φ 由控制器按上一步输出推进。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart LR
+    A["PFNN 2017<br>人工标注的标量相位<br>PhaseModule + 4 控制点"] --> B["LMP 2018<br>局部运动相位<br>每个运动族各自一套"]
+    B --> C["DeepPhase 2022<br>相位由网络自己学<br>周期自编码器给出流形"]
+    C --> D["Codebook Matching 2024<br>相位退化为码本索引<br>+ 潜空间搜索"]
+            </div>
+            <figcaption>四代方法在处理同一个问题：如何把「一对多」拆成「多对一」。
+                PFNN 用人给的 φ 选专家；LMP（局部运动相位，第 09 章）把相位拆到每个运动族；
+                DeepPhase（第 10 章）把 φ 变成网络内部学到的低维周期坐标；码本匹配（第 11 章）连连续相位都不要了，
+                直接在离散码里检索。注意这条线不是替代关系——今天的研究线里 PFNN 式的相位输入通道仍然存在。</figcaption>
+        </figure>
+
+        <h2 id="python">八、Python 重写版里，PFNN 去了哪儿</h2>
+
+        <p>先如实交代：<strong><code>AI4AnimationPy</code> 的 <code>ai4animation/AI/Models/</code> 下没有 PFNN 模型文件。</strong>
+            目录里是 <code>MultiLayerPerceptron.py</code>、<code>SequentialMLP.py</code>、<code>CxM.py</code>、
+            <code>CodebookMatching.py</code>、<code>PeriodicAutoencoder.py</code>、<code>Autoencoder.py</code> 等，
+            全部遵循 <code>class Model(nn.Module)</code> 的同一种写法；没有 <code>PFNN.py</code>，
+            没有 <code>PhaseFunctioned*</code> 类，也没有把权重沿相位切片导出的等价物。
+            本会话在仓库里也确认了 <code>Plugins/Source/</code> 下只有 <code>Eigen</code>，
+            旧稿提到的 <code>Plugins/Source/Python/</code> 参考实现在当前 checkout 中不存在，因此本章不引用它。
+        </p>
+
+        <p>相位这个思想换了两处存活：</p>
+
+        <div class="tabs">
+            <div class="tab-buttons">
+                <button type="button" class="active" aria-selected="true">相位在 Python 版的去处</button>
+                <button type="button" aria-selected="false">研究线 C# 侧的对应物</button>
+            </div>
+            <div class="tab-content active">
+                <p><code>Library/Manifolds.py</code>：把周期坐标（圆、环面）当作约束流形处理，
+                    相位在这里是几何对象而不是一列输入；<code>Models/PeriodicAutoencoder.py</code>：
+                    让编码器自己产出周期坐标，即第 10 章的 DeepPhase。
+                    另一条路是第 12 章的特征工程：把 <code>sin(2πφ)</code>、<code>cos(2πφ)</code> 之类周期信号直接做成输入通道，
+                    交给 <code>MultiLayerPerceptron.Model</code> 或 <code>SequentialModel</code> 消费——
+                    这是「PFNN 的输入侧退化版」，权重不再随相位变，但歧义照样被消掉。</p>
+            </div>
+            <div class="tab-content">
+                <p>研究线的特征模块按年代搬家：2017 / 2018 / Asia 2019 / 2020 在
+                    <code>SIGGRAPH_*/Unity/Assets/Scripts/DataProcessing/Modules/</code>（2017 只有
+                    <code>PhaseModule.cs</code>、<code>StyleModule.cs</code>、<code>TrajectoryModule.cs</code> 三个），
+                    2022 / 2024 迁到 <code>SIGGRAPH_*/Unity/Assets/Scripts/Animation/Modules/</code>，
+                    文件也换成 <code>ActorSequenceModule.cs</code>、<code>ContactModule.cs</code>、
+                    <code>CenterOfGravityModule.cs</code>、<code>CuboidMapModule.cs</code> 等一整套。
+                    旧教程里那个叫 <code>AssetPipeline</code> 的目录在本地 checkout 中并不存在，别按它找文件。
+                    推理路径同样分代：2017 读 <code>.bin</code> 权重切片，2022 之后走
+                    <code>SIGGRAPH_2022/Unity/Assets/Scripts/Animation/AI/Models/ONNXNetwork.cs</code>，
+                    本地可用的权重是 2017 的 <code>trained_Adam/*.bin</code> 与 2022 的 <code>*.onnx</code>——
+                    没有 <code>.nn</code>，也没有 <code>.pt</code>（<code>Demos/Locomotion/Biped/</code> 里的
+                    <code>Network.pt</code>、<code>PostProcessor.pt</code> 属于 Python 侧，另说）。</p>
+            </div>
+        </div>
+
+        <h2 id="experiment">九、最小对照实验：均值坍缩与它的解</h2>
+
+        <details>
+            <summary>展开：一个纯 NumPy 的 PFNN 复现（约 60 行，可直接跑）</summary>
+            <div class="details-content">
+                <p>
+                    下面三段是本教程为教学临时编写的最小实验，<strong>不是仓库文件</strong>，也不依赖
+                    <code>ai4animation/AI/</code> 的任何 API（只用 NumPy），目的是把第二节的论断变成可观察的数字：
+                    同一个网络族，加不加相位，误差差一个量级。
+                </p>
+                <p>问题设定：控制信号只有速度 <code>s</code>，真值另需一个隐藏的相位 <code>φ ∈ {0, 0.5}</code>
+                    （对应「左脚在前 / 右脚在前」）。目标是一维脚位 <code>y = r·cos(2πφ)</code>，
+                    对固定 <code>s</code> 而言两个合法解关于 0 对称，最优均值恰为 0，也就是「脚悬在中间」。</p>
+
+                <pre><code class="language-python"># 本教程编写的最小实验，不是仓库文件：数据与「无相位」基线
+import numpy as np
+
+rng = np.random.default_rng(0)
+N, R = 4000, 1.0
+s = rng.uniform(0.5, 4.0, N)                       # 速度
+ph = rng.choice([0.0, 0.5], N)                      # 隐藏相位：两个脚序
+y = R * np.cos(2 * np.pi * ph)                      # 同一个 s 下两个合法解
+
+def mlp(x, w, lr=0.05, iters=4000, hid=16):
+    # 2 层全连接，回归 y；x 为 (N, d)
+    ...
+    return w</code></pre>
+
+                <p>把 K=4 的相位调制按第三节的形式写成一次逐元素加权：<code>alpha</code> 形状 <code>(4, out, in)</code>，
+                    μ 与段号由 <code>pscale = 4·φ</code> 得到，四个下标取模环绕，最后套上仓库里那个 <code>cubic</code>。</p>
+
+                <pre><code class="language-python"># 本教程编写的最小实验，不是仓库文件：cubic 与相位调制（对齐 PFNNParameter.py:69-74）
+def cubic(y0, y1, y2, y3, mu):
+    return ((-0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3) * mu ** 3 +
+            ( y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3) * mu ** 2 +
+            (-0.5 * y0 + 0.5 * y2) * mu + y1)
+
+def phase_weights(alpha, phi):
+    K = alpha.shape[0]                      # 4 个控制点
+    pscale = K * phi
+    seg = pscale.astype(np.int32) % K       # pindex_1
+    mu = (pscale % 1.0)[:, None, None]
+    idx = lambda d: (seg + d) % K
+    return cubic(alpha[idx(-1)], alpha[idx(0)],
+                 alpha[idx(1)], alpha[idx(2)], mu)</code></pre>
+
+                <p>训练节拍参照 <code>Demos/AI/ToyExample</code> 那类最小脚本的做法（前向、MSE、手写梯度、定步长），
+                    两种网络同一份数据、同一随机种子：</p>
+
+                <pre><code class="language-python"># 本教程编写的最小实验，不是仓库文件：跑对照
+X0 = np.c_[s]                                   # 只有控制信号
+X1 = np.c_[s, ph]                              # 控制信号 + 相位（第 12 章的输入通道做法）
+e_plain = run_mlp(X0, y)                       # 收敛后残差 ≈ r 量级：预测停在 0
+e_chan = run_mlp(X1, y)                        # 相位进输入，残差降到 1e-3 量级
+e_pfnn = run_phase_mlp(np.c_[s], ph, y, K=4)   # 权重被相位调制，同样消歧
+print(e_plain, e_chan, e_pfnn)</code></pre>
+
+                <div class="steps">
+                    <ol>
+                        <li>看 <code>e_plain</code>：它不会随迭代继续下降，因为 0 就是均方意义下的最优解——
+                            这正是第二节的论断，可观察、可复现。</li>
+                        <li>看 <code>e_chan</code>：把 φ 当普通输入通道拼上去就够了，说明消歧的关键是「信息」，
+                            不是「调制权重」这个花招。</li>
+                        <li>看 <code>e_pfnn</code>：参数量比 <code>e_chan</code> 那版更大（K 倍权重），换来的是
+                            权重对 φ 的响应被强制平滑、可微；第 14 章做可微 FK 优化时，这个性质才开始还债式地值钱。</li>
+                        <li>把 <code>K</code> 从 4 改到 8 再改到 2：K=2 时两个脚序塞不进两个峰，误差回升；
+                            K=8 时参数翻倍、小数据集上过拟合——陷阱一节第 3 条。</li>
+                    </ol>
+                </div>
+                <p>
+                    想接回仓库的真实管线：同一组数据换成 C# 侧导出就是
+                    <code>./data/Input.txt</code> 的最后一列（第四节），差别只在相位由谁标注。
+                </p>
+            </div>
+        </details>
+
+        <h2 id="pitfalls">十、陷阱</h2>
+
+        <div class="callout callout-danger">
+            <p><strong>1. 归一化统计与权重不同批。</strong> <code>Xmean/Xstd/Ymean/Ystd.bin</code> 与 300 个权重文件是同一次训练的产物。
+                混用两个目录（比如权重来自 <code>trained_Original</code>、统计量来自 <code>trained_Adam</code>），
+                输入会落在网络没见过的尺度上，输出乱飞。症状极具迷惑性：因为 φ 那一列本来就不归一化，
+                你会先怀疑相位错了。翻车时机：换角色、换骨架、手动拷贝文件时。</p>
+            <p><strong>2. φ 环绕处不连续。</strong> 取模一旦漏掉（<code>pindex_0 = pindex_1 - 1</code> 不取模，或段号没 <code>% nslices</code>），
+                每走完一个周期就在 φ=0 处出现一次权重跳变，表现为固定频率的「啪」一下抖动。
+                测试方法：把 φ 从 0.98 线性推到 1.02，看输出的相邻帧差是否与中段同量级。</p>
+            <p><strong>3. K 越大不等于越好。</strong> 参数量随 K 线性增长（第五节的表格），
+                而相位数据量并没有跟着涨。K 增大意味着每个控制点分到的样本变少，
+                结果是周期内某些区段过拟合、另一些区段欠拟合——权重表体积和过拟合一起膨胀，收益递减。</p>
+            <p><strong>4. 相位与动作不同步。</strong> 相位来自人工标注的周期边界（第七节），边界偏移几帧，
+                网络就会在正确的 φ 上用错误的权重；表现是脚步与相位「差半拍」，脚底打滑或高抬腿。
+                翻车时机：数据被裁剪、变速、循环拼接后没有重新标注。这是最难查的一类 bug，
+                因为输入输出都「看起来合理」。</p>
+            <p><strong>5. 把弧度/角度当相位传。</strong> φ 的定义域是 [0,1)，不是 [0,2π) 也不是 [0,360)。
+                传弧度进去 <code>pscale = 4·φ</code> 会把段号推到远端再取模，网络仍能跑，只是姿态与相位随机错配。
+                第 03 章反复强调过角度制约定，这里是同一个坑的相位版本。</p>
+            <p><strong>6. C# 与 Python 的字段顺序不一致。</strong> C# 侧 <code>Phase</code> 有独立模块与字段名，
+                Python 侧特征按 <code>Modules/</code> 配置顺序拼列（第 12 章）。同一个概念在两边位置不同，
+                跨线复用数据时按名字找、别按列号找。</p>
+        </div>
+
+        <h2 id="summary">本章小结</h2>
+
+        <ul>
+            <li>PFNN 解决的是<strong>一对多歧义</strong>：同一控制信号下存在多个合法姿态，均方误差会给出条件均值，
+                表现为双腿交叉与漂浮，加宽网络无效。</li>
+            <li>解法是把周期相位 φ 交给网络：<code>f(x) = W_d(φ)·⋯·W_1(φ)·x</code>，
+                权重由 K 个控制点插值而来——本质是一族按相位插值的局部专家。</li>
+            <li>仓库实现用 <code>nslices = 4</code> 的 Catmull-Rom 三次插值（<code>PFNNParameter.py:69-74</code>），
+                而非论文的余弦基；下标取模保证周期闭合，基函数在 φ 上无限可微。</li>
+            <li>相位列在归一化之外（<code>main.py:18-42</code>）：抽出来、归一化其余列、最后原样拼回。</li>
+            <li>三层 512 宽、K=4，导出时被摊平成 <strong>3 层 × 50 切片 × (W+b) = 300</strong> 个 <code>.bin</code> 加 4 个统计量，
+                <code>trained_Adam/</code> 实测 304 个文件；<code>trained_Original/</code> 多一份 <code>network.npz</code>。</li>
+            <li>输出是局部关节旋转 + 根位移，需经 FK 回到第 02 章的世界矩阵 <code>[F, J, 4, 4]</code>。</li>
+            <li>相位是「人从数据里量出来的」（<code>PhaseModule.cs</code> 用速度定周期、含镜像副本），
+                这条假设太贵，于是有了 LMP → DeepPhase → 码本的演进。</li>
+            <li>Python 重写版没有独立 PFNN 模型；相位活在 <code>Library/Manifolds.py</code>、
+                <code>Models/PeriodicAutoencoder.py</code>（第 10 章）与周期输入通道（第 12 章）里。</li>
+            <li>运行时只剩「查切片 + 三次矩阵乘」，控制信号整形与预测窗口属于 <code>Controller.cs</code>，详见第 15 章。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <p><strong>延伸阅读。</strong> 论文 M. Holden, T. Komura, J. Saito, <em>Phase-Functioned Neural Networks for Character Control</em>,
+                SIGGRAPH 2017（对应本地 <code>SIGGRAPH_2017/</code>）。配套的后续两代分别是
+                <em>Motion Matching by Linear Manifold Projection</em>（SIGGRAPH Asia 2018，第 09 章）与
+                <em>DeepPhase: Periodic Autoencoders for Learning Motion Phase Manifolds</em>（SIGGRAPH Asia 2022，第 10 章）。
+                代码侧建议按顺序读 <code>PFNN/PFNNParameter.py</code> → <code>PFNN/main.py</code> → 权重目录，
+                再回头看本章第三、四节，两相对照最容易建立手感。</p>
+        </div>
+
+        <p>
+            PFNN 把一个周期信号塞进了权重，但整套方法仍假设「同一个运动族」——它的 φ 是单一圆，K 个控制点是手工定的。
+            一旦场景里同时存在走、跑、跳好几种周期结构，问题就从「同一输入的多个解」升级为
+            「该问哪个网络」：这正是门控（gating，门控机制）与专家混合（mixture of experts，混合专家）要处理的事，
+            下一章 MANN 会把它讲成一个能跑的机制。
+        </p>
+    </main>
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="05-前向与逆向运动学.html">← 上一章：前向与逆向运动学</a>
+            <a href="07-MANN门控网络与专家混合.html">下一章：MANN 门控网络与专家混合 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>SRP 光照与阴影 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="14-自定义SRP管线.html">← 上一章</a>
+        <a href="16-SRP进阶特性.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>SRP 光照与阴影</h1>
+
+        <p>管线骨架有了，本章给它装上光照系统：从剔除结果提取光源数据、GPU 端接收、手写平行光阴影（含级联与纹素对齐），最后接入烘焙光与 Shadowmask。对应 Custom SRP 系列第 3–6 篇。第 7 章学过的概念在这里全部变成自己写的代码——这是验证理解深度的最好方式。</p>
+
+        <h2>光源数据：从 CullingResults 到 GPU</h2>
+
+        <p>剔除结果里带着可见光源列表。管线的职责是挑选、排序、打包上传：</p>
+
+<pre><code class="language-csharp">// Lighting.cs 核心流程
+public void Setup (ScriptableRenderContext context, CullingResults cullingResults) {
+    this.cullingResults = cullingResults;
+    SetupLights();          // 提取光源
+    SetupDirectionalShadow(); // 阴影（下节）
+}
+
+void SetupLights () {
+    NativeArray&lt;VisibleLight&gt; visibleLights = cullingResults.visibleLights;
+    int dirLightIndex = -1;
+    for (int i = 0; i &lt; visibleLights.Length; i++) {
+        VisibleLight light = visibleLights[i];
+        if (light.lightType == LightType.Directional) {
+            dirLightIndex = i;   // 简化：只取第一盏平行光
+            break;
+        }
+    }
+    if (dirLightIndex != -1) {
+        VisibleLight l = visibleLights[dirLightIndex];
+        // VisibleLight 的 forward 指向灯照射方向，取反得到"指向光源"
+        Vector4 dir = -l.localToWorldMatrix.GetColumn(2);
+        Vector4 color = l.finalColor;   // 已含强度；linearIntensity 设置影响解释方式
+        buffer.SetGlobalVector(dirLightColorId, color);
+        buffer.SetGlobalVector(dirLightDirectionId, dir);
+    } else {
+        buffer.SetGlobalVector(dirLightColorId, Vector4.zero);
+        buffer.SetGlobalVector(dirLightDirectionId, new Vector4(0, 1, 0, 0));
+    }
+    context.ExecuteCommandBuffer(buffer); buffer.Clear();
+}</code></pre>
+
+        <p>Shader 端把这些全局变量收进专属 cbuffer（注意：<strong>管线上传的数据不进 UnityPerMaterial</strong>，否则破坏 SRP Batcher）：</p>
+
+<pre><code class="language-hlsl">// CustomLit.hlsl 中
+CBUFFER_START(_CustomLight)
+    float3 _DirectionalLightColor;
+    float3 _DirectionalLightDirection;
+CBUFFER_END
+
+float3 GetLighting (Surface surface) {
+    float ndotl = saturate(dot(surface.normal, _DirectionalLightDirection));
+    return ndotl * _DirectionalLightColor * surface.color;
+}</code></pre>
+
+        <div class="callout callout-info">
+            <strong>为什么不用 _WorldSpaceLightPos0</strong>：那是 Built-in 管线的约定。自定义管线里所有内置名字都要自己负责填值——干脆用自己的名字与布局，URP 正是这么做的（<code>_MainLightPosition/Color</code>）。读 URP 源码时看到的每个全局变量，都能在本章找到"谁来填"的答案。
+        </div>
+
+        <h2>手写平行光阴影</h2>
+
+        <h3>流程总览</h3>
+
+        <figure class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+    participant L as Lighting（C#）
+    participant C as ScriptableRenderContext
+    participant G as GPU
+    L->>L: cullingResults.ComputeDirectionalShadowMatricesAndCullingPrimitives
+    Note over L: 得到每级联的 view/proj 矩阵 + 裁剪球
+    L->>C: SetRenderTarget(shadowAtlas) + Clear
+    loop 每个级联
+        L->>C: SetupShadowReceiverProperties(view, proj)
+        L->>C: DrawShadows(ShadowDrawingSettings)
+    end
+    L->>G: 上传 _DirectionalShadowAtlas + 世界→阴影矩阵数组
+    G->>G: Lit Pass 采样 atlas，PCF 比较
+</pre>
+            <figcaption>SRP 阴影：CPU 算矩阵与视口，DrawShadows 画深度到图集，Shader 拿矩阵采样比较</figcaption>
+        </figure>
+
+<pre><code class="language-csharp">// 每级联的矩阵由 Unity 计算（含裁剪体拟合），我们负责布局
+cullingResults.ComputeDirectionalShadowMatricesAndCullingPrimitives(
+    lightIndex, cascadeIndex, cascadeCount, cascadeRatios, shadowResolution,
+    light.nearPlaneOffset,
+    out Matrix4x4 viewMatrix, out Matrix4x4 projMatrix, out ShadowSplitData splitData);
+
+// 图集布局：2 级联 = 2×1 或 1×2 视口
+Rect viewport = new Rect(tileX * tileSize, tileY * tileSize, tileSize, tileSize);
+cmd.SetViewport(viewport);
+context.SetupShadowReceiverProperties(viewMatrix, projMatrix);   // 2022 中为 SetupCameraProperties 的阴影等价物
+var shadowSettings = new ShadowDrawingSettings(cullingResults, lightIndex) { splitData = splitData };
+context.DrawShadows(ref shadowSettings);
+
+// 世界空间 → 阴影图集 UV 的矩阵（含平台 z 翻转与 texel 对齐）
+Matrix4x4 worldToShadow = tileScaleBias * projMatrix * viewMatrix;
+dirShadowMatrices[cascadeIndex] = worldToShadow;</code></pre>
+
+        <h3>两个必须亲手处理的细节</h3>
+
+        <ul>
+            <li><strong>纹素对齐（消除阴影游动）</strong>：相机移动时阴影图的世界覆盖范围连续变化，纹素网格跟着"游泳"。解法：把光源空间原点吸附到纹素网格——<code>shadowMatrix</code> 的平移分量 round 到 1/atlasSize 的整数倍再传 GPU。第 7 章提到的"阴影随相机抖动"在这里根治。</li>
+            <li><strong>Normal Bias 在投影端做</strong>：<code>ShadowDrawingSettings</code> 配合 splitData 的 normalBias，投影顶点沿法线外扩。接收端只做深度比较，不再加 bias（两端都加会双倍悬浮）。</li>
+        </ul>
+
+        <h3>Shader 端：级联选择与 PCF</h3>
+
+<pre><code class="language-hlsl">TEXTURE2D_SHADOW(_DirectionalShadowAtlas);
+SAMPLER_CMP(sampler_DirectionalShadowAtlas);   // 比较采样器：硬件 PCF 的基础
+
+CBUFFER_START(_CustomShadows)
+    float4x4 _DirectionalShadowMatrices[MAX_CASCADES];
+    float4 _CascadeCullingSpheres[MAX_CASCADES];
+    float4 _ShadowAtlasSize;      // xy: 1/size, zw: size
+CBUFFER_END
+
+float SampleShadowAtlas (float3 positionSTS) {
+    return SAMPLE_TEXTURE2D_SHADOW(_DirectionalShadowAtlas, sampler_DirectionalShadowAtlas, positionSTS);
+}
+
+float GetDirectionalShadowAttenuation (float3 worldPos, float surfaceDepth) {
+    // 级联选择：找第一个包住该片元的裁剪球
+    int cascadeIndex = 0;
+    for (int i = 0; i &lt; _CascadeCount; i++) {
+        float4 sphere = _CascadeCullingSpheres[i];
+        if (DistanceSquared(worldPos, sphere.xyz) &lt; sphere.w) { cascadeIndex = i; break; }
+    }
+    float3 sts = mul(_DirectionalShadowMatrices[cascadeIndex], float4(worldPos, 1)).xyz;
+    // 2×2 PCF：四次偏移采样平均
+    float2 offset = _ShadowAtlasSize.xy;
+    float s = SampleShadowAtlas(sts)
+            + SampleShadowAtlas(sts + float3(offset.x, 0, 0))
+            + SampleShadowAtlas(sts + float3(0, offset.y, 0))
+            + SampleShadowAtlas(sts + float3(offset, 0));
+    return s * 0.25;
+}</code></pre>
+
+        <div class="sidebar-note">
+            <strong>级联混合带</strong>：在级联边界附近同时采样两级并按距离 lerp，消除切换跳变。原系列用 dither 抖动过渡（省一次采样），URP 用平滑混合。两种都值得实现一遍感受差异。
+        </div>
+
+        <h2>烘焙光与 Shadowmask 接入</h2>
+
+        <p>自定义管线要支持烘焙，需要三块拼图：</p>
+
+        <ol>
+            <li><strong>Meta Pass</strong>：烘焙器用它提取 albedo/emission（LightMode=Meta），没有它烘焙器把物体当黑的。</li>
+            <li><strong>光照贴图采样</strong>：CPU 端把 <code>unity_Lightmap</code>、<code>unity_LightmapST</code> 按 renderer 的 lightmapIndex 上传（<code>LightmapSettings.lightmaps</code> 数组），Shader 端 <code>OUTPUT_LIGHTMAP_UV</code> / <code>SAMPLE_GI</code> 宏体系可直接复用 Core 库。</li>
+            <li><strong>Shadowmask</strong>：Mixed 灯烘焙后，<code>unity_ShadowMask</code> 纹理 + 每灯的 <code>occlusionProbeChannels</code> 告诉 Shader 该灯占遮罩图哪个通道；实时阴影距离外用遮罩值替代实时采样。第 11 章的 Distance Shadowmask 在自定义管线里就是这几行逻辑。</li>
+        </ol>
+
+        <div class="callout callout-warning">
+            <strong>光照探针的上传是逐物体的</strong>：动态物体的 SH 系数来自 <code>LightProbes.GetInterpolatedProbe</code>（或引擎自动填 unity_SHAr 等 7 个向量）。自定义管线若跳过这步，动态物体在烘焙场景里全黑——这是自研管线接烘焙时最常见的"漏接线"。
+        </div>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>阴影整片黑/整片亮</strong>：比较采样器没用 SAMPLER_CMP（普通采样返回深度值不是比较结果）；或矩阵没做平台 z 翻转（UNITY_REVERSED_Z）。</li>
+            <li><strong>级联边界跳变</strong>：没做混合带；裁剪球半径与矩阵覆盖不一致。</li>
+            <li><strong>阴影随相机游动</strong>：纹素对齐没做。</li>
+            <li><strong>DrawShadows 画了但图集空</strong>：物体 Shader 没有 ShadowCaster Pass（LightMode 匹配），或 splitData 没传。</li>
+            <li><strong>RenderDoc 抓帧</strong>：阴影问题直接看 atlas 内容与每级联视口，比猜快一个量级。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>光源数据从 CullingResults.visibleLights 提取，全局 cbuffer 上传，与 UnityPerMaterial 严格分离</li>
+            <li>阴影 = Compute 矩阵 → DrawShadows 画图集 → 上传世界→阴影矩阵 → 比较采样</li>
+            <li>纹素对齐消游动，Normal Bias 在投影端，级联边界做混合</li>
+            <li>烘焙接入三件套：Meta Pass、lightmap/探针上传、shadowmask 通道映射</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/custom-srp/directional-lights/" target="_blank">3 - Directional Lights</a> · <a href="https://catlikecoding.com/unity/tutorials/custom-srp/directional-shadows/" target="_blank">4 - Directional Shadows</a> · <a href="https://catlikecoding.com/unity/tutorials/custom-srp/baked-light/" target="_blank">5 - Baked Light</a> · <a href="https://catlikecoding.com/unity/tutorials/custom-srp/shadow-masks/" target="_blank">6 - Shadow Masks</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="14-自定义SRP管线.html">← 上一章：自定义 SRP 管线</a>
+            <a href="16-SRP进阶特性.html">下一章：SRP 进阶特性 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

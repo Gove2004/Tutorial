@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>AI4Animation 深度学习角色动画教程 - 目录</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div class="page-toolbar">
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
+    <main>
+        <h1>AI4Animation 深度学习角色动画教程</h1>
+        <p class="intro">
+            把两份代码库读成一门课：动捕数据如何变成网络能吃的特征，六代方法如何让程序合成出脚步与节奏，
+            训练好的模型如何每 33 毫秒吐出一帧全身姿态。主线用可直接运行的 Python 重写版，
+            对照 Unity / C# 的论文原始实现。
+        </p>
+
+        <div class="callout callout-info">
+            <strong>关于本教程</strong>
+            <ul>
+                <li><strong>前置知识</strong>：会写 Python（函数、类、NumPy 的广播与索引）；理解全连接层、损失函数、梯度下降这些基本概念。
+                    图形学和游戏引擎零基础可以跟上；C# 只要能看懂语法即可</li>
+                <li><strong>学习深度</strong>：系统掌握 + 能跑通。每章从「为什么这样设计」讲到「怎么调、哪里会翻车」，
+                    代码片段全部取自本地真实文件并标注路径与行号</li>
+                <li><strong>讲解对象</strong>：
+                    <code>E:\Projects\Study\AI4Animation</code>（Unity / C# 研究线，2017–2024 六代技术，含训练权重与完整工具链）与
+                    <code>E:\Projects\Study\AI4AnimationPy</code>（Python 重写版，NumPy / PyTorch + raylib，几十行代码就能让骨骼动起来）</li>
+                <li><strong>主题风格</strong>：技术蓝。内容主体是算法、张量形状与渲染管线，蓝色调与代码高亮、Mermaid 流程图最协调，
+                    长时间阅读眼睛负担也小</li>
+            </ul>
+        </div>
+
+        <div class="version-info">
+            <strong>版本与阅读说明</strong>
+            <ul>
+                <li>两份仓库不是简单的新旧版本：Python 版把特征、模型、训练和运行时都重写成可读的 NumPy / PyTorch，
+                    但它<strong>不覆盖</strong> Unity 版的全部工程资产（场景、Barracuda 推理、动画师工具）。教程会明确标注每段代码来自哪一份</li>
+                <li>Unity 侧代码跨越 8 年、三种框架（TensorFlow 1.x 训练、Unity Barracuda 推理、后期的 PyTorch 研究分支）；
+                    每个代码块首行注明「文件：路径（第 N–M 行）」，删减处用 <code>...</code> 标出</li>
+                <li>本教程不假设你读过论文。每代技术开头的「问题从哪来」会先讲清它要解决什么痛点，再进入代码</li>
+                <li>所有配图在浅色与深色两套主题下都可读，右上角按钮切换，首次打开跟随系统设置；
+                    断网时 Mermaid 会退回显示源码文本，ECharts 会显示数据摘要</li>
+            </ul>
+        </div>
+
+        <h2>这门课在讲什么</h2>
+
+        <p>
+            假设你是游戏或动画工程师，接到一句话需求：<strong>「让角色跟着摇杆走，动作要像真人。」</strong>
+            传统做法是动画状态机：走、跑、转身、急停各一段动画，状态之间手工混合。
+            角色只有三五种动作时这套办法很好用，但一旦要覆盖「速度 0 到 6 m/s 连续变化、转向角度任意、能急停能侧步」，
+            状态数会爆炸，混合权重调不完，脚还会打滑。
+        </p>
+
+        <p>
+            AI4Animation 系列走的是另一条路：<strong>把动捕数据当老师，训练神经网络直接学会「控制信号 → 全身姿态」的映射</strong>。
+            玩家推摇杆，网络每帧输出各骨骼的旋转和根节点位移；数据里没出现过的组合，网络靠插值外推给出合理答案。
+            真正的难点在于——神经网络最怕「同一个输入对应多个正确答案」，而动画里这种歧义到处都是：
+            同样是「前进 2 m/s」，左脚在前和右脚在前都对。
+        </p>
+
+        <p>
+            六代技术就是在用六种办法回答同一个问题：<strong>怎么让网络知道自己处在周期的哪一相、处在哪种运动模式里</strong>。
+            从手工设计的相位变量，一路走到让网络自己学出周期结构、学出离散码本。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 860 300" role="img" aria-label="时间线：2017 PFNN 相位函数控制点，2018 MANN 门控网络混合专家，2019 NSM 场景交互编码，2020 LMP 局部运动相位，2022 DeepPhase 周期自编码器学习相位流形，2024 码本匹配用类别分布统一生成与控制">
+                <line x1="40" y1="150" x2="820" y2="150" stroke="var(--text-muted)" stroke-width="2"/>
+                <polygon points="820,144 832,150 820,156" fill="var(--text-muted)"/>
+                <text x="838" y="155" text-anchor="end" fill="var(--text-muted)" font-size="13">时间</text>
+
+                <circle cx="100" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="100" y1="144" x2="100" y2="106" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="100" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2017 PFNN</text>
+                <text x="100" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">相位函数插值权重</text>
+
+                <circle cx="240" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="240" y1="156" x2="240" y2="194" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="240" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2018 MANN</text>
+                <text x="240" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">门控网络混合专家</text>
+
+                <circle cx="380" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="380" y1="144" x2="380" y2="106" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="380" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2019 NSM</text>
+                <text x="380" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">场景几何 + 状态机</text>
+
+                <circle cx="520" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="520" y1="156" x2="520" y2="194" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="520" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2020 LMP</text>
+                <text x="520" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">局部运动相位</text>
+
+                <circle cx="660" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="660" y1="144" x2="660" y2="106" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="660" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2022 DeepPhase</text>
+                <text x="660" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">周期自编码器</text>
+
+                <circle cx="790" cy="150" r="6" fill="var(--callout-tip-bar)"/>
+                <line x1="790" y1="156" x2="790" y2="194" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="790" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2024 CBM</text>
+                <text x="790" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">类别码本匹配</text>
+
+                <text x="430" y="278" text-anchor="middle" fill="var(--text-muted)" font-size="13">共同主线：如何让网络知道自己处在运动的哪个「相」上</text>
+            </svg>
+            <figcaption>六代技术都在解同一道题——歧义消解。第 06 到 11 章按这条时间线展开</figcaption>
+        </figure>
+
+        <h2>两份仓库，一条主线</h2>
+
+        <p>
+            这门课的读法刻意与「先学引擎再学算法」相反：<strong>所有新概念第一次出现时都在 Python 里</strong>，
+            因为那里你可以改一行就跑、打印中间张量、用 30 行代码训练一个玩具网络。
+            等概念站住了，再回到 Unity 侧看它在真实项目里长成了什么形状——那才是论文落地的样子。
+        </p>
+
+        <figure class="diagram">
+            <pre class="mermaid">
+flowchart LR
+    Q["想学会<br/>神经角色动画"] --> PY["AI4AnimationPy<br/>Python 重写版"]
+    Q --> UN["AI4Animation<br/>Unity / C# 研究线"]
+    PY --> P1["可读的特征/模型/训练代码<br/>几十行让骨骼动起来"]
+    PY --> P2["可微 FK、周期自编码器<br/>码本匹配的真实实现"]
+    UN --> U1["论文原始实现<br/>训练权重与数据"]
+    UN --> U2["动画师工具与<br/>游戏运行时接入"]
+    P1 --> SK["第一部分 01-05<br/>地基"]
+    P2 --> SK
+    U1 --> MK["第二部分 06-11<br/>六代方法谱系"]
+    U2 --> RK["第三/四部分 12-17<br/>数据、训练与落地"]
+    SK --> MK
+    MK --> RK
+            </pre>
+            <figcaption>本教程的路线：Python 版负责把概念讲清楚，Unity 版负责展示论文与工程的完整形态</figcaption>
+        </figure>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>维度</th>
+                    <th>AI4AnimationPy</th>
+                    <th>AI4Animation（Unity）</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>上手成本</td>
+                    <td class="good"><code>pip install -e .</code> 之后 <code>cd Demos</code> 就能跑，报错能直接看 traceback</td>
+                    <td class="bad">需要匹配版本的 Unity 编辑器、导入几 GB 资产，报错常藏在编辑器日志里</td>
+                </tr>
+                <tr>
+                    <td>承载的东西</td>
+                    <td class="good">数学层、特征模块、模型、训练循环、IK、运行时的<strong>干净可读实现</strong></td>
+                    <td class="good">六代论文的<strong>原始实现</strong>、训练好的权重、动画师工具、游戏侧接入</td>
+                </tr>
+                <tr>
+                    <td>学习用途</td>
+                    <td class="good">理解机制、做实验、训练自己的小模型</td>
+                    <td class="good">复现论文结果、把角色放进入游戏项目</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            所以课程结构是这样长出来的：<strong>第一部分</strong>把「数据—数学—运行时—运动学」这块地基一次打牢（Python 为主，Unity 对照）；
+            <strong>第二部分</strong>沿论文时间线讲六代方法如何一步步消解歧义；
+            <strong>第三部分</strong>把特征工程、训练循环和可微 FK 这些工程能力补齐；
+            <strong>第四部分</strong>回到运行时与实战，最后附一本排错手册。
+        </p>
+
+        <h2>课程目录</h2>
+
+        <h3>第一部分 · 地基：数据、数学与运行时</h3>
+        <p>这五章是全课程的公共语言。跳过它，后面每一章的张量形状都会变成谜。</p>
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-两份代码库与整体地图.html">01 - 两份代码库与整体地图</a></h3>
+                <p>仓库各自装了什么、哪块代码属于哪篇论文、Python 版怎么装怎么跑第一个 demo、三种运行模式的区别，以及一张「同一个概念在两份代码里分别在哪」的对照地图。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-运动数据与世界矩阵.html">02 - 运动数据：一段表演如何变成一个数组</a></h3>
+                <p>骨骼层级、rest pose、<code>[F, J, 4, 4]</code> 的世界矩阵序列、按时间取帧、速度差分、镜像增强，以及 GLB / BVH 导入与 <code>convert</code> 命令行工具。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="03-数学层变换四元数与样条.html">03 - 数学层：四层表示、批量维约定与样条</a></h3>
+                <p>Vector3 / Rotation / Quaternion / Transform 四层各自负责什么；<code>[..., 3]</code> 广播约定；角度制陷阱；空间变换的方向语义；NumPy 与 PyTorch 双后端；Catmull-Rom 位置与旋转插值。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="04-场景与运行时实体组件与绘制.html">04 - 场景与运行时：实体、组件、GUI 与三种运行模式</a></h3>
+                <p>主循环的回调顺序是合约；场景其实是一组并行数组；父子变换用 delta 广播；组件在构造时立刻执行 <code>Start</code>；滑杆与拖拽手柄；绘制图元与延迟渲染管线。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="05-前向与逆向运动学.html">05 - 前向与逆向运动学：从关节角到末端位置，再倒回去</a></h3>
+                <p>FK 为什么确定、便宜、可批量；rest pose 与 <code>ComputeFK</code> 的递推；骨长与朝向漂移如何修复；FABRIK 的两趟迭代、pole constraint 与「目标不可达」的真实处理。</p>
+            </div>
+        </div>
+
+        <h3>第二部分 · 方法谱系：六代技术在解同一道题</h3>
+        <p>每章独立可读，顺序读能看清一个想法如何被下一代改进。只关心最新技术可以直接跳第 10、11 章。</p>
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="06-PFNN相位函数神经网络.html">06 - PFNN：相位函数神经网络（2017）</a></h3>
+                <p>开山之作。用 4 个控制点的三次插值把「相位」变成一组会呼吸的权重，从而解决同一个控制信号对应多个步态相位的问题。含 TensorFlow 训练代码与三次插值推导，以及 Python 版里它的后代。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="07-MANN门控网络与专家混合.html">07 - MANN：门控网络与专家混合（2018）</a></h3>
+                <p>转向四足。走 / 跑 / 跳 / 踱的步态不再手工标注，而由一个门控网络学着混合多组专家权重。含完整前向传播、Unity 推理端对照，以及 Python 版 <code>Locomotion/Quadruped</code> 的重做。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="08-NSM神经状态机与场景交互.html">08 - NSM：神经状态机与场景交互（2019 Asia）</a></h3>
+                <p>角色开始和椅子、箱子、门打交道。本章按代码纠正流行说法：本地并没有五个 <code>Model_*.py</code>，分层体现在一条 5307 维特征向量的五段切片与两级专家混合上——时间尺度分层是真的，「五个网络串联」是叙述。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="09-局部运动相位与神经动力.html">09 - 局部运动相位：让异步动作也能对齐（2020）</a></h3>
+                <p>运球、投篮这类左右手不同步的动作，一个全局相位压不住。2020 用检索加 K 份专家参数混合来估姿态，2022 把相位升格成可外部驱动的状态；本章到代码里逐条核对哪些说法站得住——包括那套在本地根本没有实现的「神经动力系统」。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="10-DeepPhase周期自编码器.html">10 - DeepPhase：周期自编码器学相位（2022）</a></h3>
+                <p>相位不再由人设计，而是网络自己从数据里学出来。并排读研究线 <code>PAE.py</code> 与重写版 <code>PeriodicAutoencoder.py</code>：把 φ 折成二维 z、周期性由结构（sin 与 [cos, −sin] 流形行）保证——损失其实只有 MSE，网上流传的「角度损失」在这两份代码里都不存在。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="11-码本匹配与离散潜空间.html">11 - 码本匹配：离散潜空间与 Gumbel 采样（2024）</a></h3>
+                <p>用类别分布解决歧义：码本条目 + 格内索引，既能离散检索又能逐帧复现原动画。两套代码给出两种答案——研究线用硬 one-hot 与直通梯度，重写版 <code>CodebookLayer</code> 走 Gumbel 软概率。含 CxM 的结构差别与六代方法的收束表。</p>
+            </div>
+        </div>
+
+        <h3>第三部分 · 数据与训练工程</h3>
+        <p>把「模型能跑」变成「模型训练得动、loss 会降、维度对得上」。</p>
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="12-特征工程与数据管线.html">12 - 特征工程与数据管线</a></h3>
+                <p>运动模块家族（MotionModule / RootModule / ContactModule / MirrorModule / GuidanceModule）如何分层算出一条特征向量的各段、<code>FeedTensor</code> 与 <code>ReadTensor</code> 的顺序协议为什么是隐式合约、<code>DataSampler</code> 怎么拼出一个 batch、归一化统计量为什么要跟着模型走，并与 Unity 侧各代的 C# 特征模块（<code>Scripts/DataProcessing/Modules</code> 与 <code>Scripts/Animation/Modules</code>）逐项对照。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="13-训练循环与优化器.html">13 - 训练循环与优化器</a></h3>
+                <p>从一个 100 行的 demo 讲清整个训练机器：<code>learn</code> 的三参数契约、生成器驱动的无限训练流、余弦退火与 AdamW、运行统计归一化、损失曲线绘制，以及 loss 不降时该看哪几个数。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="14-可微前向运动学与几何损失.html">14 - 可微前向运动学与几何损失</a></h3>
+                <p>Python 版独有的能力：把骨骼装进计算图，让梯度穿过 FK。为什么只在特征上做 MSE 会让骨长漂移，怎么用几何损失修正，以及这套思路与相位/姿态分离的关系。</p>
+            </div>
+        </div>
+
+        <h3>第四部分 · 落地：运行时、实战与排错</h3>
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="15-实时角色控制器.html">15 - 实时角色控制器：从网络输出到每帧姿态</a></h3>
+                <p>模型训完了，怎么在一帧 16.7 毫秒里跑完：六代 Unity 控制器的责任搬家（232 → 41 → 861 行）、跳变的速度指令如何经 PID 平滑成控制特征、ONNX / Sentis 推理加载，以及 Python 侧 Actor 与 Biped demo 的对照读法。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="16-实战从动捕数据到可控角色.html">16 - 实战：用自己的动捕数据训练一个控制器</a></h3>
+                <p>端到端走一遍：装环境、把 BVH / GLB 导成 npz、训练前先肉眼过一遍数据、定义特征（全章最贵的一步）、把配置降到能跑再挂上损失曲线、接入运行时，最后是一张既靠眼睛也靠几个能算的量的验收清单。每步给真实命令与返工成本。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="17-排错手册与性能剖析.html">17 - 排错手册与性能剖析</a></h3>
+                <p>症状 → 原因 → 解决的总表：维度对不上、训练不收敛、脚打滑、姿态抖动、模型加载失败、窗口起不来；再加上帧预算的测量方法与_profiler_的真实输出。</p>
+            </div>
+            <div class="chapter-item">
+                <h3><a href="conclusion.html">课程总结 — 快速复习</a></h3>
+                <p>全课程知识地图、逐章要点浓缩、概念与 API 速查表、陷阱清单与进阶路径。单独打开即可复习整门课程。</p>
+            </div>
+        </div>
+
+        <h2>怎么用这门课</h2>
+
+        <div class="steps">
+            <div class="step">
+                <div class="step-number">1</div>
+                <div class="step-content">
+                    <strong>先把环境跑起来</strong>：读第 01 章，按它给的命令装好 Python 版并跑通
+                    <code>Demos/Empty</code> 与 <code>Demos/ECS</code>。看到窗口里出现球和立方体，这门课就有一半是在「看着真东西学」，而不是在读抽象。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">2</div>
+                <div class="step-content">
+                    <strong>别跳地基</strong>：第 02–05 章定义了后面所有张量的形状与空间约定。所有模型的输入输出都是这些矩阵和由它们派生的特征，
+                    跳过它，第 12 章之后的维度会一直「知其然不知其所以然」。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">3</div>
+                <div class="step-content">
+                    <strong>按代际读方法</strong>：第 06–11 章每章都能独立读，但顺序读能看清「相位」这个概念如何从手工变量变成网络自己学出来的流形。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">4</div>
+                <div class="step-content">
+                    <strong>动手训练一次</strong>：第 12–14 章讲特征与训练机器，第 15 章讲运行时，第 16 章带你把一份自己的数据走完全部流程。
+                    哪怕不训练大模型，也建议至少跑通第 13 章的玩具训练和第 16 章的小规模实验——看到角色动起来那一刻，前面所有公式会变得具体。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">5</div>
+                <div class="step-content">
+                    <strong>卡住时查手册</strong>：第 17 章是症状索引式的排错手册，最后用 <code>conclusion.html</code> 做整体复习。
+                </div>
+            </div>
+        </div>
+
+        <div class="callout callout-tip">
+            <strong>阅读建议</strong>：Unity 仓库体量极大（六个时代目录加起来上万文件，仅 Asia 2019 就 9300 多个），
+            但真正承载论文思想的文件不到三十个；Python 版则把这条主干压缩到几千行、每个 demo 一个 <code>Program.py</code>。
+            教程里每个代码块都标了源文件路径与行号，建议开编辑器并排对照——教程负责讲「为什么」，源码负责提供「全部细节」。
+        </div>
+
+        <h2>学习资源</h2>
+        <ul>
+            <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank">AI4Animation 官方仓库</a> — Unity / C# 研究线主页，含论文 PDF、视频与训练权重</li>
+            <li><a href="https://github.com/facebookresearch/ai4animationpy" target="_blank">AI4AnimationPy</a> — Python 重写版本仓库，本教程主线代码所在</li>
+            <li><a href="https://theorangeduck.com/media/uploads/other_stuff/phasefunction.pdf" target="_blank">PFNN 论文原文</a> — 第 06 章的原始出处</li>
+            <li><a href="https://www.ianxmason.com/posts/PAE/" target="_blank">周期自编码器补充说明</a> — DeepPhase 作者之一写的补充材料，对第 10 章很有帮助</li>
+        </ul>
+    </main>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

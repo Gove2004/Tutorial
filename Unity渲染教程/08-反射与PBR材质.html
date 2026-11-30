@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>反射与 PBR 材质 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="07-阴影.html">← 上一章</a>
+        <a href="09-透明渲染.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>反射与 PBR 材质</h1>
+
+        <p>金属、陶瓷、湿石头的质感主要来自<strong>环境反射</strong>而非直接光照。本章先实现环境反射（Cubemap + 反射探针 + 菲涅尔），再把这些部件组装成 Unity Standard 的金属工作流 PBR——并讲清每张"复杂贴图"（Metallic、Occlusion、Emission）在公式里的位置。对应原系列第 8、9、10 三篇。</p>
+
+        <h2>环境反射：采样 Cubemap</h2>
+
+        <p>镜面反射方向 \(R = reflect(-V, N)\)，拿 R 去环境立方体贴图里查颜色：</p>
+
+<pre><code class="language-hlsl">samplerCUBE _ReflectionCube;
+float _Reflectivity;
+
+float3 viewDir = normalize(_WorldSpaceCameraPos - i.worldPos);
+float3 reflectDir = reflect(-viewDir, worldNormal);
+float3 envColor = texCUBE(_ReflectionCube, reflectDir).rgb;
+float3 color = diffuse + envColor * _Reflectivity;</code></pre>
+
+        <p>静态 Cubemap 只能反射"天空"。要反射场景里的其他物体，用<strong>反射探针（Reflection Probe）</strong>：在指定位置把场景渲染成六面 Cubemap，物体着色时 Unity 自动选最近的探针（<code>unity_SpecCube0/1</code>），并按包围盒做视差校正，让反射看起来位置正确：</p>
+
+<pre><code class="language-hlsl">// 使用 Unity 探针体系（含 HDR 解码与双探针混合）
+float3 reflUVW = reflect(-viewDir, worldNormal);
+half4 envSample = UNITY_SAMPLE_TEXCUBE_LOD(unity_SpecCube0, reflUVW, mipLevel);
+half3 envColor = DecodeHDR(envSample, unity_SpecCube0_HDR);</code></pre>
+
+        <div class="callout callout-info">
+            <strong>探针的 mip 就是粗糙度</strong>：反射探针预滤波出 mip 链，mip 0 是镜面、高 mip 是模糊反射。<strong>光滑度决定采样哪级 mip</strong>——这是"粗糙表面反射模糊"的廉价实现，也是整个 IBL（基于图像的光照）近似的核心。烘焙探针免费但静态；Realtime 探针每次刷新要渲染六面，慎用 Every Frame。
+        </div>
+
+        <h2>菲涅尔：掠射角万物皆镜</h2>
+
+        <p>视线越贴近表面，反射越强——水面远处像镜子、脚下能看到底，就是这个效应。Schlick 近似：</p>
+
+        <p>\[F(\theta) = F_0 + (1 - F_0)(1 - \cos\theta)^5\]</p>
+
+        <p>F₀ 是正视角反射率：非金属约 0.04，金属高达 0.7–1.0 且带颜色。曲线形状：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-fresnel" style="height:380px">
+                <p class="chart-fallback">Schlick 菲涅尔：非金属 F0=0.04 在 0° 为 0.04、60° 约 0.07、80° 约 0.37、90° 为 1；金属 F0=0.95 几乎全程高反射，仅角度变化平缓（按公式计算的示例数据）。</p>
+            </div>
+            <script type="application/json" id="spec-fresnel">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 42, "bottom": 60 },
+                "xAxis": { "type": "category", "name": "视线与法线夹角（度）", "nameLocation": "middle", "nameGap": 32, "boundaryGap": false,
+                    "data": ["0", "15", "30", "45", "60", "70", "80", "85", "90"] },
+                "yAxis": { "type": "value", "name": "反射率", "min": 0, "max": 1 },
+                "series": [
+                    { "name": "非金属 F0=0.04", "type": "line", "smooth": true, "symbol": "none",
+                      "data": [0.04, 0.041, 0.046, 0.064, 0.125, 0.24, 0.51, 0.74, 1.0] },
+                    { "name": "金属 F0=0.95", "type": "line", "smooth": true, "symbol": "none",
+                      "data": [0.95, 0.95, 0.951, 0.953, 0.958, 0.966, 0.98, 0.99, 1.0] }
+                ]
+            }
+            </script>
+            <figcaption>菲涅尔曲线：非金属只在掠射角"变镜子"，金属全程高反射（按 Schlick 公式计算的示例数据）</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">float cosTheta = saturate(dot(worldNormal, viewDir));
+float fresnel = _F0 + (1 - _F0) * pow(1 - cosTheta, 5);
+float3 reflection = envColor * fresnel;</code></pre>
+
+        <h2>金属工作流：一套参数统一金属与非金属</h2>
+
+        <p>Standard Shader 的金属工作流用两个标量描述材质本质，其余量全部推导：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 880 300" role="img" aria-label="金属工作流数据流：Albedo 与 Metallic 推导出漫反射颜色和高光 F0，Smoothness 转粗糙度选反射 mip，Occlusion 只衰减间接光">
+                <rect x="20" y="40" width="150" height="50" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="95" y="70" text-anchor="middle" fill="var(--text-strong)" font-size="15">Albedo</text>
+                <rect x="20" y="120" width="150" height="50" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="95" y="150" text-anchor="middle" fill="var(--text-strong)" font-size="15">Metallic (0~1)</text>
+                <rect x="20" y="200" width="150" height="50" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="95" y="230" text-anchor="middle" fill="var(--text-strong)" font-size="15">Smoothness</text>
+                <line x1="170" y1="65" x2="292" y2="90" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="290,84 300,92 288,94" fill="var(--primary)"/>
+                <line x1="170" y1="145" x2="292" y2="105" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="288,100 300,102 292,112" fill="var(--primary)"/>
+                <line x1="170" y1="150" x2="292" y2="180" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="290,174 300,182 288,186" fill="var(--primary)"/>
+                <line x1="170" y1="225" x2="292" y2="235" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <polygon points="292,230 300,236 292,240" fill="var(--callout-warning-bar)"/>
+                <rect x="300" y="70" width="250" height="56" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="425" y="94" text-anchor="middle" fill="var(--text-strong)" font-size="14">漫反射色 = albedo × (1 − metallic)</text>
+                <text x="425" y="115" text-anchor="middle" fill="var(--text-muted)" font-size="12">金属没有漫反射</text>
+                <rect x="300" y="150" width="250" height="56" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="425" y="174" text-anchor="middle" fill="var(--text-strong)" font-size="14">F0 = lerp(0.04, albedo, metallic)</text>
+                <text x="425" y="195" text-anchor="middle" fill="var(--text-muted)" font-size="12">金属高光带材质颜色</text>
+                <rect x="300" y="225" width="250" height="50" rx="8" fill="var(--bg-muted)" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <text x="425" y="248" text-anchor="middle" fill="var(--text-strong)" font-size="14">roughness = 1 − smoothness</text>
+                <text x="425" y="268" text-anchor="middle" fill="var(--text-muted)" font-size="12">决定高光宽度与反射 mip</text>
+                <line x1="550" y1="98" x2="672" y2="130" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="670,124 680,132 668,136" fill="var(--callout-tip-bar)"/>
+                <line x1="550" y1="178" x2="672" y2="155" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="668,150 680,152 672,162" fill="var(--callout-tip-bar)"/>
+                <line x1="550" y1="250" x2="672" y2="170" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <polygon points="668,166 680,166 674,178" fill="var(--callout-warning-bar)"/>
+                <rect x="680" y="110" width="180" height="80" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="770" y="140" text-anchor="middle" fill="var(--text-strong)" font-size="15">BRDF</text>
+                <text x="770" y="162" text-anchor="middle" fill="var(--text-muted)" font-size="12">GGX 高光 + Lambert 漫反射</text>
+                <text x="770" y="182" text-anchor="middle" fill="var(--text-muted)" font-size="12">直接光 + IBL 环境光</text>
+            </svg>
+            <figcaption>金属工作流：Albedo + Metallic + Smoothness 三个输入推导出 BRDF 全部参数</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">float metallic = tex2D(_MetallicGlossMap, i.uv).r;
+float smoothness = tex2D(_MetallicGlossMap, i.uv).a * _Glossiness;
+float roughness = 1 - smoothness;
+
+float3 diffuseColor = albedo * (1 - metallic);
+float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+
+// GGX 法线分布（Trowbridge-Reitz），现代高光的标配
+float a = roughness * roughness;
+float a2 = a * a;
+float nh2 = ndoth * ndoth;
+float denom = nh2 * (a2 - 1) + 1;
+float D = a2 / (UNITY_PI * denom * denom);</code></pre>
+
+        <ul>
+            <li><strong>Metallic 不是灰度混合</strong>：物理上材质要么金属要么非金属，贴图里的中间值只应出现在过渡边缘（锈迹边界、磨损）。大面积 0.5 的"半金属"是错误资产。</li>
+            <li><strong>GGX 相比 Blinn-Phong</strong>：高光有更长的拖尾（微表面法线分布更符合实测），且 roughness 平方后才进公式，感知上更线性。</li>
+        </ul>
+
+        <h2>三张辅助贴图</h2>
+
+        <table>
+            <thead><tr><th>贴图</th><th>作用位置</th><th>关键细节</th></tr></thead>
+            <tbody>
+                <tr><td>Occlusion（AO）</td><td><strong>只衰减间接光</strong>（环境漫反射 + 反射探针）</td><td>不该衰减直接光——直接光的遮挡由阴影负责；乘到直接光上会让缝隙死黑</td></tr>
+                <tr><td>Emission</td><td>最终颜色直接相加</td><td>HDR 颜色（强度 &gt; 1）配合 Bloom（第 13 章）才发光；只影响自己，照亮别人要烘焙 GI</td></tr>
+                <tr><td>Detail Mask</td><td>限制细节贴图作用区域</td><td>避免细节出现在不该有的地方（金属铭牌上的布料纹理）</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-tip">
+            <strong>通道打包</strong>：Standard 的 Metallic 贴图约定 R = Metallic、A = Smoothness，一张图两用。自定义管线常见 MODS 打包（Metallic/Occlusion/Detail/Smoothness）。打包省采样省内存，但所有打包图必须关 sRGB（第 3 章）。
+        </div>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>金属发黑</strong>：金属没有漫反射，全靠环境反射。场景没有反射探针/天空盒时金属就是黑的—— bake 一个探针或设 Environment Lighting。</li>
+            <li><strong>反射位置不对</strong>：探针包围盒没罩住物体，或 Box Projection 没开。</li>
+            <li><strong>AO 让直接光也变暗</strong>：贴图接错位置，AO 只能乘间接光项。</li>
+            <li><strong>高光边缘过硬/过软</strong>：检查 roughness 是否平方后进 GGX；smoothness 贴图的 sRGB 设置。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>环境反射 = reflect 方向查 Cubemap；探针 mip 承担粗糙度模糊</li>
+            <li>菲涅尔让掠射角反射增强；F₀ 非金属 0.04、金属取 albedo</li>
+            <li>金属工作流：metallic 杀死漫反射、接管高光颜色；roughness = 1 − smoothness</li>
+            <li>AO 只管间接光，Emission 要 HDR + Bloom，数据打包图关 sRGB</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-8/" target="_blank">Rendering 8 - Reflections</a> · <a href="https://catlikecoding.com/unity/tutorials/rendering/part-9/" target="_blank">9 - Complex Materials</a> · <a href="https://catlikecoding.com/unity/tutorials/rendering/part-10/" target="_blank">10 - More Complexity</a></li>
+                <li><a href="https://google.github.io/filament/Filament.html" target="_blank">Filament 物理光照模型文档（BRDF 推导极佳）</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="07-阴影.html">← 上一章：阴影</a>
+            <a href="09-透明渲染.html">下一章：透明渲染 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

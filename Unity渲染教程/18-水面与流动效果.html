@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>水面与流动效果 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="17-URPShader实战.html">← 上一章</a>
+        <a href="conclusion.html">课程总结 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>水面与流动效果</h1>
+
+        <p>收官章把前面所有技术拧成一个目标：可信的水。UV 扰动做涟漪、双相位采样做定向流动、Gerstner 波做真实波形、深度差做岸线透明与折射——对应 Flow 系列四篇。每一节都是"旧知识的新组合"，正好检验整门课的掌握程度。</p>
+
+        <h2>UV 扰动：一切流动的基础</h2>
+
+        <p>流动感的最小实现：用一张导数图（derivative map，RG 存高度梯度）偏移另一张贴图的采样 UV，再让偏移随时间滚动：</p>
+
+<pre><code class="language-hlsl">float2 flowUV = i.uv * _FlowTiling + _Time.y * _FlowSpeed;
+float2 derivative = tex2D(_DerivativeMap, flowUV).ag * 2 - 1;  // 解码到 [-1,1]
+float2 distortedUV = i.mainUV + derivative * _DistortionStrength;
+float4 color = tex2D(_MainTex, distortedUV);</code></pre>
+
+        <ul>
+            <li>导数图存的是<strong>高度场的梯度</strong>而非高度本身——梯度直接就是法线扰动量，也是 UV 偏移方向。第 6 章法线贴图本质上是同一数据。</li>
+            <li>噪声图 Wrap 设 Repeat 才能无限滚动；两层不同速度/尺度的扰动叠加，图案重复感显著降低。</li>
+        </ul>
+
+        <h2>定向流动：双相位采样消除"脉冲"</h2>
+
+        <p>直接让 UV 随时间平移（<code>uv + time * flowDir</code>）会整体滑动而非流动；用 frac 取模循环则每隔一秒"跳回"一次。Flow 系列的核心技巧：<strong>两个相位错开半周期的采样，按三角波权重混合</strong>——任何时刻一个相位在"重生"，另一个在壮年，跳变被权重为零掩盖：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-flowblend" style="height:360px">
+                <p class="chart-fallback">相位 A 权重从 1 线性降到 0 再升回（周期 1），相位 B 错开 0.5：A=1 时 B=0，A=0.5 时 B=0.5，两者之和恒为 1。每个相位在自己的权重为 0 时重置 UV，跳变不可见（按公式计算的示例数据）。</p>
+            </div>
+            <script type="application/json" id="spec-flowblend">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 42, "bottom": 60 },
+                "xAxis": { "type": "category", "name": "时间（流动周期）", "nameLocation": "middle", "nameGap": 32, "boundaryGap": false,
+                    "data": ["0", "0.125", "0.25", "0.375", "0.5", "0.625", "0.75", "0.875", "1.0"] },
+                "yAxis": { "type": "value", "name": "混合权重", "min": 0, "max": 1 },
+                "series": [
+                    { "name": "相位 A 权重", "type": "line", "smooth": false, "symbol": "none",
+                      "data": [1, 0.75, 0.5, 0.25, 0, 0.25, 0.5, 0.75, 1] },
+                    { "name": "相位 B 权重", "type": "line", "smooth": false, "symbol": "none",
+                      "data": [0, 0.25, 0.5, 0.75, 1, 0.75, 0.5, 0.25, 0] }
+                ]
+            }
+            </script>
+            <figcaption>双相位三角波权重：和恒为 1，重置发生在权重 0 处——流动连续无脉冲（按公式计算的示例数据）</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">// flowVector 来自流向图（RG 解码），speed 控制周期
+float2 flowVector = tex2D(_FlowMap, i.uv).rg * 2 - 1;
+float time = _Time.y * _Speed;
+float phaseA = frac(time);
+float phaseB = frac(time + 0.5);
+float blend = abs(2 * phaseA - 1);          // 三角波：0.5 处为 0，两端为 1
+
+float2 uvA = i.uv - flowVector * phaseA;
+float2 uvB = i.uv - flowVector * phaseB;
+float4 a = tex2D(_MainTex, uvA);
+float4 b = tex2D(_MainTex, uvB);
+float4 color = lerp(b, a, blend);</code></pre>
+
+        <div class="callout callout-warning">
+            <strong>逐单元格流向的锯齿</strong>：把流向图按网格分格（每格一个方向）会产生格间硬边。原系列用每格随机时间偏移 + 格间双线性插值流向缓解；更现代的做法是平滑流向图 + 噪声扰动。理解"跳变藏在权重零点"这个思想比具体实现更重要——粒子 flipbook 混合、纹理轰炸（texture bombing）都是同一招。
+        </div>
+
+        <h2>Gerstner 波：顶点级真实波形</h2>
+
+        <p>正弦波上下振动，真实水质点做<strong>圆周运动</strong>——波峰尖、波谷平。Gerstner 波把水平位移加进来：</p>
+
+        <p>\[P = \begin{pmatrix} x + \frac{s}{k}\cos f \\ \frac{s}{k}\sin f \end{pmatrix}, \quad f = k(D \cdot (x,z) - ct), \quad k = \frac{2\pi}{\lambda}, \quad c = \sqrt{9.8/k}\]</p>
+
+        <p>s 是陡度（0–1），波速 c 由重力色散关系决定——长波跑得快，这是海面"大浪追小浪"的物理来源。正弦与 Gerstner 的形状差异：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-wave" style="height:360px">
+                <p class="chart-fallback">同一波长下：正弦波峰谷对称（峰值 +1、谷值 −1）；Gerstner（陡度 0.8）波峰更尖且抬高、波谷更宽更平，质点轨迹为圆（按公式计算的示例数据）。</p>
+            </div>
+            <script type="application/json" id="spec-wave">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 42, "bottom": 60 },
+                "xAxis": { "type": "category", "name": "水平位置（波长 = 2π）", "nameLocation": "middle", "nameGap": 32, "boundaryGap": false,
+                    "data": ["0", "0.79", "1.57", "2.36", "3.14", "3.93", "4.71", "5.50", "6.28"] },
+                "yAxis": { "type": "value", "name": "表面高度", "min": -1.2, "max": 1.2 },
+                "series": [
+                    { "name": "正弦波", "type": "line", "smooth": true, "symbol": "none",
+                      "data": [0, 0.71, 1.0, 0.71, 0, -0.71, -1.0, -0.71, 0] },
+                    { "name": "Gerstner（s=0.8，按原始 x 锚点）", "type": "line", "smooth": true, "symbol": "none",
+                      "data": [0.8, 0.57, 0, -0.57, -0.8, -0.57, 0, 0.57, 0.8] }
+                ]
+            }
+            </script>
+            <figcaption>Gerstner 质点做圆周运动：水平分量让波峰收窄变尖、波谷展宽变平（按公式计算的示例数据；实际渲染按位移后位置呈现尖峰）</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">// 多波叠加：每波一个 float4(方向x, 方向y, 陡度, 波长)
+float3 GerstnerWave (float4 wave, float3 p, inout float3 tangent, inout float3 binormal) {
+    float steepness = wave.z;
+    float wavelength = wave.w;
+    float k = 2 * UNITY_PI / wavelength;
+    float c = sqrt(9.8 / k);                    // 重力色散：长波更快
+    float2 d = normalize(wave.xy);
+    float f = k * (dot(d, p.xz) - c * _Time.y);
+    float a = steepness / k;
+
+    tangent += float3(
+        -d.x * d.x * (steepness * sin(f)),
+         d.x * (steepness * cos(f)),
+        -d.x * d.y * (steepness * sin(f)));
+    binormal += float3(
+        -d.x * d.y * (steepness * sin(f)),
+         d.y * (steepness * cos(f)),
+        -d.y * d.y * (steepness * sin(f)));
+    return float3(d.x * (a * cos(f)), a * sin(f), d.y * (a * cos(f)));
+}
+
+void vert (inout appdata_full v) {
+    float3 gridPoint = v.vertex.xyz;
+    float3 tangent = float3(1, 0, 0);
+    float3 binormal = float3(0, 0, 1);
+    float3 p = gridPoint;
+    p += GerstnerWave(_WaveA, gridPoint, tangent, binormal);
+    p += GerstnerWave(_WaveB, gridPoint, tangent, binormal);
+    p += GerstnerWave(_WaveC, gridPoint, tangent, binormal);
+    v.vertex.xyz = p;
+    v.normal = normalize(cross(binormal, tangent));   // 解析法线，不用差分
+}</code></pre>
+
+        <ul>
+            <li><strong>陡度预算</strong>：单波 s ≤ 1 防打结（s&gt;1 时表面自交成环）；多波叠加时<strong>总陡度</strong> Σs ≤ 1，三波各 0.5 就会出环。这是调参时"水面突然长刺"的数学原因。</li>
+            <li><strong>法线是解析求导</strong>：切线/副切线随波累加，叉积即法线——比邻域差分精确且免费。第 12 章位移地形要差分是因为高度图无解析式，Gerstner 有。</li>
+            <li>顶点波只适合<strong>网格足够密</strong>的水面；大场景海面用 FFT 海洋（Tessendorf）或投影网格，Gerstner 是近景与风格化水面的性价比之选。</li>
+        </ul>
+
+        <h2>看穿水面：深度差与折射</h2>
+
+        <p>岸线泡沫、浅水透明、水下扭曲，全部来自同一个量：<strong>水面片元深度与水底深度之差</strong>。</p>
+
+<pre><code class="language-hlsl">// 透明水面 Pass（Queue=Transparent, ZWrite Off）
+float surfaceDepth = UNITY_Z_0_FAR_FROM_CLIPSPACE(i.screenPos.z);
+float sceneDepth = LinearEyeDepth(SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.screenPos.xy / i.screenPos.w));
+float waterDepth = sceneDepth - surfaceDepth;      // 水体厚度
+
+// 1) 岸线泡沫：厚度小处叠加泡沫纹理
+float foam = 1 - saturate(waterDepth / _FoamDepth);
+// 2) 浅水更透明
+float alpha = saturate(waterDepth / _TransparencyDepth);
+// 3) 折射：用扰动偏移采样场景颜色（GrabPass 或 _CameraOpaqueTexture）
+float2 refractUV = i.screenPos.xy / i.screenPos.w + normalTS.xy * _RefractionStrength;
+float3 underwater = tex2D(_CameraOpaqueTexture, refractUV).rgb;
+float3 color = lerp(underwater * _WaterTint, surfaceColor, alpha) + foam * _FoamColor;</code></pre>
+
+        <div class="callout callout-danger">
+            <strong>折射采样的越界伪影</strong>：扰动后的 UV 可能采到<strong>水面上方</strong>的物体（岸上的树"折"进水里）。解法：比较折射采样点的深度与水面深度，若采样点在水面之前则回退原 UV。URP 里用 <code>_CameraOpaqueTexture</code>（Renderer 开 Opaque Texture），别再用 GrabPass——它每次抓屏都是全屏拷贝且打断批处理。
+        </div>
+
+        <ul>
+            <li>深度差效果依赖场景深度纹理：URP 相机开 Depth Texture；透明物体不写深度（第 9 章），所以两条船之间的"水"看不到对方船底。</li>
+            <li>软岸线（深度差淡出）同样适用于粒子与 decals——"软粒子"就是这套代码换个皮。</li>
+        </ul>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>流动有周期性脉冲</strong>：双相位权重没用三角波，或两相位没错开半周期。</li>
+            <li><strong>波形长刺/自交</strong>：总陡度超 1；降各波 steepness。</li>
+            <li><strong>波面光照是平的</strong>：忘了更新法线（cross(binormal, tangent)）。</li>
+            <li><strong>泡沫出现在深水区</strong>：深度差没线性化（LinearEyeDepth），或 screenPos 没除 w。</li>
+            <li><strong>折射里出现岸上物体</strong>：缺深度回退检查。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>UV 扰动 = 梯度图偏移采样；双相位三角波混合把重置跳变藏进权重零点</li>
+            <li>Gerstner 波 = 圆周运动质点，尖峰平谷；波速 √(g/k)，总陡度 ≤ 1，法线解析求导</li>
+            <li>水体厚度 = 线性化场景深度 − 水面深度，驱动泡沫/透明/折射三件套</li>
+            <li>折射 UV 要做深度回退防越界；URP 用 _CameraOpaqueTexture</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/flow/texture-distortion/" target="_blank">Texture Distortion</a> · <a href="https://catlikecoding.com/unity/tutorials/flow/directional-flow/" target="_blank">Directional Flow</a> · <a href="https://catlikecoding.com/unity/tutorials/flow/waves/" target="_blank">Waves</a> · <a href="https://catlikecoding.com/unity/tutorials/flow/looking-through-water/" target="_blank">Looking Through Water</a></li>
+                <li><a href="https://zhuanlan.zhihu.com/p/196758925" target="_blank">知乎中文翻译：水、流体、波纹 4 篇目录</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="17-URPShader实战.html">← 上一章：URP Shader 实战</a>
+            <a href="conclusion.html">课程总结：快速复习 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

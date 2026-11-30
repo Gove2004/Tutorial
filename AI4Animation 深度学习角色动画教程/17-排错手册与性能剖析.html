@@ -1,0 +1,978 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>排错手册与性能剖析 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="16-实战从动捕数据到可控角色.html">← 上一章</a>
+        <a href="conclusion.html">课程总结 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>排错手册：症状、原因、查法</h1>
+
+        <p class="intro">
+            前十六章把这套系统从数据到画面讲完了，这一章把它<em>坏掉的样子</em>讲完。
+            角色动画的 bug 有一个反直觉的特点：绝大多数不是异常，而是「损失在降、角色在动、但就是不像人」。
+            没有堆栈、没有断言，只有一个滑步的狗和一个抖动的肩膀。
+            所以本章不打算教你新原理，而是给一本<em>能查的手册</em>：四层分诊、十六类症状、
+            每条都给出「用什么命令或哪一行代码确认它」，最后补上 <code>ai4animation/Profiler.py</code> 这个
+            课程里一直没正式介绍过的计时工具——因为在真机上，「慢」和「不对」经常是同一个 bug 的两面。
+        </p>
+
+        <div class="callout callout-info">
+            <p>
+                本章的行号只来自本次实际读到的文件：<code>ai4animation/Profiler.py</code>、
+                <code>ai4animation/AI4Animation.py</code>。其余条目凡没有行号的，都是<em>定性结论</em>，
+                具体行号请在你自己的分支里用文件名定位；可执行线根目录是 <code>E:\Projects\Study\AI4AnimationPy\</code>。
+            </p>
+        </div>
+
+        <h2>怎么用这本手册：四步分诊</h2>
+
+        <p>
+            手册的用法不是「找到我的症状」，而是先<em>定层</em>。这四层的错误模式彼此几乎不重叠：
+            环境层的错误会阻止进程跑起来；数据层的错误让训练收敛到错误的答案；
+            训练层的错误只在特定实验第二次运行才出现；运行时层的错误只在有窗口、有交互时才出现。
+            定完层再动代码，可以省下大部分「改了三处、症状没变」的时间。
+        </p>
+
+        <div class="steps">
+            <div class="step">
+                <span class="step-number">1</span>
+                <div>
+                    <h4>定层：进程跑到哪一步坏的？</h4>
+                    <p>
+                        装不上包 / 一开窗口就退 → 第 0 层。跑起来了但动作不对 → 第 1 或第 3 层。
+                        训练能跑但 loss 平台期 → 第 2 层。判据只要一句话：<em>它在 import 阶段坏、还是在第二个 epoch 坏、还是在人按下滑条时坏</em>。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">2</span>
+                <div>
+                    <h4>找行：在下面的症状表里定位</h4>
+                    <p>
+                        每张表都是「症状 → 最可能的原因 → 查法 → 回链章节」。查法一栏永远是可执行的：一条命令、一个 <code>print</code> 位置，
+                        或者一句「把这个张量的 shape 打出来」。写不出查法的条目就不是排错条目，是玄学。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">3</span>
+                <div>
+                    <h4>回链：读那一章的机制段，别只读表</h4>
+                    <p>
+                        手册只能告诉你「大概率是相位与接触不一致」，不能告诉你为什么会不一致。
+                        涉及相位和接触的一律回链第 <a href="06-PFNN相位函数神经网络.html">06</a>、<a href="09-局部运动相位与神经动力.html">09</a>、<a href="10-DeepPhase周期自编码器.html">10</a> 章；
+                        涉及数组形状的回链第 <a href="03-数学层变换四元数与样条.html">03</a> 章的四条约定。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">4</span>
+                <div>
+                    <h4>最后才改代码，改之前先加一次计时</h4>
+                    <p>
+                        顺序不能倒：先看本章「性能剖析」一节，用 <code>profiler=True</code> 拿到一份 <code>cProfile</code> 输出。
+                        如果热点根本不在你怀疑的那一层，说明症状定层定错了，回到第 1 步。
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <p>
+            下面这棵树把上面四步固化成一个判断流程。叶子节点就是本手册的四个小节标题，
+            走到哪片叶子就去查哪张表。注意两条入口：「抛异常」和「不报错但不对劲」的分支是<em>完全分开</em>的，
+            因为后者才是这套系统的常态。
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A[出现一个问题] --> B{进程还能起来吗}
+    B -->|不能：装包或窗口失败| L0[第 0 层 环境与渲染]
+    B -->|能| C{症状出现在哪一侧}
+    C -->|训练侧：loss 或动作质量| D{loss 能降吗}
+    D -->|降不下去| L1a[第 1 层 数据与特征]
+    D -->|能降但不像| E{换特征还是换权重}
+    E -->|同权重换特征就变好| L1b[第 1 层 数据与特征]
+    E -->|特征没问题，训练过程出问题| L2[第 2 层 训练]
+    C -->|运行侧：画面或交互| F{窗口里看得见东西吗}
+    F -->|黑屏 / 无 GUI| L3a[第 3 层 运行时与渲染]
+    F -->|看得见但动作不对| G{是滑步抖动还是不连续}
+    G -->|滑步或抖动| L1c[第 1 层 时间基准与相位]
+    G -->|切换时跳变| L3b[第 3 层 检索窗口污染]
+    C -->|只是慢| P[性能剖析一节 Profiler.Check]
+</pre>
+            <figcaption>图 1：四步分诊的判断树。叶子节点对应本章四个小节；「只是慢」单独走剖析一节，不与其他分支共用结论。</figcaption>
+        </figure>
+
+        <h2>四层依赖堆栈与症状落点</h2>
+
+        <p>
+            把四层画在一起，能看出一个实用规律：症状<em>越往下落，越不像模型的错</em>。
+            图里 16 个落点是本章表格的全部条目，按层排开；读法是从下往上——
+            环境决定了下面三层是否可复现，数据决定了训练是否有意义，运行时只是把前三层的错误显示出来。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 860 470" role="img" aria-label="四层依赖堆栈与每层典型症状落点">
+                <rect x="16" y="16" width="500" height="100" rx="10"
+                      fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"></rect>
+                <text x="34" y="44" fill="var(--text-strong)" font-size="17" font-weight="600">第 3 层 运行时与渲染</text>
+                <text x="34" y="66" fill="var(--text-muted)" font-size="13">症状被显示出来，但根因常在下面两层</text>
+                <text x="34" y="88" fill="var(--primary)" font-size="13">黑屏无 GUI · 混合跳变 · 特征同序被打破 · 控制器行数误导</text>
+
+                <rect x="16" y="130" width="500" height="100" rx="10"
+                      fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"></rect>
+                <text x="34" y="158" fill="var(--text-strong)" font-size="17" font-weight="600">第 2 层 训练</text>
+                <text x="34" y="180" fill="var(--text-muted)" font-size="13">只在「第二次实验」里出现的错误最贵</text>
+                <text x="34" y="202" fill="var(--primary)" font-size="13">损失尺度失衡 · 优化器状态污染 · 分支条件失效 · TF1 写法</text>
+
+                <rect x="16" y="244" width="500" height="100" rx="10"
+                      fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"></rect>
+                <text x="34" y="272" fill="var(--text-strong)" font-size="17" font-weight="600">第 1 层 数据与特征</text>
+                <text x="34" y="294" fill="var(--text-muted)" font-size="13">不报错的一层，也是这套系统最常见的一层</text>
+                <text x="34" y="316" fill="var(--primary)" font-size="13">BVH 比例轴序 · 帧率与 Frequency · npz 顺序错位 · 四元数未归一化</text>
+
+                <rect x="16" y="358" width="500" height="96" rx="10"
+                      fill="var(--bg-muted)" stroke="var(--danger)" stroke-width="1.5"></rect>
+                <text x="34" y="386" fill="var(--text-strong)" font-size="17" font-weight="600">第 0 层 环境与渲染</text>
+                <text x="34" y="408" fill="var(--text-muted)" font-size="13">不可复现 = 上面三层的全部结论都作废</text>
+                <text x="34" y="430" fill="var(--danger)" font-size="13">Python 版本 · numpy ABI · raylib 无显示 · Shell 工具 · 大小写路径</text>
+
+                <g stroke="var(--primary)" stroke-width="1.5" fill="none">
+                    <path d="M 530 400 L 530 380"></path>
+                    <path d="M 530 290 L 530 270"></path>
+                    <path d="M 530 176 L 530 156"></path>
+                </g>
+
+                <rect x="546" y="16" width="298" height="438" rx="10"
+                      fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1" stroke-dasharray="4 4"></rect>
+                <text x="564" y="44" fill="var(--text-strong)" font-size="15" font-weight="600">向上收敛的三个问题</text>
+                <text x="564" y="74" fill="var(--text-muted)" font-size="13">1 这个结果在同事机器上能复现吗</text>
+                <text x="564" y="98" fill="var(--text-muted)" font-size="13">2 把网络换成随机权重，症状</text>
+                <text x="578" y="118" fill="var(--text-muted)" font-size="13">会变轻吗（不会则非模型）</text>
+                <text x="564" y="146" fill="var(--text-muted)" font-size="13">3 同一批数据喂给最简单的</text>
+                <text x="578" y="166" fill="var(--text-muted)" font-size="13">baseline 还成立吗</text>
+                <line x1="564" y1="192" x2="826" y2="192" stroke="var(--border)" stroke-width="1"></line>
+                <text x="564" y="220" fill="var(--text-strong)" font-size="15" font-weight="600">计时入口</text>
+                <text x="564" y="248" fill="var(--text-muted)" font-size="13">AI4Animation(..., profiler=True)</text>
+                <text x="564" y="272" fill="var(--primary)" font-size="13">__UPDATE__ PROFILER STATS</text>
+                <text x="564" y="296" fill="var(--text-muted)" font-size="13">默认每 1.0 秒打印一次</text>
+                <text x="564" y="320" fill="var(--text-muted)" font-size="13">top_n=100 按累计时间排序</text>
+                <line x1="564" y1="346" x2="826" y2="346" stroke="var(--border)" stroke-width="1"></line>
+                <text x="564" y="374" fill="var(--text-strong)" font-size="15" font-weight="600">读表约定</text>
+                <text x="564" y="400" fill="var(--text-muted)" font-size="13">查法必须是命令或 print</text>
+                <text x="564" y="424" fill="var(--text-muted)" font-size="13">回链章节 > 本文一句话结论</text>
+            </svg>
+            <figcaption>图 2：四层依赖堆栈。左列 16 个短语就是本章 4 张症状表的行；右列是给整本手册使用的三条收敛问题与计时入口（数值取自 <code>Profiler.py:28</code> 与 <code>:67</code>）。</figcaption>
+        </figure>
+
+        <h2>第 0 层：环境与渲染</h2>
+
+        <p>
+            这一层的判定标准很粗暴：<em>解释器或窗口有没有把进程交出来</em>。
+            本机的现实是 Windows 10 + Git Bash，而仓库的依赖是钉版（pinned）的，两边一撞就出下面这些症状。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>症状</th><th>最可能的原因</th><th>查法</th><th>回链</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>pip install -e .</code> 直接报 requires-python 不满足</td>
+                    <td><code>setup.py</code> 要求 Python 3.12.12 以上；系统默认解释器往往是发行版的旧版本</td>
+                    <td><code>python --version</code> 与 <code>where python</code> 都要看，光看版本不看路径会被 conda 的 shim 骗</td>
+                    <td><a href="01-两份代码库与整体地图.html">第 01 章</a></td>
+                </tr>
+                <tr>
+                    <td>import 时报 <code>_ARRAY_API not found</code> 或 numpy 相关的 C 扩展崩溃</td>
+                    <td>钉版依赖按 numpy 1.26 的 ABI 编译，环境里被别的要求拉上了新 numpy</td>
+                    <td><code>python -c "import numpy;print(numpy.__version__, numpy.__file__)"</code>，版本和路径一起确认</td>
+                    <td><a href="01-两份代码库与整体地图.html">第 01 章</a></td>
+                </tr>
+                <tr>
+                    <td>远程机器 / SSH 会话里窗口根本不开</td>
+                    <td>不是 raylib 的错：<code>AI4Animation.HasDisplay()</code> 判定为假，<code>DetermineRunMode()</code> 直接返回 <code>HEADLESS</code></td>
+                    <td>读 <code>ai4animation/AI4Animation.py</code> 的 <code>HasDisplay</code> 分支，Windows 走 <code>GetSystemMetrics(80)</code>（监视器个数），Linux 看 <code>DISPLAY</code> / <code>WAYLAND_DISPLAY</code></td>
+                    <td><a href="04-场景与运行时实体组件与绘制.html">第 04 章</a></td>
+                </tr>
+                <tr>
+                    <td>录屏 <code>pyscreenrec</code> 导入失败</td>
+                    <td>它只在录屏路径上被用到，不影响训练与推理</td>
+                    <td>先确认失败发生在录屏那行而不是 import 链上游；把 <code>python -X importtime -c "import ai4animation"</code> 的输出留档</td>
+                    <td><a href="16-实战从动捕数据到可控角色.html">第 16 章</a></td>
+                </tr>
+                <tr>
+                    <td>照抄教程命令报 <code>tail</code> / <code>grep</code> 不是内部或外部命令</td>
+                    <td>PowerShell 与 cmd 里没这两个 POSIX 工具</td>
+                    <td>PowerShell 用 <code>Select-Object -Last 20</code>、<code>Select-String</code>；或整段切到 Git Bash 执行</td>
+                    <td>本节下方两段 bash</td>
+                </tr>
+                <tr>
+                    <td>WSL 里装完包，Windows 侧又装了一遍，还是不对</td>
+                    <td>WSL 里 <code>pip</code> 常解析到 Windows 的 pip（PATH 继承），装进了 Windows 的 site-packages</td>
+                    <td><code>which pip</code> 和 <code>python -c "import sys;print(sys.executable)"</code>；两边路径不在同一棵树就是装错了地方</td>
+                    <td><a href="01-两份代码库与整体地图.html">第 01 章</a></td>
+                </tr>
+                <tr>
+                    <td><code>FileNotFoundError</code>，路径里带 <code>_ASSETS_</code></td>
+                    <td>示例用相对路径拼资产根，换了工作目录基线就变了</td>
+                    <td>在跑示例的同一目录里执行 <code>ls Demos</code>；或打印资产基路径再和磁盘比对</td>
+                    <td><a href="01-两份代码库与整体地图.html">第 01 章</a></td>
+                </tr>
+                <tr>
+                    <td>同一个资产在 Windows 能加载、Linux 报缺文件</td>
+                    <td>Windows 路径大小写不敏感，Linux 敏感。<code>Demos/Locomotion/Quadruped/</code> 磁盘上是 <code>Postprocessor.pt</code>，旧稿与部分代码里写作 <code>PostProcessor.pt</code>；<code>Biped</code> 目录则是 <code>PostProcessor.pt</code>——两个目录拼写不一致</td>
+                    <td><code>ls Demos/Locomotion/*/ | sort</code> 逐个确认真实文件名，别相信代码字符串</td>
+                    <td><a href="07-MANN门控网络与专家混合.html">第 07 章</a></td>
+                </tr>
+                <tr>
+                    <td><code>mode=HEADLESS</code> 的程序永远不退出，日志刷不完</td>
+                    <td><code>__init__</code> 里那段 <code>while True</code> 没有退出条件（<code>AI4Animation.py:81</code>）</td>
+                    <td>确认你落在 <code>AI4Animation.py:79-86</code> 这个分支；Ctrl+C 是唯一出口，脚本化跑批要自己另写驱动</td>
+                    <td><a href="04-场景与运行时实体组件与绘制.html">第 04 章</a></td>
+                </tr>
+                <tr>
+                    <td><code>mode=MANUAL</code> 时 <code>Program.Update</code> 根本没被调用</td>
+                    <td>MANUAL 分支是 <code>pass</code>（<code>AI4Animation.py:87-88</code>），构造完就返回；随后要你自己调 <code>AI4Animation.Update(dt)</code>。而 <code>Update</code> 里 <code>Standalone</code> 不为空时走 <code>Standalone.Update()</code>，<em>不</em>走 <code>__UPDATE__</code>（<code>:94-97</code>）</td>
+                    <td>打印 <code>AI4Animation.Standalone</code> 是否为 <code>None</code>；无显示环境下 MANUAL 才有机会进到 <code>__UPDATE__</code></td>
+                    <td><a href="16-实战从动捕数据到可控角色.html">第 16 章</a></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            先把环境自检做成一条可复制的命令。下面两版行为一致，区别只在 shell：Git Bash 里管道用 <code>tail</code>/<code>grep</code>，
+            PowerShell 里必须换成自己的 cmdlet，否则前一条命令还没报错，后一条已经先失败了，容易误判成「装不上包」。
+        </p>
+
+        <pre><code class="language-bash"># 在可执行线根目录执行（Git Bash）
+cd /e/Projects/Study/AI4AnimationPy
+python -c "import sys,numpy;print(sys.executable);print(numpy.__version__)"
+python -c "from ai4animation import AI4Animation; \
+print(AI4Animation.AI4Animation.HasDisplay())"
+</code></pre>
+
+        <p>
+            第三行是这一层最省时间的一行：<em>它直接告诉你进程会进 STANDALONE 还是 HEADLESS</em>，
+            因为 <code>DetermineRunMode()</code>（<code>AI4Animation.py:39-43</code>）唯一的输入就是它。
+            后面「窗口没出现」「程序不退出」两类症状，先跑这行再决定去查渲染还是去查循环。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（节选，:39-43 与 :125-132）
+    def DetermineRunMode():
+        if AI4Animation.HasDisplay():
+            return AI4Animation.Mode.STANDALONE
+        else:
+            return AI4Animation.Mode.HEADLESS
+
+    def HasDisplay() -> bool:
+        if sys.platform.startswith("win"):
+            import ctypes
+            user32 = ctypes.windll.user32
+            # SM_CMONITORS = 80
+            return user32.GetSystemMetrics(80) &gt; 0
+</code></pre>
+
+    <div class="sidebar-note">
+        <h4>为什么 Windows 用「监视器个数」而不是「有没有桌面」</h4>
+        <p>
+            <code>GetSystemMetrics(80)</code> 数的是显示器数量，不是会话是否交互式。
+            远程桌面与某些服务会话下它可能返回大于 0，但窗口仍然起不来；反过来接了显示器却没登录，也会判成有显示。
+            排查 raylib 相关问题时，把这个函数当<em>粗筛</em>，别当判据。
+        </p>
+    </div>
+
+<pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（节选，:79-88）
+        if AI4Animation.RunMode == self.Mode.HEADLESS:
+            then = time.time()
+            while True:
+                now = time.time()
+                dt = now - then
+                then = now
+                if dt &gt; 0.0:
+                    AI4Animation.Update(dt)
+        if AI4Animation.RunMode == self.Mode.MANUAL:
+            pass
+</code></pre>
+
+        <p>
+            <code>while True</code> 那一段值得单独说三件事。
+            第一，它没有退出条件，所以脚本化批处理不要用它——用 <code>MANUAL</code> 然后自己写循环；
+            第二，<code>if dt &gt; 0.0</code>（<code>:85</code>）让第一次取到 <code>dt == 0.0</code> 的那帧被跳过，
+            也就是<em>第一帧不推进时间</em>，这与你熟悉的「第 0 帧一定有输出」直觉不同；
+            第三，同一句 <code>if</code> 出现在 <code>Update</code> 的时间推进里，两处叠加会让首帧的
+            <code>Time.TotalTime</code> 恰好停在 0，任何依赖 <code>GetFrame()</code> 的导出会因此少一帧。
+        </p>
+
+        <details>
+            <summary>MANUAL 模式的手写驱动（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件：用于批量导出，绕开 HEADLESS 的 while True
+from ai4animation.AI4Animation import AI4Animation
+from ai4animation import Time
+
+ai = AI4Animation(Program(...), mode=AI4Animation.Mode.MANUAL)
+
+for i in range(300):                 # 自己控制帧数，才有退出条件
+    ai.Update(1.0 / Time.Frequency)  # 用 Frequency 反推 dt，别硬编码 0.033
+    print(Time.TotalTime, Time.GetFrame())
+</code></pre>
+                <p>
+                    注意 <code>Program(...)</code> 里必须真的定义了 <code>Start</code>/<code>Update</code> 中你依赖的那些：
+                    <code>__init__</code> 会依次探测 <code>Start</code>（<code>:70-71</code>）和 <code>Standalone</code>（<code>:72-74</code>），
+                    MANUAL 下后者不会被调用，但前者会。另外 <code>Scene.Standalone()</code>（<code>:65-67</code>）只在 STANDALONE 分支执行，
+                    且它早于 <code>Program.Start</code>——如果你的场景依赖程序对象先初始化某些静态字段，在 STANDALONE 下会踩空。
+                </p>
+            </div>
+        </details>
+
+        <h2>第 1 层：数据与特征</h2>
+
+        <p>
+            这一层的共同特征是<strong>数值全都合法、形状全都对，只有语义是错的</strong>。
+            所以查法不能靠 assert，只能靠「把某一个中间量按人眼能验的方式打出来」——比如把某一帧的骨长、
+            某一个通道的量级、某一段的帧号打印出来，和动捕原始文件对比。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>症状</th><th>最可能的原因</th><th>查法</th><th>回链</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>导入 BVH 后角色比真人高/矮一个固定比例，或肢体扭曲</td>
+                    <td>比例单位（很多 BVH 用厘米）与<em>欧拉角轴序</em>。轴序错了不会报错，只会让某根骨头的旋转跑到别的轴上</td>
+                    <td>先看第 03 章的欧拉顺序约定；再用 mirror 后的数据做一次对称性检查——左右镜像后骨架应当重合</td>
+                    <td><a href="03-数学层变换四元数与样条.html">第 03 章</a></td>
+                </tr>
+                <tr>
+                    <td>生成的动作整体偏快或偏慢，速度类特征全乱</td>
+                    <td>数据是 120 帧/秒导出、<code>Time.Frequency</code> 是 30，速度/加速度类特征因此尺度全错</td>
+                    <td>打印 <code>Time.Frequency</code>，和导 npz 时用的帧率对一遍；Unity 侧同理，两处必须一致</td>
+                    <td><a href="02-运动数据与世界矩阵.html">第 02 章</a></td>
+                </tr>
+                <tr>
+                    <td>按帧号取数据时越界或对不上</td>
+                    <td><code>GetFrame()</code> 是 <code>TotalTime * Frequency</code> 的<em>派生量</em>，不是独立帧计数器。时间被 <code>Timescale</code> 缩放过，帧号就跟着缩放</td>
+                    <td>同帧连续打印 <code>Time.DeltaTime</code>、<code>Time.TotalTime</code>、<code>Time.GetFrame()</code> 三行，看帧号是否严格 +1</td>
+                    <td><a href="02-运动数据与世界矩阵.html">第 02 章</a></td>
+                </tr>
+                <tr>
+                    <td>首帧与第二帧输出相同</td>
+                    <td><code>if dt &gt; 0.0</code> 跳过首帧，时间没推进，派生帧号自然相同</td>
+                    <td>用上面同一段 print；若是批量导出，改为手动喂 dt，别依赖首帧</td>
+                    <td><a href="04-场景与运行时实体组件与绘制.html">第 04 章</a></td>
+                </tr>
+                <tr>
+                    <td>推理结果像被「错了一列」：各通道都动但组合奇怪</td>
+                    <td>npz 与统计量的<em>通道顺序/维度</em>不一致，<code>FeedTensor</code>/<code>ReadTensor</code> 按写入顺序读，前缀相同的通道就会串位</td>
+                    <td>把导出端与读取端的 <code>sorted(npz.files)</code> 打到两个文件里逐行 diff；不要靠肉眼记顺序</td>
+                    <td>第 12 章（特征工程）</td>
+                </tr>
+                <tr>
+                    <td>镜像增广后接触通道与脚部高度矛盾</td>
+                    <td>镜像只翻了位置与旋转，忘了同时交换左右脚接触/相位通道</td>
+                    <td>取一帧同时打印左右接触值与左右脚踝高度：接触为 1 的那只脚应在地面</td>
+                    <td><a href="09-局部运动相位与神经动力.html">第 09 章</a></td>
+                </tr>
+                <tr>
+                    <td>研究线导出的 npz 在重写版里 reshape 后错位</td>
+                    <td>两侧对「展平顺序」的假设不同（行优先/列优先与 <code>(B, F, ...)</code> 的层序），字节级读入后语义就变了</td>
+                    <td>读入后立刻 reshape 回已知形状，和导出端的 shape 与 dtype 一起对比，不要只比 shape</td>
+                    <td><a href="01-两份代码库与整体地图.html">第 01 章</a></td>
+                </tr>
+                <tr>
+                    <td>研究线改完特征找不到导出入口</td>
+                    <td>本地<em>没有</em> <code>AssetPipeline</code> 目录，旧教程里那个路径是错的。真实位置：2017/2018/Asia2019/2020 的特征模块在 <code>Unity/Assets/Scripts/DataProcessing/Modules/</code>，2022/2024 在 <code>Unity/Assets/Scripts/Animation/Modules/</code></td>
+                    <td>按年份去对应目录里找模块；再确认 Unity 侧注册的顺序与 Python 读取顺序一致</td>
+                    <td><a href="01-两份代码库与整体地图.html">第 01 章</a></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            数据层最常用的一个确认动作，是把「导出协议」当成一份真正的接口来做 diff。
+            下面这段是<em>教程自写</em>的对照脚本，不是仓库文件；它的价值不在于优雅，
+            而在于把两份清单变成两行文本，让你能用常规 diff 工具看到串位发生在哪个前缀上。
+        </p>
+
+        <details>
+            <summary>通道清单对照脚本（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件：导出端与读取端各跑一次，输出做 diff
+import numpy as np
+
+d = np.load("path/to/motion.npz")          # 换成你的资产路径
+for k in sorted(d.files):
+    arr = d[k]
+    print("%-24s %-14s %.4f %.4f" % (k, arr.shape, float(arr.min()), float(arr.max())))
+print("frequency", float(d["frequency"]) if "frequency" in d.files else "MISSING")
+</code></pre>
+                <p>
+                    量级（最后两列）是这里的重点：速度类通道的最大值应该在「每秒几个单位」的量级，
+                    如果它和位置通道一样大，说明导出时没除以帧率；如果小到 <code>1e-3</code>，多半是反方向错了。
+                    这两类错误在第 12 章的训练表里会以「loss 降但动作不像」的形式回来找你。
+                </p>
+            </div>
+        </details>
+
+        <div class="callout callout-warning">
+            <p>
+                <strong>不要在数据层用断言找问题。</strong>这一层的 bug 全部满足「形状正确、数值有限」，
+                断言能过的它都能过。可替代的做法只有两种：与<em>原始文件</em>对比人眼可验的量（骨长、脚高度、帧号），
+                或者与<em>另一条线</em>对比（Unity 导出 vs 重写版读取），后者更容易发现是协议而不是实现错了。
+            </p>
+        </div>
+
+        <h2>第 2 层：训练</h2>
+
+        <p>
+            训练层的特殊之处在于它<em>与实验次序有关</em>：第一次跑没问题、第二次跑出问题，或者反过来。
+            这类 bug 的根源通常是「某个只在第一次成立的假设」——计数器、优化器状态、缓存的统计量、
+            或者一个 <code>if epoch == 1</code>。查这一层时，第一件事不是看超参，而是问：
+            <strong>这次运行和上次运行的差别是进程状态还是代码？</strong>
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>症状</th><th>最可能的原因</th><th>查法</th><th>回链</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="td bad">loss 稳定下降，动作完全不像</td>
+                    <td>先怀疑特征而不是网络：通道串位、速度类通道量级错、相位没随接触归零</td>
+                    <td>做第「最小排错骨架」一节的替换法：同权重换特征、同特征换权重，两分钟就能定层</td>
+                    <td>第 12 章（特征工程）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">多路损失里只有位置那一路在降，其余纹丝不动</td>
+                    <td>尺度失衡：位置损失天然大一到两个数量级，把梯度预算吃光了</td>
+                    <td>每路损失单独 <code>print(loss_i.item())</code> 一轮，按数量级重配权重；不要凭感觉调 <code>lambda</code></td>
+                    <td>第 13 章（训练循环）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">续训后头几十步 loss 暴涨，然后回落</td>
+                    <td>学习率重启但优化器状态被沿用了（Adam 的二阶矩还停留在旧 lr 的量级），或反过来只恢复了权重</td>
+                    <td>做一次对照：新建优化器、只加载权重，与加载完整 checkpoint 各跑 50 步，比较前 10 步曲线</td>
+                    <td>第 13 章（训练循环）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">第二次实验里某段逻辑没生效</td>
+                    <td>形如 <code>if epoch == 1</code> 的一次性分支，续训时 epoch 从 checkpoint 继续计数，条件永远不成立</td>
+                    <td>打印进入分支时的 epoch 值；一次性初始化应该改成显式开关或独立函数，别挂在计数上</td>
+                    <td>第 13 章（训练循环）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">角色整体放大/缩小，且随混合次数累积</td>
+                    <td>四元数没归一化 → 旋转矩阵不正交 → 可微 FK 把误差逐级乘下去</td>
+                    <td>打印 <code>Tensor.Sum(q * q, -1)</code>，离 1 超过 <code>1e-3</code> 就到此为止；再查 <code>R @ Transpose(R) - Eye</code> 的范数</td>
+                    <td>第 14 章（可微 FK）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">loss 有值但 <code>param.grad is None</code>，或梯度恒 0</td>
+                    <td>计算图里混进了 numpy 调用，梯度在这一段被静默截断（numpy 不参与 autograd）</td>
+                    <td>沿 loss 反向逐段 <code>print(t.grad_fn)</code>，第一个 <code>None</code> 出现处就是断点；小尺寸用 <code>gradcheck</code> 复核</td>
+                    <td>第 14 章（可微 FK）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">首尾几帧的动作明显更「稳」</td>
+                    <td>窗口采样在边界做了 clamp，边界帧被重复索引，等效于样本权重过大</td>
+                    <td>把一 epoch 内的采样帧号做直方图，看两端是否隆起</td>
+                    <td>第 11 章（<a href="11-码本匹配与离散潜空间.html">码本匹配</a>）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">维度看起来对，结果总是错一位</td>
+                    <td>批维顺序混乱：<code>[B, F, J, ...]</code> 与 <code>[B, J, F, ...]</code> 在只有 1 个关节或 1 帧时形状完全相同，静态检查抓不到</td>
+                    <td>调试期固定 <code>B=2, F=5, J=7</code> 这类互不相同的质数，形状一错立刻暴露</td>
+                    <td><a href="03-数学层变换四元数与样条.html">第 03 章</a></td>
+                </tr>
+                <tr>
+                    <td class="td bad">把研究线代码抄过来后 import/图构建就失败</td>
+                    <td>研究线大量是 TF1 / <code>tf.compat.v1</code> 写法（<code>SIGGRAPH_Asia_2019/TensorFlow/NSM/</code> 已核实），会话式 API 与 PyTorch 语义都不同</td>
+                    <td>先确认这段属于哪条线；<code>Main/main.py</code> 里 NSM 声明的是 5 段切片：world / middle / local / gait / transition，抄的时候段序也要一致</td>
+                    <td><a href="08-NSM神经状态机与场景交互.html">第 08 章</a></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <details>
+            <summary>梯度断点定位片段（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件：沿计算图找第一个梯度断点
+def trace_grad(t, name):
+    print("%-18s shape=%s grad_fn=%s" % (name, tuple(t.shape), t.grad_fn))
+    return t
+
+pos = trace_grad(pos, "fk_output")          # 期望有 GradFn
+pos = trace_grad(pos - target, "residual")   # 期望仍有 GradFn
+loss = trace_grad(((pos - target) ** 2).mean(), "loss")
+loss.backward()
+print([n for n, p in model.named_parameters() if p.grad is None])
+</code></pre>
+                <p>
+                    最后一行打印出来的参数名就是答案。<em>如果只有部分参数梯度为 None</em>，通常不是模型写错，
+                    而是那一路特征在预处理里被转成了 numpy 数组再没转回来——这类错误在相位与接触这类
+                    「标量通道」上最常发生，因为它们经常顺手用 numpy 做一次 clip。
+                </p>
+            </div>
+        </details>
+
+        <div class="callout callout-warning">
+            <p>
+                <strong>抄研究线代码前先确认两件事。</strong>一是 API 世代（TF1 风格还是 PyTorch），
+                二是许可与用途：<code>LICENSE</code> 是 CC BY-NC 4.0，而非重写版多数文件头写的是
+                <code>(c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.</code>
+                把后者的代码片段搬进你自己的非研究项目，症状不是运行报错，是<em>合规报错</em>——这类问题也不会有异常提示。
+            </p>
+        </div>
+
+        <h2>第 3 层：运行时与渲染</h2>
+
+        <p>
+            到这一层，「错」通常已经是前三层错误的<em>显示结果</em>。所以本层的查法有一个额外要求：
+            先证明显示链路本身是好的。做法很简单——用一个已知正确的静态姿态（比如 T-pose）替换掉网络输出，
+            如果它画出来是对的，问题不在渲染；如果它也是错的，就别再去调混合权重了。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（节选，:108-116）
+    @staticmethod
+    def __DRAW__():
+        # Refactor depth rendering
+        if AI4Animation.Standalone is not None:
+            AI4Animation.Draw.SetDepthRendering(False)
+            AI4Animation.Scene.Draw()
+            if hasattr(AI4Animation.Program, "Draw"):
+                AI4Animation.Program.Draw()
+            AI4Animation.Draw.SetDepthRendering(True)
+</code></pre>
+
+        <p>
+            这段只有九行，但它解释了三个「画面不对」的症状：<code>__DRAW__</code> 整体被
+            <code>Standalone is not None</code> 挡着，所以 HEADLESS 下不会绘制任何东西；
+            深度渲染在 <code>Scene.Draw()</code> 前关掉、在 <code>Program.Draw()</code> 之后才打开
+            （<code>:112</code> 与 <code>:116</code>），意味着<em>程序自己画的东西默认不吃深度</em>；
+            顺序也是固定的——场景先于程序。想让某条线真正被深度遮挡，就得自己显式调用
+            <code>SetDepthRendering</code>，而不是指望默认行为。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>症状</th><th>最可能的原因</th><th>查法</th><th>回链</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="td bad">脚在地面滑行，接触亮着脚却在动</td>
+                    <td>相位与接触不一致：接触该在相位特定区间为 1，实际区间偏移</td>
+                    <td>同一帧并排打印相位、接触、脚踝水平速度；三者必须满足「接触为 1 时水平速度接近 0」</td>
+                    <td><a href="09-局部运动相位与神经动力.html">第 09</a> / <a href="10-DeepPhase周期自编码器.html">第 10 章</a></td>
+                </tr>
+                <tr>
+                    <td class="td bad">原地站立时骨架轻微抽动</td>
+                    <td>速度低于阈值后相位被冻结，但门控仍在两个专家之间来回跳</td>
+                    <td>打印门控分布的熵；再确认静止判定用的阈值（第 06 章讲过的那个速度阈值）与数据量级匹配</td>
+                    <td><a href="06-PFNN相位函数神经网络.html">第 06 章</a></td>
+                </tr>
+                <tr>
+                    <td class="td bad">静止时根骨慢慢漂移</td>
+                    <td>相位冻结只冻了周期，没冻速度积分；或者接触权重在低速度下被摊平</td>
+                    <td>连续 60 帧打印根位移增量：应当严格趋 0，若为常数说明积分没停</td>
+                    <td><a href="06-PFNN相位函数神经网络.html">第 06 章</a></td>
+                </tr>
+                <tr>
+                    <td class="td bad">窗口开了但全黑 / 没有 GUI</td>
+                    <td>绘制分支没进（<code>Standalone</code> 为空），或控件根本没被调用</td>
+                    <td>先在 <code>Program.GUI</code> 第一行加 print 确认被调到；再确认运行模式是 STANDALONE</td>
+                    <td><a href="04-场景与运行时实体组件与绘制.html">第 04 章</a></td>
+                </tr>
+                <tr>
+                    <td class="td bad">写 <code>GUI.Checkbox(...)</code> / <code>GUI.TextBox(...)</code> 报没有这个属性</td>
+                    <td>第 04 章核实过：<code>Standalone/GUI.py</code> 里没有 <code>Checkbox</code>，也没有 <code>TextBox</code>。有的是 <code>Slider</code>、<code>GetValue</code>、<code>Button</code>、<code>TextField</code>、<code>Dropdown</code>、<code>Canvas</code>、<code>Handle</code></td>
+                    <td>布尔开关用取值 0/1 的 <code>Slider</code> 代替；文本输入用 <code>TextField</code></td>
+                    <td><a href="04-场景与运行时实体组件与绘制.html">第 04 章</a></td>
+                </tr>
+                <tr>
+                    <td class="td bad">动作切换瞬间跳一下</td>
+                    <td>检索类方法把切换前后两个窗口拼进同一批特征，窗口污染</td>
+                    <td>把切换前后各 3 帧的特征通道打出来对比：污染时切换前若干帧的值会突变为另一段动作</td>
+                    <td><a href="11-码本匹配与离散潜空间.html">第 11 章</a>、第 15 章（实时控制器）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">Unity 里正常、Python 里乱；或反过来</td>
+                    <td>两侧「特征同序」这一约定被打破——只改了一侧的注册顺序</td>
+                    <td>把两侧的特征名列表各导出成文本做 diff；顺便对帧率（<code>Time.Frequency</code> 默认 30，Unity 侧同理）</td>
+                    <td>第 12 章（特征工程）</td>
+                </tr>
+                <tr>
+                    <td class="td bad">按行数估计：Python 控制器「更简单」</td>
+                    <td>第 15 章核实过：<code>Controller.cs</code> 与 <code>MotionController.cs</code> 的行数不代表复杂度，接线与生命周期都在别的文件里</td>
+                    <td>改控制器前先读完整调用链，而不是只读那个最长的文件</td>
+                    <td>第 15 章（实时控制器）</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>性能剖析：ai4animation/Profiler.py</h2>
+
+        <p>
+            这门课之前一直没正式讲 <code>Profiler.py</code>，但它是最省事的定层工具：<em>慢在哪一段，往往就错在哪一段</em>。
+            实现非常薄，就是包了一层 <code>cProfile</code>。当前文件里能读到的公开成员只有
+            <code>Start()</code>、<code>End()</code>、<code>Check(top_n=100)</code>、<code>IsEnabled()</code>（<code>Profiler.py:54</code>、<code>:61</code>、<code>:67</code>、<code>:100</code>），
+            加上一组状态字段：构造签名是 <code>__init__(self, print_interval=1.0)</code>（<code>:28</code>），
+            内部保存 <code>instance</code>、<code>enabled</code>、<code>context_mode</code>、<code>last_print_time</code> 和一个 <code>io.StringIO</code> 缓冲（<code>:29-36</code>）。
+        </p>
+
+        <div class="steps">
+            <div class="step">
+                <span class="step-number">1</span>
+                <div>
+                    <h4>开启：给构造参数传 <code>profiler=True</code></h4>
+                    <p>
+                        形如 <code>AI4Animation(Program(...), mode=..., profiler=True)</code>。<code>AI4Animation.py:50</code> 写的是
+                        <code>RuntimeProfiler() if profiler is True else profiler</code>：传 <code>True</code> 就新建一个默认 1.0 秒节流的实例；
+                        传别的值则<em>原样赋给静态字段</em>，所以想改打印间隔，得自己 <code>Profiler(print_interval=0.5)</code> 再传实例
+                        （该类在 <code>__init__.py:61</code> 导出，在 <code>AI4Animation.py:11</code> 以别名 <code>RuntimeProfiler</code> 引入）。传 <code>None</code> 就是不剖析。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">2</span>
+                <div>
+                    <h4>触发：只有一处调用点</h4>
+                    <p>
+                        <code>AI4Animation.py:105-106</code>，在 <code>__UPDATE__</code> 的最后：
+                        <code>if AI4Animation.Profiler: AI4Animation.Profiler.Check()</code>。
+                        它统计的因此只是 <code>Program.Update</code> 与 <code>Scene.Update</code> 这一段（<code>:101-103</code>），
+                        <em>不含绘制</em>。渲染慢在这份输出里看不见，这是读它时最容易犯的错。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">3</span>
+                <div>
+                    <h4>第一次调用会自己 Start</h4>
+                    <p>
+                        <code>Check()</code> 开头是 <code>if not self.enabled: self.Start()</code>（<code>:68-69</code>），
+                        之后才判断是否到打印间隔；<code>Start()</code> 把 <code>last_print_time</code> 置为当前时间（<code>:59</code>），
+                        所以<em>第一份统计要等满 1.0 秒才会出现</em>，而不是下一帧就有。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">4</span>
+                <div>
+                    <h4>看这几行输出</h4>
+                    <p>
+                        <code>_print_stats</code>（<code>:79</code>）先把缓冲 <code>seek(0)</code> 再 <code>truncate(0)</code>（<code>:83-84</code>），
+                        然后用 <code>pstats.Stats(...)</code>、<code>sort_stats("cumulative")</code>、<code>print_stats(top_n)</code>（<code>:86-88</code>）填进去，
+                        最后打印一段带固定标题的文本：<code>__UPDATE__ PROFILER STATS</code>（<code>:95</code>），两侧是 50 个 <code>=</code>。
+                        认这行标题即可，脚本里可以用它做锚点。
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <pre><code class="language-python"># 文件：ai4animation/Profiler.py（节选，:67-77）
+    def Check(self, top_n=100):
+        if not self.enabled:
+            self.Start()
+
+        if not self.enabled or self.instance is None or self.context_mode:
+            return
+
+        current_time = time.time()
+        if current_time - self.last_print_time &gt;= self.print_interval:
+            self._print_stats(top_n)
+            self.last_print_time = current_time
+</code></pre>
+
+        <pre><code class="language-python"># 文件：ai4animation/Profiler.py（节选，:54-65 手动开关）
+    def Start(self):
+        if not self.enabled:
+            self.instance = cProfile.Profile()
+            self.instance.enable()
+            self.enabled = True
+            self.last_print_time = time.time()
+
+    def End(self):
+        if self.enabled and self.instance is not None:
+            self.instance.disable()
+            self.enabled = False
+            self.instance = None
+</code></pre>
+
+        <div class="definition">
+            <h4>cumtime 与 tottime：这份表要读哪一列</h4>
+            <p>
+                输出是标准 <code>pstats</code> 表，列为 <code>ncalls / tottime / percall / cumtime / percall / filename:lineno(function)</code>。
+                因为排序是 <code>cumulative</code>（<code>:87</code>），表<em>最上面</em>的通常是解释器和线程入口这类壳函数，不是你的热点。
+                真正要看的是 <code>cumtime</code>：累计时间里突然变大的那个<em>自己写的函数</em>才是嫌疑对象；
+                <code>tottime</code> 只在该函数不做子调用时才有意义。默认取前 <code>top_n=100</code> 行（<code>:67</code>、<code>:88</code>），
+                所以在 STANDALONE 下这份打印本身就会拖慢帧率——它是诊断工具，不是常驻监控。
+            </p>
+        </div>
+
+        <p>
+            还有一个必须知道的坑：文档字符串（<code>Profiler.py:13-26</code>）写了三种用法——当上下文管理器、手动 <code>Start</code>/<code>End</code>、
+            周期性 <code>Check()</code>。而 <code>Check()</code> 的守卫里有 <code>self.context_mode</code>（<code>:71</code>）：
+            <strong>如果你用 <code>with profiler:</code> 的方式，<code>Check()</code> 会直接 return，永远不打印。</strong>
+            两条路不能混用，这是这套剖析器唯一的「用法级」陷阱。
+        </p>
+
+        <div class="callout callout-danger">
+            <p>
+                <strong>手册也要排错手册自己。</strong>本教程的旧稿把这里记成「两个节流阈值：1000ms 与 100ms」，
+                并记有 <code>Log</code>、<code>Summary</code> 两个成员。在当前 <code>ai4animation/Profiler.py</code> 里，
+                只读到<em>一个</em>间隔参数 <code>print_interval=1.0</code>（秒，<code>:28</code>）与 <code>top_n=100</code>（<code>:67</code>），
+                成员只有 <code>Start</code>/<code>End</code>/<code>Check</code>/_print_stats/<code>IsEnabled</code>。
+                结论按当前代码写；旧稿那条降级为「文档过期」的例子——它本身就是一条第 0 层症状：
+                <em>照抄教程里的数字，而不去读那一个文件。</em>
+            </p>
+        </div>
+
+        <p>
+            把输出留档的命令在两种 shell 下不一样，管道 cmdlet 也不同。下面两个标签页等价，选一个用。
+        </p>
+
+        <div class="tabs">
+            <div class="tab-buttons">
+                <button class="active" aria-selected="true">Git Bash</button>
+                <button aria-selected="false">PowerShell</button>
+            </div>
+            <div class="tab-content active">
+<pre><code class="language-bash"># Git Bash：一份留档，一份只看标题附近
+python your_demo.py 2&gt;&amp;1 | tee profile.log
+awk '/PROFILER STATS/{f=1} f{print; if(++n&gt;60) exit}' profile.log
+</code></pre>
+            </div>
+            <div class="tab-content">
+<pre><code class="language-bash"># PowerShell：没有 tail / grep / awk，用原生命令
+python your_demo.py *> profile.log
+Select-String -Path profile.log -Pattern "PROFILER STATS" -Context 0,60
+Get-Content profile.log -Tail 60
+</code></pre>
+            </div>
+        </div>
+
+        <details>
+            <summary>把一段推理单独圈出来计时（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件：手写 30 行循环，比较三个口径
+import time
+
+for label, fn in [("warmup", run_once), ("steady", run_once)]:
+    samples = []
+    for i in range(30):
+        t0 = time.perf_counter()
+        fn()
+        samples.append(time.perf_counter() - t0)
+    samples.sort()
+    print("%-8s n=%d median=%.1f ms p95=%.1f ms"
+          % (label, len(samples), samples[15] * 1000, samples[28] * 1000))
+</code></pre>
+                <p>
+                    为什么要自己写：<code>Profiler.Check()</code> 只覆盖 <code>__UPDATE__</code>，而且默认 1.0 秒才打印一次，
+                    帧级的抖动看不见。取中位数而不是均值，是因为一次 GC 或一次分页就能把均值抬 30%，
+                    而 p95 能告诉你「每 20 帧卡一次」这类真正影响观感的问题。
+                    与 <code>Profiler</code> 的分工是：<em>它回答「哪一列函数最贵」，这段回答「一帧的分布长什么样」</em>。
+                </p>
+            </div>
+        </details>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="stage-time-spec" style="height:320px">
+                <div class="chart-fallback">
+                    一帧内各阶段耗时（ms / 帧，示例数据）：读取资产 8.4、特征计算 21.7、前向推理 13.2、相位与 FK 9.6、
+                    绘制与缓冲 32.5 —— 最长的一段正好落在 Profiler.Check() 覆盖不到的范围里。
+                </div>
+            </div>
+            <script type="application/json" id="stage-time-spec">
+            {
+              "tooltip": { "trigger": "axis" },
+              "grid": { "left": "14%", "right": "6%", "top": "14%", "bottom": "14%" },
+              "xAxis": {
+                "type": "category",
+                "data": ["读取资产", "特征计算", "前向推理", "相位与 FK", "绘制与缓冲"]
+              },
+              "yAxis": { "type": "value", "name": "ms / 帧" },
+              "series": [{ "type": "bar", "data": [8.4, 21.7, 13.2, 9.6, 32.5], "barWidth": "52%" }]
+            }
+            </script>
+            <figcaption>图 3：一帧里各阶段的耗时占比。<strong>示例数据，非实测</strong>——数值只为说明读法：绘制那一段最长，却正好落在 <code>Profiler.Check()</code> 覆盖不到的范围里，所以「帧率低但统计表干净」这个组合，第一嫌疑就是绘制与缓冲。</figcaption>
+        </figure>
+
+        <h2>可复现的最小排错骨架</h2>
+
+        <p>
+            上面所有表格都默认一件事：<em>你能在两分钟内复现问题</em>。全套数据 + 完整训练做不到，所以要造一个骨架。
+            目标不是跑得快，而是把变量降到可以逐个替换的程度。
+        </p>
+
+        <div class="steps">
+            <div class="step">
+                <span class="step-number">1</span>
+                <div>
+                    <h4>把数据缩到「3 个动作 × 30 帧」</h4>
+                    <p>
+                        30 帧刚好覆盖一个步态周期的一半，3 个动作保证「检索 / 门控」这类需要多样本的路径仍然被走到。
+                        形状用互不相同的质数（见第 03 章那条），这样任何 reshape 错误都会立刻抛形状不匹配。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">2</span>
+                <div>
+                    <h4>固定随机种子，把 batch 设成 1</h4>
+                    <p>
+                        batch 为 1 时，<code>[B, F, J, ...]</code> 里哪一维是 1 已经无法靠肉眼分辨，
+                        所以第 1 步的质数形状要保留；同时逐帧打印帧号，确认时间基准正常（回到第 1 层的 <code>GetFrame()</code> 那条）。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">3</span>
+                <div>
+                    <h4>用替换法把「怀疑是网络」变成结论</h4>
+                    <p>
+                        两次运行：A 保权重换特征（把某一路特征整体置零或打乱），B 保特征换权重（随机初始化）。
+                        四种组合的判读见下表，它比任何单点实验都更快定层。
+                    </p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">4</span>
+                <div>
+                    <h4>把骨架存成资产与一条命令</h4>
+                    <p>
+                        极小 npz 存到自己的工作目录（不要写进 <code>Demos</code>），并把驱动命令记在项目外的笔记里；
+                        下次复现只需要两行命令，而不是重新拼一遍数据管线。
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>同权重换特征</th><th>同特征换权重</th><th>结论落在哪层</th><th>下一步</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="td good">症状消失</td><td class="td bad">症状仍在</td>
+                    <td>第 1 层：数据与特征</td>
+                    <td>去对通道顺序与量级，别再动网络</td>
+                </tr>
+                <tr>
+                    <td class="td bad">症状仍在</td><td class="td good">症状消失</td>
+                    <td>第 2 层：训练/权重</td>
+                    <td>查优化器状态、分支条件、梯度断点</td>
+                </tr>
+                <tr>
+                    <td class="td bad">症状仍在</td><td class="td bad">症状仍在</td>
+                    <td>不在网络，也不在特征值</td>
+                    <td>查时间基准（<code>Time.Frequency</code>、<code>dt &gt; 0.0</code>）与渲染接线</td>
+                </tr>
+                <tr>
+                    <td class="td good">症状消失</td><td class="td good">症状消失</td>
+                    <td>大概率是可复现性问题</td>
+                    <td>回到第 0 层，先确认工作目录、解释器与资产大小写</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <details>
+            <summary>极小骨架的构建与驱动（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件：造 3 动作 x 30 帧的隔离用数据
+import numpy as np
+
+B, F, J = 2, 5, 7                      # 互不相同，reshape 错就抛
+rng = np.random.default_rng(0)
+np.savez("mini_skeleton.npz",
+         local_position=rng.normal(size=(3, 30, J, 3)).astype(np.float32),
+         local_rotation=rng.normal(size=(3, 30, J, 4)).astype(np.float32),
+         contact=np.zeros((3, 30, 2), np.float32),
+         frequency=np.float32(30.0))
+print("wrote", B, F, J)
+</code></pre>
+                <p>
+                    这段故意不加载真实网络：先用纯随机数组跑一遍<em>读取 → 特征 → 网络 → FK → 绘制</em>的接线，
+                    如果接线在随机数据上不崩，任何「崩」都指向数据内容；如果随机数据也崩，
+                    那和网络无关，去查形状约定与 <code>FeedTensor</code>/<code>ReadTensor</code> 顺序。
+                    <code>contact</code> 全零是有意的——静态姿态比随机姿态更容易发现「接触亮着脚却在动」这类不一致。
+                </p>
+            </div>
+        </details>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>这套系统最常见的失败<em>不在网络</em>：数据导出协议、通道顺序、时间基准这三件事贡献了大部分「loss 降但不像」。</li>
+            <li>分诊顺序是 定层 → 找行 → 回链 → 才改代码；跳过定层直接改，是这门课里最贵的时间浪费。</li>
+            <li>第 0 层的关键判据只有一行：<code>AI4Animation.HasDisplay()</code> 决定 STANDALONE 还是 HEADLESS（<code>AI4Animation.py:39-43</code>、<code>:125-132</code>）。</li>
+            <li>HEADLESS 的 <code>while True</code> 没有退出条件（<code>:81</code>），MANUAL 分支是 <code>pass</code>（<code>:87-88</code>）；批处理要么手写 <code>Update(dt)</code>，要么自己造驱动。</li>
+            <li><code>Time.GetFrame()</code> 是 <code>TotalTime</code> 的派生量、不是帧计数器；叠加 <code>if dt &gt; 0.0</code>（<code>:85</code>）会少推进一帧，导出与播放都受它影响。</li>
+            <li>绘制只发生在 <code>Standalone</code> 不为空时，且深度渲染包裹着 <code>Scene.Draw()</code> 与 <code>Program.Draw()</code>（<code>:108-116</code>）；<code>GUI.py</code> 没有 <code>Checkbox</code>/<code>TextBox</code>。</li>
+            <li>剖析器只有一个节流间隔 <code>print_interval=1.0</code> 与 <code>top_n=100</code>（<code>Profiler.py:28</code>、<code>:67</code>），调用点仅 <code>AI4Animation.py:105-106</code>，所以它<em>看不到绘制耗时</em>；与 <code>with profiler:</code> 用法互斥（<code>:71</code>）。</li>
+            <li>研究线代码是 TF1 / <code>tf.compat.v1</code> 世代，且许可是 CC BY-NC 4.0 与「Meta 机密」文件头并存——抄代码前先看世代和用途。</li>
+            <li>文档本身也要被复核：旧稿里关于剖析器「双阈值」与 <code>Log</code>/<code>Summary</code> 的记录，在当前文件里读不到，已按现状降级为定性说明。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <p>
+                <strong>延伸阅读。</strong>代码侧只读两个文件就够：<code>E:\Projects\Study\AI4AnimationPy\ai4animation\Profiler.py</code>（102 行）
+                与 <code>ai4animation/AI4Animation.py</code> 的 <code>__init__</code>/<code>Update</code>/<code>__UPDATE__</code>/<code>__DRAW__</code>/<code>HasDisplay</code>。
+                课程侧按需回链：<a href="01-两份代码库与整体地图.html">第 01 章</a>（依赖与两份代码库）、
+                <a href="02-运动数据与世界矩阵.html">第 02 章</a>（时间双时钟）、
+                <a href="03-数学层变换四元数与样条.html">第 03 章</a>（维度与轴序约定）、
+                <a href="04-场景与运行时实体组件与绘制.html">第 04 章</a>（绘制顺序与 GUI 控件表）、
+                <a href="06-PFNN相位函数神经网络.html">第 06</a> 至 <a href="11-码本匹配与离散潜空间.html">第 11 章</a>（相位、接触、检索类症状的机制解释）。
+            </p>
+        </div>
+
+        <p>
+            到这里，全课的十七章就讲完了。这一章没有新知识，只有一件事值得你带走：
+            <em>把上面四张表存成自己项目里的一份 checklist</em>，每次新 bug 先走一遍分诊，再决定读哪一章。
+            剩下的知识串联——从数据到模型、从模型到可玩的角色，以及这套系统还缺什么——
+            全课讲完，去<a href="conclusion.html">总结页</a>做一遍快速复习。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="16-实战从动捕数据到可控角色.html">← 上一章：实战：从动捕数据到可控角色</a>
+            <a href="conclusion.html">课程总结 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-bash.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

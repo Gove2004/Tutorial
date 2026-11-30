@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>实时角色控制器：Unity 六代演化与 Python Actor demo - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="14-可微前向运动学与几何损失.html">← 上一章：可微前向运动学与几何损失</a>
+        <a href="16-实战从动捕数据到可控角色.html">下一章：实战：从动捕数据到可控角色 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>实时角色控制器：一帧里发生了什么</h1>
+
+        <p>
+            前十四章把方法谱系（06–11）、数据管线（12）、训练循环（13）和可微几何损失（14）讲完了。
+            但一个能玩起来的角色不是「模型文件」，而是<strong>一段必须在 16.7 毫秒内跑完的确定性代码</strong>。
+            本章把镜头从训练脚本移到运行时：先给出 Unity 研究线六个 SIGGRAPH 年代里控制器文件的真实路径与真实行数，
+            再用 Python 重写版的 demo 做对照——包括一个反例：<code>Demos/Actor/Program.py</code> 里根本没有网络，
+            它是最纯粹的「提交渲染」最小闭环。
+        </p>
+
+        <div class="callout callout-warning">
+            <strong>本章的取证口径</strong>：所有行号来自实际读到的文件；行数是 <code>wc -l</code> 量出来的文件行数。
+            旧版教程里「研究线有 <code>AssetPipeline</code> 目录」「权重文件是 <code>.nn</code>」两处说法在本地仓库不成立
+            （前者不存在，后者全仓库只有 3 个 <code>.onnx</code>、0 个 <code>.nn</code>）。
+            2019 那一代的目录名是 <code>SIGGRAPH_Asia_2019</code>，不是 <code>SIGGRAPH_2019</code>。
+        </div>
+
+        <h2>一帧的预算：16.7 毫秒里的六个动作</h2>
+
+        <div class="definition">
+            <h4>实时角色控制器（Real-time Character Controller）</h4>
+            <p>
+                在每个渲染帧的固定时刻，把「人类意图」翻译成「网络输入张量」，把「网络输出」翻译回「骨骼世界变换」，
+                并保证这一整套计算在一帧预算内完成、且对帧率不敏感（用 <code>dt</code> 而非帧数积分）的程序。
+                它不是神经网络的一部分，它是神经网络的<strong>调度器与坐标变换层</strong>。
+            </p>
+        </div>
+
+        <p>
+            顺序是写死的，不能重排：后一步的输入是前一步的输出。下面每一步都标出它在 Python 重写版里落在哪个回调上
+            （回调机制见第 04 章，时间双时钟见第 02 章）。
+        </p>
+
+        <div class="steps">
+            <div class="step">
+                <h3>1. 读输入</h3>
+                <p>
+                    键盘 / 摇杆 / 鼠标。Python 侧集中在 <code>AI4Animation.Standalone.IO.*</code>：
+                    <code>GamepadAvailable()</code>、<code>GetLeftStick()</code>、<code>GetWASDQE()</code>、<code>IsLeftStickPressed()</code>
+                    都在 <code>Demos/Locomotion/Biped/Program.py:173-196</code> 被用到。这一步属于 <code>Program.Control()</code>，每帧必做。
+                </p>
+            </div>
+            <div class="step">
+                <h3>2. 组特征</h3>
+                <p>
+                    把意图转成方法要求的输入张量：目标速度、朝向、guidance 路径点。
+                    <code>Biped/Program.py:284-288</code> 是最小样本——先 <code>inputs.FeedVector3(futureRootVelocities, x=True, y=False, z=True)</code>，
+                    再 <code>inputs.Feed(self.GuidanceControl.Positions)</code>。<code>y=False</code> 是在告诉网络「垂直速度我不给你，别指望它」。
+                </p>
+            </div>
+            <div class="step">
+                <h3>3. 前向 / 检索</h3>
+                <p>
+                    昂贵的一步，所以 Python demo 用<strong>降频</strong>而不是每帧硬扛：
+                    <code>Biped/Program.py:159-165</code> 只在 <code>Time.TotalTime - self.Timestamp</code> 超过 <code>1.0 / PREDICTION_FPS</code> 时才调 <code>Predict()</code>。
+                    Unity 侧同理，2024 的 <code>MotionController.cs</code> 把控制与动画拆成频率不同的 <code>Control()</code>（<code>:224</code>）与 <code>Animate()</code>（<code>:281</code>）。
+                </p>
+            </div>
+            <div class="step">
+                <h3>4. 混合</h3>
+                <p>
+                    新旧两次预测的结果线性插值，否则每个预测周期角色会「跳一下」。
+                    <code>Biped/Program.py:403</code> 的 <code>blend = (Time.TotalTime - self.Timestamp) * PREDICTION_FPS</code> 就是这个斜坡；
+                    <code>:405-423</code> 用它插 <code>SampleRoot / SamplePositions / SampleRotations / SampleVelocities / SampleContacts</code>。
+                    Unity 2024 用两个显式旋钮做同一件事：<code>TargetBlend</code> 与 <code>HybridBlend</code>（<code>MotionController.cs:38-39</code>）。
+                </p>
+            </div>
+            <div class="step">
+                <h3>5. FK / IK 修正</h3>
+                <p>
+                    网络只给根变换和局部量，脚要踩在地上得靠 IK。
+                    <code>Biped/Program.py:444</code> 与 <code>:459</code> 调 <code>self.LeftLegIK.Solve(...)</code> / <code>RightLegIK.Solve(...)</code>；
+                    Unity 2024 用 <code>Utility.Interpolate(local, world, IKBlend)</code>（<code>MotionController.cs:348</code>、<code>:362</code>）把 IK 结果按权重混合回去，
+                    <code>IKBlend = 0.25f</code>（<code>:40</code>）——默认只信四分之一的 IK，这是审美选择，不是 bug。
+                </p>
+            </div>
+            <div class="step">
+                <h3>6. 提交渲染</h3>
+                <p>
+                    Python 侧最终落到骨骼数组上，再由 <code>Components/MeshRenderer.py</code> 画。
+                    <code>Components/Actor.py</code> 提供两个方向的搬运：<code>SyncToScene()</code>（<code>:132</code>）与 <code>SyncFromScene()</code>（<code>:142</code>），
+                    签名都是 <code>(bones=None, root=True)</code>。Unity 侧对应 <code>OnRenderObject</code>（2022 <code>AnimationController.cs:38</code>）。
+                </p>
+            </div>
+        </div>
+
+        <p>
+            值得注意的是<strong>步骤 1/4/5/6 每帧都跑，步骤 3 降频跑</strong>。
+            <code>Biped/Program.py:155-169</code> 的 <code>Update()</code> 只有 15 行，把三种频率写得很直白：
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py（节选）
+def Update(self):
+    # Update control every frame
+    self.Control()
+
+    # Predict future sequence every few frames
+    if (
+        self.Timestamp == 0.0
+        or Time.TotalTime - self.Timestamp &gt; 1.0 / PREDICTION_FPS
+    ):
+        self.Timestamp = Time.TotalTime
+        self.Predict()
+
+    # Animate motion every frame
+    self.Animate()</code></pre>
+
+        <div class="sidebar-note">
+            <strong>读代码的口诀</strong>：在任何一个实时控制器里，先问「哪些计算每帧跑、哪些隔帧跑、哪些只在启动跑一次」。
+            三者分别对应<em>动画预算</em>、<em>预测预算</em>、<em>预热预算</em>。第 3 类最容易漏，也最容易在首帧炸。
+        </div>
+
+        <h2>图：一帧的数据流</h2>
+
+        <p>下图把六个动作摊平成一条管道，节点上标的是<strong>真实符号名</strong>。</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 296" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="一帧内实时控制器的数据流">
+                <defs>
+                    <marker id="arrow15" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+                        <path d="M0,0 L0,6 L8,3 z" fill="var(--text-muted)"/>
+                    </marker>
+                </defs>
+                <rect x="12" y="66" width="120" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="72" y="88" text-anchor="middle" fill="var(--text-strong)">输入设备</text>
+                <text x="72" y="106" text-anchor="middle" fill="var(--text-muted)">WASD / Gamepad</text>
+
+                <rect x="160" y="66" width="130" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="225" y="88" text-anchor="middle" fill="var(--text-strong)">限幅与死区</text>
+                <text x="225" y="106" text-anchor="middle" fill="var(--text-muted)">_apply_deadzone</text>
+
+                <rect x="318" y="52" width="140" height="80" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="388" y="76" text-anchor="middle" fill="var(--text-strong)">控制特征</text>
+                <text x="388" y="94" text-anchor="middle" fill="var(--text-muted)">speed / direction</text>
+                <text x="388" y="112" text-anchor="middle" fill="var(--text-muted)">Guidance.Positions</text>
+
+                <rect x="318" y="20" width="140" height="24" rx="6" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="388" y="36" text-anchor="middle" fill="var(--text-muted)">PID：speed 跟踪</text>
+
+                <rect x="490" y="52" width="152" height="80" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="566" y="76" text-anchor="middle" fill="var(--text-strong)">前向 / 检索</text>
+                <text x="566" y="94" text-anchor="middle" fill="var(--text-muted)">Model(iterations=3)</text>
+                <text x="566" y="112" text-anchor="middle" fill="var(--text-muted)">或码本 Top-K</text>
+
+                <rect x="682" y="52" width="130" height="80" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="747" y="76" text-anchor="middle" fill="var(--text-strong)">候选姿态</text>
+                <text x="747" y="94" text-anchor="middle" fill="var(--text-muted)">Sequence.Trajectory</text>
+                <text x="747" y="112" text-anchor="middle" fill="var(--text-muted)">Sequence.Motion</text>
+
+                <rect x="682" y="176" width="130" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="747" y="200" text-anchor="middle" fill="var(--text-strong)">FK / IK 修正</text>
+                <text x="747" y="218" text-anchor="middle" fill="var(--text-muted)">LegIK.Solve</text>
+                <text x="747" y="234" text-anchor="middle" fill="var(--text-muted)">Utility.Interpolate</text>
+
+                <rect x="474" y="176" width="168" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="558" y="200" text-anchor="middle" fill="var(--text-strong)">混合 Previous / Current</text>
+                <text x="558" y="218" text-anchor="middle" fill="var(--text-muted)">blend, TargetBlend</text>
+                <text x="558" y="234" text-anchor="middle" fill="var(--danger)">降频周期内插值</text>
+
+                <rect x="256" y="176" width="170" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="341" y="200" text-anchor="middle" fill="var(--text-strong)">提交骨骼</text>
+                <text x="341" y="218" text-anchor="middle" fill="var(--text-muted)">Actor.SyncToScene</text>
+                <text x="341" y="234" text-anchor="middle" fill="var(--text-muted)">Entity.SetTransform(fk=True)</text>
+
+                <rect x="52" y="176" width="160" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="132" y="200" text-anchor="middle" fill="var(--text-strong)">渲染 / GUI</text>
+                <text x="132" y="218" text-anchor="middle" fill="var(--text-muted)">Program.Draw / GUI</text>
+                <text x="132" y="234" text-anchor="middle" fill="var(--text-muted)">OnRenderObject</text>
+
+                <path d="M132,92 L156,92" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M290,92 L314,92" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M388,44 L388,48" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M458,92 L486,92" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M642,92 L678,92" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M747,132 L747,172" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M682,212 L646,212" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M474,212 L430,212" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M256,212 L216,212" stroke="var(--text-muted)" stroke-width="1.6" fill="none" marker-end="url(#arrow15)"/>
+                <path d="M132,176 L132,124 L225,118" stroke="var(--border)" stroke-width="1.4" fill="none" stroke-dasharray="5 4" marker-end="url(#arrow15)"/>
+                <text x="112" y="150" fill="var(--text-muted)">反馈：当前速度</text>
+            </svg>
+            <figcaption>图 15-1　一帧内实时控制器的数据流：输入经限幅变成控制特征，喂给网络或检索得到候选姿态，再混合、IK 修正、提交骨骼、渲染；虚线把当前速度送回 PID 形成闭环。</figcaption>
+        </figure>
+
+        <h2>六代控制器的形状</h2>
+
+        <p>
+            下表六个文件是在本地仓库逐个读过的。<strong>行数就是 <code>wc -l</code> 的文件行数</strong>，不是方法数；
+            各年代的<em>文件数</em>（1262 / 736 / 9304 / 1988 / 2085 / 3987）是另一个口径，不能拿来当控制器行数用。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>年代</th>
+                    <th>控制器文件（相对研究线根目录 <code>AI4Animation/AI4Animation/</code>）</th>
+                    <th>行数</th>
+                    <th>责任划分</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>2017</td>
+                    <td><code>SIGGRAPH_2017/Unity/Assets/Scripts/Animation/Controller.cs</code></td>
+                    <td>232</td>
+                    <td class="good">纯 C# 类（<code>public class Controller</code>，不继承 MonoBehaviour），只做输入查询与风格选择</td>
+                </tr>
+                <tr>
+                    <td>2018</td>
+                    <td><code>SIGGRAPH_2018/Unity/Assets/Scripts/Animation/Controller.cs</code></td>
+                    <td>232</td>
+                    <td>行数一致：MANN 一代改的是网络与特征，控制器接口没动</td>
+                </tr>
+                <tr>
+                    <td>2019</td>
+                    <td><code>SIGGRAPH_Asia_2019/Unity/Assets/Scripts/Animation/Controller.cs</code></td>
+                    <td>368</td>
+                    <td>注意目录名带 <code>Asia</code>；NSM 一代把特征拼装往模块里推，控制器开始变厚</td>
+                </tr>
+                <tr>
+                    <td>2020</td>
+                    <td><code>SIGGRAPH_2020/Unity/Assets/Scripts/Animation/Controller.cs</code></td>
+                    <td>394</td>
+                    <td>DeepPhase 一代；特征模块在 <code>Scripts/DataProcessing/Modules/</code>，12 个 <code>.cs</code></td>
+                </tr>
+                <tr>
+                    <td>2022</td>
+                    <td><code>SIGGRAPH_2022/Unity/Assets/Scripts/Animation/AnimationController.cs</code></td>
+                    <td class="bad">41</td>
+                    <td>抽象基类，只剩生命周期转发：<code>Setup / Destroy / Control / OnGUIDerived / OnRenderObjectDerived</code></td>
+                </tr>
+                <tr>
+                    <td>2024</td>
+                    <td><code>SIGGRAPH_2024/Unity/Assets/Projects/CodebookMatching/MotionController/MotionController.cs</code></td>
+                    <td class="bad">861</td>
+                    <td>码本匹配一代：检索、混合权重、上半身预测、guidance 目标又回到运行时</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-tip">
+            <strong>两次搬家的动因</strong>。
+            第一次（2020 的 394 行 → 2022 的 41 行）不是作者偷懒，而是<strong>责任被抽走了</strong>：
+            特征拼装进了 <code>Scripts/Animation/Modules/</code>（2022 目录里能数到 <code>AlignmentModule.cs</code>、<code>DeepPhaseModule.cs</code>、<code>StyleCodeModule.cs</code>、<code>PerlinModule.cs</code> 等二十多个），
+            生命周期与帧率进了 <code>AnimationController.cs</code> 这个抽象基类，具体方法各自 override。
+            41 行是「框架」的形状：<code>FixedUpdate()</code> 里一句 <code>Control()</code>，别的什么都不做。
+            第二次（2022 的 41 行 → 2024 的 861 行）方向相反：码本检索需要<strong>运行时才知道的信息</strong>——
+            当前命中了哪些候选、候选之间怎么加权、上半身没被追踪时怎么补——这些没法预先烘进模块，于是被塞回 <code>MotionController.cs</code>。
+            同一代里通用的 <code>Assets/Scripts/Animation/AnimationController.cs</code> 仍是 40 行，说明「框架」没被推翻，只是项目层重新变厚。
+        </div>
+
+        <p>2022 那个 41 行文件值得整段读，它是「瘦到极限」的样子：</p>
+
+        <pre><code class="language-csharp">// 文件：SIGGRAPH_2022/Unity/Assets/Scripts/Animation/AnimationController.cs（节选）
+[RequireComponent(typeof(Actor))]
+public abstract class AnimationController : MonoBehaviour {
+
+    public Actor Actor;
+    public float Framerate = 60f;
+
+    protected abstract void Setup();
+    protected abstract void Control();
+    protected abstract void OnRenderObjectDerived();
+
+    void Start() {
+        Time.fixedDeltaTime = 1f / Framerate;              // :21
+        Utility.SetFPS(Mathf.RoundToInt(Framerate));       // :22
+        Setup();
+    }
+
+    void FixedUpdate() { Control(); }                      // :30-32
+    void OnRenderObject() { OnRenderObjectDerived(); }     // :38-40
+}</code></pre>
+
+        <p>
+            <code>Start()</code> 里那两行是本章第一个真正的知识点：<strong>控制频率被显式钉死成 <code>Framerate</code></strong>，
+            而不是跟渲染帧率走。<code>Time.fixedDeltaTime = 1f / Framerate</code> 让 Unity 的固定步长与网络期望的 60Hz 对齐；
+            删掉它，动作会在 144Hz 屏幕上以约 2.4 倍速播放。
+            Python 侧的等价逻辑在 <code>ai4animation/AI4Animation.py</code>：主循环把 <code>Update(deltaTime)</code>（<code>:91</code>）、
+            <code>__UPDATE__</code>（<code>:100</code>）、<code>__DRAW__</code>（<code>:109</code>）、<code>__GUI__</code>（<code>:119</code>）分开调度，
+            <code>Program</code> 只需实现 <code>Start / Update / Draw / GUI / Standalone</code>——第 04 章那张回调表在这里第一次兑现。
+        </p>
+
+        <p>2017 那一代则是完全另一种风格：不是 MonoBehaviour，没有生命周期，就是一组查询函数。</p>
+
+        <pre><code class="language-csharp">// 文件：SIGGRAPH_2017/Unity/Assets/Scripts/Animation/Controller.cs（签名节选）
+public class Controller {                                 // :7
+    public KeyCode Forward = KeyCode.W;                   // :11
+    public KeyCode TurnLeft = KeyCode.Q;                  // :15
+    public Style[] Styles = new Style[0];                 // :18
+
+    public Vector3 QueryMove() { ... }                    // :36
+    public float QueryTurn() { ... }                      // :53
+    public bool QueryAny() { ... }                        // :75
+}</code></pre>
+
+        <p>七年后同一个位置变成了下面这样，注意责任清单的差别——特别是网络类型换了。</p>
+
+        <pre><code class="language-csharp">// 文件：SIGGRAPH_2024/.../CodebookMatching/MotionController/MotionController.cs（签名节选）
+public class MotionController : MonoBehaviour {                 // :11
+    [Range(0f, 1f)] public float TargetBlend = 0.75f;           // :38
+    [Range(0f, 1f)] public float HybridBlend = 1f;              // :39
+    [Range(0f, 1f)] public float IKBlend = 0.25f;               // :40
+
+    private void Control() { ... }                              // :224
+    private void Animate() { ... }                              // :281
+    private void PredictTrackedUpperBody(SentisNetwork network) { ... }    // :529
+    private void PredictUntrackedUpperBody(SentisNetwork network) { ... }  // :582
+    public void UpdateTargetControl(Camera camera) { ... }       // :625
+}</code></pre>
+
+        <p>
+            <code>:529</code> 与 <code>:582</code> 的参数类型是 <code>SentisNetwork</code>，而 2022 的加载类叫 <code>ONNXNetwork</code>——
+            推理后端在 2024 已经换过一次。三个 <code>[Range(0, 1)]</code> 字段是运行时可调的混合旋钮：
+            「把权重暴露成 Inspector 字段」是研究线快速试错的标配，也是产品代码最容易留下来的技术债。
+            <code>HybridWeight</code> 甚至写成属性表达式（<code>:122</code>），混合强度跟着 <code>HybridSteps / (2 * TimeSeries.FutureSamples)</code> 自动衰减。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="六代控制器文件行数柱状图">
+                <line x1="70" y1="200" x2="860" y2="200" stroke="var(--border)" stroke-width="1.2"/>
+                <line x1="70" y1="30" x2="70" y2="200" stroke="var(--border)" stroke-width="1.2"/>
+                <text x="34" y="36" fill="var(--text-muted)">900</text>
+                <text x="40" y="118" fill="var(--text-muted)">450</text>
+                <text x="58" y="204" fill="var(--text-muted)">0</text>
+
+                <rect x="100" y="156" width="80" height="44" fill="var(--primary)" opacity="0.75"/>
+                <text x="140" y="150" text-anchor="middle" fill="var(--text-strong)">232</text>
+                <text x="140" y="220" text-anchor="middle" fill="var(--text-muted)">2017</text>
+
+                <rect x="215" y="156" width="80" height="44" fill="var(--primary)" opacity="0.75"/>
+                <text x="255" y="150" text-anchor="middle" fill="var(--text-strong)">232</text>
+                <text x="255" y="220" text-anchor="middle" fill="var(--text-muted)">2018</text>
+
+                <rect x="330" y="124" width="80" height="76" fill="var(--primary)" opacity="0.85"/>
+                <text x="370" y="118" text-anchor="middle" fill="var(--text-strong)">368</text>
+                <text x="370" y="220" text-anchor="middle" fill="var(--text-muted)">2019</text>
+
+                <rect x="445" y="119" width="80" height="81" fill="var(--primary)" opacity="0.85"/>
+                <text x="485" y="113" text-anchor="middle" fill="var(--text-strong)">394</text>
+                <text x="485" y="220" text-anchor="middle" fill="var(--text-muted)">2020</text>
+
+                <rect x="560" y="195" width="80" height="5" fill="var(--danger)"/>
+                <text x="600" y="189" text-anchor="middle" fill="var(--text-strong)">41</text>
+                <text x="600" y="220" text-anchor="middle" fill="var(--text-muted)">2022</text>
+
+                <rect x="675" y="8" width="80" height="192" fill="var(--danger)" opacity="0.85"/>
+                <text x="715" y="30" text-anchor="middle" fill="var(--text-strong)">861</text>
+                <text x="715" y="220" text-anchor="middle" fill="var(--text-muted)">2024</text>
+
+                <text x="460" y="242" text-anchor="middle" fill="var(--text-muted)">控制器文件行数（wc -l 逐文件实测；2019 取自 SIGGRAPH_Asia_2019）</text>
+            </svg>
+            <figcaption>图 15-2　「232 → 394 → 41 → 861」的两座山峰：中间的下陷是逻辑被模块与基类抽走，右侧的尖峰是检索与混合逻辑重回运行时。</figcaption>
+        </figure>
+
+        <details>
+            <summary>行数是怎么量的（本教程编写，不是仓库文件）</summary>
+            <div class="details-content">
+                <p>一条遍历脚本，对每个年代挑出主控制器文件并输出行数；它不是仓库的一部分，只是取证记录。</p>
+                <pre><code class="language-python"># 本教程编写的统计脚本，不是仓库文件
+import pathlib
+root = pathlib.Path("E:/Projects/Study/AI4Animation/AI4Animation")
+targets = [
+    "SIGGRAPH_2017/Unity/Assets/Scripts/Animation/Controller.cs",
+    "SIGGRAPH_2018/Unity/Assets/Scripts/Animation/Controller.cs",
+    "SIGGRAPH_Asia_2019/Unity/Assets/Scripts/Animation/Controller.cs",
+    "SIGGRAPH_2020/Unity/Assets/Scripts/Animation/Controller.cs",
+    "SIGGRAPH_2022/Unity/Assets/Scripts/Animation/AnimationController.cs",
+    "SIGGRAPH_2024/Unity/Assets/Projects/CodebookMatching/MotionController/MotionController.cs",
+]
+for t in targets:
+    p = root / t
+    print(len(p.read_text(encoding="utf-8", errors="ignore").splitlines()), t)</code></pre>
+                <p>
+                    同一趟遍历还证伪了两条旧说法：<code>SIGGRAPH_2024/Unity/Assets/Projects/</code> 下只有
+                    <code>CodebookMatching</code> 一个项目目录（旧稿写的 <code>MOTIONMATCHING</code> / <code>MASSIVE_MOTIONMATCHING</code> 在这个本地副本里没有）；
+                    2024 的 <code>Scripts/Animation/Modules/</code> 有 21 个 <code>.cs</code>，其中有 <code>ActorSequenceModule.cs</code>，
+                    而这个文件在 2022 的 <code>Animation/Modules/</code> 里并不存在（2022 该目录按字母序从 <code>AlignmentModule.cs</code> 开始）。
+                </p>
+            </div>
+        </details>
+
+        <h2>控制信号怎么进网络</h2>
+
+        <p>
+            人类意图是连续量（摇杆 0.0–1.0），训练分布也是连续量，但控制器中间夹着<strong>限幅与死区</strong>——
+            它们把连续量裁成网络没见过的形状。四足 demo 把这条链写得最完整：
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/Locomotion/Quadruped/Program.py（节选）
+INPUT_DEADZONE = 0.25                                      # :51
+
+def _apply_deadzone(self, value, threshold):               # :250
+    return Vector3.Zero() if Vector3.Length(value) &lt; threshold else value
+
+# :341  Smooth target speed with PID and clamp to valid locomotion range
+speed = current_speed + self.PID(
+    current_speed, Time.DeltaTime, setpoint=target_speed
+)
+# speed = Tensor.Clamp(speed, 0.0, LOCOMOTION_MODES["canter"])
+speed = max(speed, 0.0)</code></pre>
+
+        <p>
+            三个动作叠在一起：<code>target_speed</code> 在姿态动作（sit / lie / stand）期间被强制归零（<code>:339</code>）；
+            PID 把跳变的 setpoint 平滑成可跟踪的速度指令；<code>max(speed, 0.0)</code> 剪掉负速度（退步）。
+            注意被注释掉的那行 <code>Tensor.Clamp</code>——<strong>上限被撤了</strong>，越界的速度指令完全靠 PID 自己收住。
+            <code>LOCOMOTION_MODES</code>（<code>:54</code> 起）把步态写成离散速度阈值 walk 0.7 / pace 1.2 / trot 2.0，
+            <code>:296-300</code> 再用 <code>move_axes_magnitude &gt; INPUT_DEADZONE</code> 决定给 trot 还是 canter 的上限。
+        </p>
+
+        <p>
+            PID 是 <code>ai4animation/Animation/PID.py</code> 里的 99 行小类，接口是标准的
+            <code>Update(measurement, dt, setpoint=None, feedforward=0.0)</code>，并且定义了 <code>__call__</code>（<code>:73-74</code>）转发到 <code>Update</code>——
+            所以 demo 里写 <code>self.PID(...)</code> 而不是 <code>self.PID.Update(...)</code>。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Animation/PID.py（节选）
+def Update(self, measurement, dt, setpoint=None, feedforward=0.0):
+    if dt &lt;= 0.0:
+        return measurement
+        raise ValueError("dt must be greater than zero")   # :39 永远不可达
+
+    error = self.Setpoint - measurement
+    integral = self._Clip(self.Integral + error * dt, self.IntegralLimit)
+
+    if self.PreviousMeasurement is None:
+        derivative = np.zeros_like(error)                  # 首帧不产生 D 项
+    else:
+        derivative = -(measurement - self.PreviousMeasurement) / dt</code></pre>
+
+        <p>
+            <code>:342</code> 传入的 <code>dt</code> 是 <code>Time.DeltaTime</code>，而微分项要除以 <code>dt</code>，
+            这意味着<strong>帧率抖动会直接放大 D 项噪声</strong>。四足 demo 用 <code>kd=0.0</code>
+            （<code>:190</code> 的 <code>PID(kp=2.0, ki=0.03, kd=0.0)</code>）把这个坑绕开了——不是巧合，是选择。
+            同时它维护长度 48 的历史（<code>:70</code>、<code>:191</code>、<code>_UpdatePIDSpeedHistory</code> <code>:267-271</code>），
+            把三条曲线画在同一张图上，标签是 <code>["Current", "Target", "PID"]</code>（<code>:824-833</code>）。
+            而且 GUI 里那两行设置 <code>Kp</code> / <code>Ki</code> 的滑块被注释掉了（<code>:841-842</code>）：
+            参数还能在运行时改，但入口暂时关掉。<strong>调速度跟踪看这张图，不要靠猜。</strong>
+        </p>
+
+        <div class="callout callout-info">
+            <strong>双足不用 PID</strong>。全仓库 grep <code>PID</code>，只命中四足 demo 与 <code>ai4animation/__init__.py:40</code> 的导出。
+            双足直接用离散速度 <code>speed_normal = 1.0</code> / <code>speed_sprint = 2.0</code>（<code>Biped/Program.py:172-174</code>），
+            再在 <code>:236-237</code> 用 <code>"Idle" if speed &lt; 0.1 else self.SelectedGuidance</code> 切换 guidance。
+            两条实现路径给出的教训是：<em>连续平滑用 PID + 死区，离散切换用阈值 + 预设</em>；
+            而网络的训练分布必须覆盖你实际喂进去的那一种，否则「站住不动」在双足里是一个 <code>speed=0.1</code> 附近的硬边界，
+            在四足里则是 PID 收敛出来的软斜坡。
+        </div>
+
+        <p>
+            意图的另一条入口是 GUI（控件定义在 <code>ai4animation/Standalone/GUI.py</code>，签名见第 04 章）。
+            双足 demo 在 <code>Standalone()</code> 里建了四个控件：
+            <code>Button("Guidance Control", 0.8, 0.40, 0.15, 0.04, state=False)</code>（<code>:484</code>）、
+            两个序列显示开关（<code>:487</code>、<code>:490</code>）与一个 <code>Dropdown</code>（<code>:494</code>）。
+            <code>_set_guidance()</code>（<code>:146-153</code>）改 <code>GuidanceControl.Positions</code> 并同步 Dropdown 的按钮文字。
+            这就是「人类意图 → 特征张量」最短的一条路：Dropdown 选模板 → 模板来自 <code>Guidances/</code> 目录（<code>:88-97</code>）→
+            写进 <code>Guidance.Positions</code> → <code>Predict()</code> 里 <code>inputs.Feed(self.GuidanceControl.Positions)</code>（<code>:288</code>）。
+            显示开关也值得点开：<code>Draw()</code>（<code>:506-516</code>）里 <code>GuidanceControl.DrawLegacy(self.Actor)</code> 与
+            <code>Sequence.Draw(self.Actor.Skeleton, Color.GREEN)</code> 把「你要求的轨迹」和「网络预测的轨迹」画在同一屏——
+            排查控制不住的第一步永远是确认这两条线是否重合。
+        </p>
+
+        <h2>Unity 侧推理加载：只能用 ONNX</h2>
+
+        <p>2022 的加载类是 <code>SIGGRAPH_2022/Unity/Assets/Scripts/Animation/AI/Models/ONNXNetwork.cs</code>（113 行），走 Unity Barracuda：</p>
+
+        <pre><code class="language-csharp">// 文件：SIGGRAPH_2022/Unity/Assets/Scripts/Animation/AI/Models/ONNXNetwork.cs（节选）
+using Unity.Barracuda;                                       // :3
+
+public class ONNXNetwork : NeuralNetwork {
+    public NNModel Model = null;                             // :12
+    public WorkerFactory.Device Device = WorkerFactory.Device.CPU;   // :13
+
+    public class ONNXInference : Inference {
+        public Tensor X = null;                              // :17
+        public IWorker Engine = null;                        // :20
+
+        public ONNXInference(NNModel model, WorkerFactory.Device device) {
+            Model = ModelLoader.Load(model);                 // :27
+            Engine = Model.CreateWorker(device);             // :28
+            X = new Tensor(Model.inputs.First().shape);      // :29
+        }
+        public override int GetFeedSize() { ... }            // :41
+        public override int GetReadSize() { ... }            // :45
+    }
+}</code></pre>
+
+        <p>
+            三行构造就说明「运行时网络」与「训练网络」的差别：权重先 <code>ModelLoader.Load</code> 成不可变的 <code>Model</code>，
+            再 <code>CreateWorker</code> 复用一个执行引擎，输入张量 <code>X</code> 的 shape <em>从模型自己反推</em>
+            （<code>Model.inputs.First().shape</code>），配套还有 <code>GetFeedSize()</code> 与 <code>GetReadSize()</code> 这种「按模型报长度」的接口。
+            默认设备是 <code>CPU</code>：GPU worker 每帧调度开销在小网络上反而更亏，实时控制器要的是<strong>稳定延迟</strong>而不是峰值吞吐。
+        </p>
+
+        <p>
+            仓库里能找到的权重只有三个 <code>.onnx</code>：
+            <code>SIGGRAPH_2022/Unity/Assets/Examples/ONNX/Model.onnx</code>、
+            <code>.../Projects/DeepPhase/Demos/Dance/150_GVNN.onnx</code>、
+            <code>.../Projects/DeepPhase/Demos/Quadruped/Quadruped_150_GNN_5Channels.onnx</code>；
+            2017 那代则用 <code>trained_Adam/W*_*.bin</code> 的裸权重。全仓库 <code>.nn</code> 文件数为 0。
+        </p>
+
+        <p>为什么研究线<strong>必须</strong>走 ONNX，而 Python 重写版可以直接留 PyTorch：</p>
+
+        <ul>
+            <li>Unity 没有 Python 运行时；导出这一步把计算图变成静态权重，代价是丢掉自动求导——第 14 章的可微 FK 在 Unity 侧无法复现。</li>
+            <li>静态图要求输入 shape 固定，于是 <code>GetFeedSize()</code> 这种「按模型反推长度」的接口成了控制器的隐式契约：特征顺序一改，运行时不报错，只输出鬼动作（第 12 章的坑）。</li>
+            <li>Python 侧 <code>torch.load(..., weights_only=False)</code> 拿到的是可调用模块，因此能把 <code>iterations</code> 这类参数在运行时传进模型：<code>Biped/Program.py:290-291</code> 的 <code>self.Model(inputs.GetTensor().reshape(1, -1), iterations=self.NetworkIterations)</code>，其中 <code>NetworkIterations = 3</code>（<code>:71</code>）。</li>
+            <li>代价是方向相反的：Python 权重「代码 + 参数」不可跨语言分发；Unity 权重纯参数但不能在运行时改结构。2024 把类型换成 <code>SentisNetwork</code>（<code>MotionController.cs:529</code>）正是为了在新后端上拿回一点灵活性。</li>
+        </ul>
+        <h2>Python 侧的对照：Actor demo 与 Biped demo</h2>
+
+        <p>
+            任务书把 <code>Demos/Actor/Program.py</code> 列为「实时控制主证据」，但读完 40 行文件后必须纠正这个预期：
+            <strong>这个 demo 里没有网络、没有输入、没有 PID、没有物理</strong>。
+            它只做两件事——启动时挂一个 <code>Actor</code> 组件，每帧把实体绕 Y 轴转起来，然后把场景变换同步回骨骼：
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/Actor/Program.py（全文节选）
+SCRIPT_DIR = Path(__file__).parent
+ASSETS_PATH = str(SCRIPT_DIR.parent / "_ASSETS_/Cranberry")        # :9
+
+class Program:
+    def Start(self):
+        entity = AI4Animation.Scene.AddEntity("Actor")
+        model_path = os.path.join(ASSETS_PATH, "Model.glb")
+        self.Actor = entity.AddComponent(Actor, model_path, Definitions.FULL_BODY_NAMES)
+        self.Actor.Entity.SetPosition(Vector3.Create(0, 0, 0))
+
+    def Update(self):
+        self.Actor.Entity.SetRotation(Rotation.Euler(0, 120 * Time.TotalTime, 0))
+        self.Actor.SyncFromScene()</code></pre>
+
+        <div class="definition">
+            <h4>为什么这个「空 demo」值得放进控制器这一章</h4>
+            <p>
+                因为它把实时控制器的最小契约暴露得很干净：<strong>变换的真相在场景里，骨骼是场景的投影</strong>。
+                被注释掉的 <code>SetScale</code> 块（<code>:25-31</code>）说明连缩放也走同一套通路。
+                加不加网络，都只是往这条通路前面多插一步而已。
+                注意它用的是 <code>Time.TotalTime</code> 而不是 <code>DeltaTime</code>：旋转是绝对时间函数，跳帧不改变角度轨迹——
+                这正是第 02 章双时钟的教科书用法（展示用绝对时间，积分与跟踪用增量时间）。
+                资产侧同样是 <code>Demos/_ASSETS_/Cranberry/</code> 下的 <code>Model.glb</code> 与 <code>Definitions.py</code>（后者提供 <code>FULL_BODY_NAMES</code>）。
+            </p>
+        </div>
+
+        <p>真正的完整控制器在 <code>Demos/Locomotion/Biped/Program.py</code>（610 行）。它的 <code>Animate()</code> 一帧里干五件事：</p>
+
+        <pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py（Animate 节选）
+def Animate(self):
+    dt = Time.DeltaTime                                          # :377
+    blend = (Time.TotalTime - self.Timestamp) * PREDICTION_FPS   # :403
+    root = lerp(self.Previous.SampleRoot(sdt), self.Sequence.SampleRoot(sdt), blend)
+    transforms = lerp(self.Previous.SampleRotations(sdt),
+                      self.Sequence.SampleRotations(sdt), blend)
+    contacts = lerp(self.Previous.SampleContacts(sdt),
+                    self.Sequence.SampleContacts(sdt), blend)
+    self.Sequence.Timestamps -= sdt                              # :478</code></pre>
+
+        <p>
+            最后一行是整套「降频预测 + 每帧动画」能自洽的关键：<strong>序列时间戳每帧往前减</strong>，
+            所以下一次 <code>Predict()</code> 生成的是<em>未来</em>窗口，当前窗口耗尽时正好被新候选接管。
+            <code>:427</code> 的 <code>root, self.Actor.Skeleton.Root, self.Sequence.GetRootLock()</code> 表明根锁定（root lock）
+            在动画阶段而不是网络阶段解决——网络不会告诉你「脚钉住了」，这是控制器的职责。
+            姿态修正紧随其后：<code>LeftLegIK.Solve(...)</code>（<code>:444</code>）与 <code>RightLegIK.Solve(...)</code>（<code>:459</code>），两者都来自 demo 自带的 <code>LegIK.py</code>。
+        </p>
+
+        <p>
+            接触预测走的是<strong>第二个网络</strong>，这一点常被漏掉：<code>:63-66</code> 用 <code>torch.load</code> 载入 <code>PostProcessor.pt</code> 并 <code>eval()</code>，
+            <code>:341</code> 按 <code>self.PostProcessor.input_dim()</code> 组输入，<code>:370</code> 拿到接触 logits，
+            <code>:374</code> 用 <code>Tensor.Pow(Tensor.Clamp(contacts, 0, 1), CONTACT_POWER)</code> 把 0–1 的接触概率「压尖」——
+            这是纯后处理的锐化技巧，第 08/11 章的方法里都没有它。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py（Predict 节选）
+inputs.FeedVector3(futureRootVelocities, x=True, y=False, z=True)   # :285-286
+inputs.Feed(self.GuidanceControl.Positions)                         # :288
+
+outputs = self.Model(
+    inputs.GetTensor().reshape(1, -1), iterations=self.NetworkIterations
+).reshape(SEQUENCE_LENGTH, -1)                                       # :290-292
+outputs = ReadTensor("Y", Tensor.ToNumPy(outputs))                   # :294</code></pre>
+
+        <p>
+            <code>iterations=self.NetworkIterations</code>（值 3）是 PFNN/MANN 那类方法在运行时的直接后果：
+            一次前向要沿自回归展开若干步，成本是普通网络的整数倍，预算必须提前算好。
+            <code>ReadTensor("Y", ...)</code> 与 Unity 侧的 <code>GetReadSize()</code> 是同一个契约的两种写法。
+        </p>
+
+        <p>把两个 demo 的调用序列摊成状态机，就是运行时真正的样子：</p>
+
+        <figure class="diagram">
+            <pre class="mermaid">
+stateDiagram-v2
+    [*] --> Boot
+    Boot --> Warmup: torch.load 网络与后处理 / 载入 Guidances
+    Warmup --> Steady: 特征窗口填满
+    Steady --> Steady: Control 与 Animate 每帧
+    Steady --> Predict: TotalTime 减 Timestamp 超过 1/PREDICTION_FPS
+    Predict --> Blend: outputs 按 SEQUENCE_LENGTH 重排
+    Blend --> Steady: Previous 与 Sequence 按 blend 混合
+    Steady --> Switch: Dropdown 换 guidance / 换角色 / 传送
+    Switch --> Warmup: 旧窗口污染需要重新预热
+    Predict --> Fallback: 张量长度或特征顺序不符
+    Fallback --> Steady: 退回 Idle 预设
+    Steady --> [*]
+            </pre>
+            <figcaption>图 15-3　实时控制器的一帧之外的部分：启动、预热、降频预测、混合、切换与回退。箭头上的条件都是 <code>Biped/Program.py</code> 里的真实判据。</figcaption>
+        </figure>
+
+        <p>
+            最容易被跳过的是 <code>Switch → Warmup</code>：<code>_set_guidance()</code>（<code>:146-153</code>）只改
+            <code>GuidanceControl.Positions</code>，<em>不重置 <code>self.Timestamp</code>、也不清空 <code>self.Previous</code></em>，
+            所以新风格的第一个窗口是在旧风格的混合尾巴上播出来的。演示里看着「过渡很自然」，换成传送或换角色就会看到滑步。
+        </p>
+
+        <h2>两版工程权衡</h2>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>维度</th><th>Unity 研究线（六代 Controller / MotionController）</th><th>Python 重写版（Demos/Locomotion/*）</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>推理后端</td><td>Barracuda（2022 <code>ONNXNetwork.cs</code>）→ Sentis（2024 <code>SentisNetwork</code>）</td><td class="good">原生 PyTorch，<code>torch.load(..., weights_only=False)</code> 直接调用</td></tr>
+                <tr><td>可微性</td><td class="bad">导出后消失，无法在运行时反传</td><td class="good">保留，第 14 章的几何损失能原地复现</td></tr>
+                <tr><td>时钟</td><td class="good"><code>Time.fixedDeltaTime</code> 由控制器钉死（2022 <code>:21</code>），<code>FixedUpdate</code> 驱动控制</td><td><code>Time.DeltaTime</code> 驱动积分、<code>Time.TotalTime</code> 驱动预测窗口</td></tr>
+                <tr><td>物理</td><td class="good">引擎自带刚体与碰撞</td><td class="bad"><code>Core/Physics.py</code> 仅 33 行；README 能力表把 Physics simulation 标为 🔜；两个 Locomotion demo 里 grep <code>Physics</code> 命中 0 次</td></tr>
+                <tr><td>IK</td><td>运行时管线里的 <code>Utility.Interpolate</code> + <code>IKBlend</code>（2024 <code>:348</code>）</td><td class="good">demo 自带 <code>LegIK.py</code>，逐帧 <code>Solve()</code>，可断点</td></tr>
+                <tr><td>调参</td><td>Inspector 字段（<code>[Range(0, 1)]</code>），改完通常要重进 Play</td><td class="good">GUI 控件当帧生效（四足还留着 Kp/Ki/Kd 滑块，虽被注释掉）</td></tr>
+                <tr><td>分发</td><td class="good">.onnx + Unity 构建，可在主机 / VR 跑</td><td class="bad">需要 Python 环境与权重源码</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-danger">
+            <strong>把话说死：Python 重写版的物理没有进入控制回路。</strong>
+            <code>Biped/Program.py:233</code> 的 <code>self.SimulationObject.Control(position, direction, velocity, Time.DeltaTime)</code>
+            是把意图交给一个仿真对象，不是刚体求解器；<code>ai4animation/Core/Physics.py</code> 只有 33 行，且在两个 Locomotion demo 中被引用 0 次。
+            想在这一版里做「被撞一下再恢复」，得自己补施力通路——这也是 README 把它列为 🔜 的原因。
+        </div>
+
+        <h2>陷阱清单</h2>
+
+        <ul>
+            <li><strong>帧率与推理耗时不匹配 → 滑步或卡顿。</strong>网络展开 <code>iterations=3</code> 再叠加降频预测，
+                一旦某次 <code>Predict()</code> 超过一帧预算，<code>blend</code> 就会跨过 1.0，插值退化成「直接用新序列」，脚在地面上打滑。
+                对策：调低 <code>PREDICTION_FPS</code> 或调长 <code>SEQUENCE_WINDOW</code>，而不是去调 IK 权重。</li>
+            <li><strong>两套时钟混用导致漂移。</strong>Biped 的 <code>Update</code> 里两者并存且有分工（<code>:162</code> 用 <code>TotalTime</code> 判预测、<code>:377</code> 用 <code>DeltaTime</code> 积分）。
+                如果把 <code>Timestamp</code> 的更新源换成 <code>DeltaTime</code> 累加、而 <code>blend</code> 仍读 <code>TotalTime</code>，
+                两者会缓慢漂移，表现为「动作越播越拖」，且重启一次就消失——最难查的那种。</li>
+            <li><strong>首帧 / 窗口未预热。</strong><code>:108</code> 置 <code>self.Sequence = None</code>，而 <code>:241</code> 与 <code>Animate()</code> 都无条件访问它；
+                <code>:142</code> 又用 <code>self.Timestamp = Time.TotalTime</code> 起表、<code>:160</code> 靠 <code>self.Timestamp == 0.0</code> 触发首次预测——
+                两个初值语义打架（一个「立刻预测」，一个「刚启动」）。凡把启动逻辑挪出这条路径的改法，都要重看这段。</li>
+            <li><strong>运行时状态突变污染特征窗口。</strong>换角色 / 传送后旧变换仍在 <code>Previous</code> 里参与混合，而 <code>_set_guidance()</code> 不清窗口。
+                切换分支里应把 <code>Previous</code> 置 <code>None</code> 并令 <code>Timestamp = 0.0</code>，让它退回首帧预测路径。</li>
+            <li><strong>特征顺序与导出端不一致。</strong>Unity 的 <code>GetFeedSize()</code> 与 Python 的 <code>ReadTensor.Verify(count)</code> 只校验<em>长度</em>，不校验<em>顺序</em>。
+                <code>FeedVector3(..., x=True, y=False, z=True)</code>（<code>:285</code>）这类开关只要在一端改掉，长度不变、语义全变，网络安静地输出垃圾动作。第 12 章的特征清单是唯一防线。</li>
+            <li><strong>Windows 大小写不敏感、Linux 敏感。</strong>后处理权重在本仓库有三种拼写现场：
+                Biped 磁盘是 <code>PostProcessor.pt</code>（代码 <code>:64</code> 与之一致）、Quadruped 磁盘是 <code>Postprocessor.pt</code>（其 <code>Program.py</code> 里 grep 不到加载它的语句）、
+                <code>Demos/Authoring/MotionController.py:45-46</code> 又指向 <code>Models/PostProcessor.pt</code>。
+                本地 Windows 跑得通，换到 CI 或 Linux 就是一句 <code>FileNotFoundError</code>。第 07 章埋过的坑在这里第二次显形。</li>
+            <li><strong>限幅撤掉后没人兜底。</strong>四足 <code>:343</code> 的 <code>Tensor.Clamp</code> 被注释、只留 <code>max(speed, 0.0)</code>，速度上限完全交给 PID；
+                而 <code>PID.py:37-39</code> 在 <code>dt &lt;= 0</code> 时直接 <code>return measurement</code>，那行 <code>raise ValueError</code> 永远不可达——
+                零帧长（暂停、单步、headless 快进）不会报错，只会静默跳过跟踪。</li>
+            <li><strong>把 41 行当「代码少」、把 861 行当「代码烂」。</strong>两者都是设计：前者是框架收敛，后者是检索式方法的信息本来就只能运行时算。
+                评价控制器的指标是「每帧做了什么」，不是行数。</li>
+        </ul>
+
+        <div class="callout callout-warning">
+            <strong>调试顺序建议</strong>：先看 GUI 里 current / target 那条曲线（四足 <code>:824-833</code>，标签 <code>["Current", "Target", "PID"]</code>）确认速度指令是否合理；
+            再打开 <code>DrawCurrentSequence</code>（<code>Biped/Program.py:490</code>）看你要的轨迹与网络预测的轨迹是否重合；最后才动 <code>IKBlend</code>。
+            颠倒这个顺序的人会花半天调 IK，而真正的问题在死区阈值上。
+        </div>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>控制器是方法谱系的<strong>收口</strong>：它决定哪些计算必须在 16ms 内（读输入、组特征、混合、IK、提交）、哪些可以降频（前向与检索）、哪些可以预先烘好（特征模块、guidance 模板）。</li>
+            <li>六代控制器的真实行数 <strong>232 / 232 / 368 / 394 / 41 / 861</strong> 画出两次搬家：2022 瘦到 41 行是因为逻辑进了模块与抽象基类，2024 涨回 861 行是因为检索与混合只有运行时才知道。</li>
+            <li>2022 那 41 行的价值在 <code>Time.fixedDeltaTime = 1f / Framerate</code>：控制频率与渲染帧率解耦，是实时角色动画的默认前提。</li>
+            <li>控制信号进网络要过三道裁切：死区（<code>INPUT_DEADZONE = 0.25</code>）、非负（<code>max(speed, 0.0)</code>）、姿态期间归零；每一道都把输入推出训练分布。PID 取 <code>kd=0.0</code> 是为帧率抖动买单的显式选择。</li>
+            <li>Unity 只能跑静态权重（实测 3 个 <code>.onnx</code>、0 个 <code>.nn</code>），代价是丢可微性；Python 直接 <code>torch.load</code>，代价是不可跨语言分发。</li>
+            <li><code>Demos/Actor/Program.py</code> 不是控制器 demo：40 行里只有 <code>SetRotation</code> 与 <code>SyncFromScene</code>，它演示的是「骨骼是场景的投影」这条最小契约。真正的控制器在 <code>Demos/Locomotion/Biped/Program.py</code>（610 行）与 <code>Quadruped/Program.py</code>（874 行）。</li>
+            <li>Python 侧<strong>物理不参与控制回路</strong>：<code>Core/Physics.py</code> 33 行、demo 内引用 0 次、README 标 🔜；脚踩地靠 <code>LegIK.Solve</code> 与 <code>GetRootLock()</code>，不靠碰撞。</li>
+            <li>两套拼写的权重文件（<code>PostProcessor.pt</code> / <code>Postprocessor.pt</code>）是跨平台定时炸弹，与第 07 章同源。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li>第 04 章「场景与运行时」：<code>Start / Update / Draw / GUI / Standalone</code> 五回调，以及 <code>GUI.Slider / Button / TextField / Dropdown</code> 的签名</li>
+                <li>第 02 章「运动数据与世界矩阵」：<code>Time.DeltaTime</code> 与 <code>Time.TotalTime</code> 的分工</li>
+                <li>第 06 章「PFNN」：<code>SIGGRAPH_2017/.../Animation/Controller.cs</code> 的 <code>:53</code>、<code>:84</code>、<code>:151</code> 已在该章逐行分析，可回看输入到特征的映射</li>
+                <li>第 12 章「特征工程与数据管线」（顺序契约）、第 13 章「训练循环」（权重为什么是 <code>.pt</code>）、第 14 章「可微 FK」（导出后消失的能力）</li>
+                <li>Unity Barracuda / Sentis 官方文档：<code>NNModel</code>、<code>IWorker</code>、worker 复用与 CPU/GPU 设备选择</li>
+            </ul>
+        </div>
+
+        <p>
+            零件齐了：方法怎么选（06–11）、数据怎么来（12）、网络怎么练（13–14）、帧怎么排（本章）。
+            下一章把整条路走一遍——从一段动捕数据出发，导出特征、训练一个可用的最小模型、再接进实时控制器，
+            并给出每一步失败时该看哪个文件。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="14-可微前向运动学与几何损失.html">← 上一章：可微前向运动学与几何损失</a>
+            <a href="16-实战从动捕数据到可控角色.html">下一章：实战：从动捕数据到可控角色 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>局部运动相位与神经动力学 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="08-NSM神经状态机与场景交互.html">← 上一章</a>
+        <a href="10-DeepPhase周期自编码器.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>局部运动相位：把时间轴交给动力系统</h1>
+
+        <p>第 06 章的 PFNN 里，相位是一个<b>被反推出来的标量</b>：控制器输出速度，积分得到 <code>phase</code>，网络把 <code>(phase, speed, direction, root)</code> 映成姿态。第 08 章的 NSM 也只是让几个网络各自拿到同一个全局相位。到了 LMP（SIGGRAPH 2020）与 2022 的相位动力学这一支，问题被反过来了：<b>相位不再是谁的输出物，而是一条可以自己滚动、可以被外部吸引、可以被优化、可以按身体部位拆开的时间轴</b>。姿态则是这条时间轴的消费端。</p>
+
+        <p>本章把这一转折拆成三件事讲清楚，并且老实标出哪些能在本地仓库里看到代码、哪些只是论文里的想法、哪些是旧教程写错的路径。读完你会知道：为什么「先定相位再定姿态」会脚滑，为什么 2020 的姿态估计实际上是「8 份专家参数的凸组合」而不是「数据库 Top-K 帧的加权平均」，以及 2022 侧把相位搬进网络输入后，第 10 章的周期自编码器要接手什么活。</p>
+
+        <div class="callout callout-warning">
+            <strong>本章的行号全部来自本轮实际读取</strong>
+            <p>以下路径经复查为<b>不存在</b>，旧教程中出现过、本章不再引用：<code>SIGGRAPH_2022/PyTorch/Phase/...</code>、<code>NeuralDynamicsOptimizer.cs</code>、<code>AssetPipeline/</code>；另外 <code>Math/Physics.py</code> 里也没有任何弹簧/阻尼函数（只有一个 <code>CheckVisibility</code>）。相位相关的真实文件是 <code>SIGGRAPH_2022/Unity/Assets/Scripts/Animation/Modules/PhaseModule.cs</code> 与 <code>DeepPhaseModule.cs</code>，2022 的门控网络在 <code>SIGGRAPH_2022/PyTorch/GNN/Network.py</code>，周期自编码器在 <code>SIGGRAPH_2022/PyTorch/PAE/PAE.py</code>。</p>
+        </div>
+
+        <h2>一、问题出在「谁积分谁」</h2>
+
+        <p>PFNN 的因果链是：<em>意图 → 控制输入 → 相位 → 姿态</em>。相位是控制的<b>积分副产品</b>，它不知道自己对应的姿态长什么样。只要网络在某个相位区间学歪了，误差不会反馈到时间轴上——脚在滑，但相位照样匀速前进，节奏依旧正确，于是这个滑步会稳定地、有节奏地一路滑下去。</p>
+
+        <p>LMP 的因果链要多一层自反：<em>相位（每个部位一个）→ 姿态假设的加权组合 → 姿态</em>，并且姿态端的表达能力和相位端的分辨率被放在一起设计。这个转向带来三个具体后果，就是下面要逐条核实的「三件事」。</p>
+
+        <div class="definition">
+            <h4>局部相位（Local Motion Phase）</h4>
+            <p>不是全局一个 <code>φ ∈ [0,1)</code> 驱动所有关节，而是给每个周期性自由度（通常按身体部位或姿态通道）单独一条相位轴。走路时左腿 <code>φ_L≈0.0</code>、右腿 <code>φ_R≈0.5</code> 反相；手臂与同侧腿反相。全局相位只能表达「对称帧」，非对称步态（跛行、跑步的单脚腾空、四足的对角步）必须靠多条相位轴才能对齐。</p>
+        </div>
+
+        <div class="definition">
+            <h4>组合式姿态估计（Mixture 而非单点回归）</h4>
+            <p>姿态不是单个网络的一次回归，而是 <code>K</code> 份假设按系数加权求和，系数由特征决定、并且归一化（softmax）。好处是同一个相位点上可以保留多个「都可以」的姿态假设，网络不必被迫平均出模糊结果。</p>
+        </div>
+
+        <div class="definition">
+            <h4>数据库侧的生成式增强</h4>
+            <p>检索式方法的上限由数据库决定。LMP 用对抗训练把动画数据库「变大」：在潜码上加扰动再解码，得到与真实帧同流形但姿态新颖的样本，扩充后续检索/拟合可用的分布支撑。</p>
+        </div>
+
+        <p>三条都是论文层面的说法。下面的代码取证会告诉你：第一条在 2022 侧有直接实现证据，第二条需要修正措辞，第三条完全成立。</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 760 380" role="img" aria-label="全局相位与局部相位对照">
+                <rect x="8" y="8" width="360" height="360" rx="10" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="188" y="30" text-anchor="middle" font-size="14" fill="var(--text-strong)">全局一个 φ</text>
+                <circle cx="112" cy="150" r="52" fill="none" stroke="var(--border)" stroke-width="2"/>
+                <line x1="112" y1="150" x2="148" y2="114" stroke="var(--primary)" stroke-width="3"/>
+                <circle cx="148" cy="114" r="5" fill="var(--primary)"/>
+                <text x="112" y="222" text-anchor="middle" font-size="12" fill="var(--text-muted)">φ = 0.875</text>
+                <path d="M172 150 H 250" stroke="var(--text-muted)" stroke-width="2" fill="none"/>
+                <g fill="none" stroke="var(--text-muted)" stroke-width="2">
+                    <path d="M250 92 V 208"/>
+                </g>
+                <g font-size="12" fill="var(--text-strong)">
+                    <circle cx="266" cy="98" r="7" fill="var(--primary)"/>
+                    <text x="282" y="102">LeftFoot</text>
+                    <circle cx="266" cy="134" r="7" fill="var(--primary)"/>
+                    <text x="282" y="138">RightFoot</text>
+                    <circle cx="266" cy="170" r="7" fill="var(--primary)"/>
+                    <text x="282" y="174">LeftHand</text>
+                    <circle cx="266" cy="206" r="7" fill="var(--primary)"/>
+                    <text x="282" y="210">RightHand</text>
+                </g>
+                <text x="188" y="256" text-anchor="middle" font-size="12" fill="var(--text-muted)">一条时间轴 → 所有部位同时到达</text>
+                <text x="188" y="278" text-anchor="middle" font-size="12" fill="var(--danger)">非对称步态：只能靠帧本身硬掰</text>
+                <text x="188" y="330" text-anchor="middle" font-size="12" fill="var(--text-muted)">PFNN：phase += speed * dt</text>
+
+                <rect x="392" y="8" width="360" height="360" rx="10" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="572" y="30" text-anchor="middle" font-size="14" fill="var(--text-strong)">每部位一条相位轴</text>
+                <g>
+                    <circle cx="452" cy="106" r="30" fill="none" stroke="var(--border)" stroke-width="2"/>
+                    <line x1="452" y1="106" x2="452" y2="76" stroke="var(--primary)" stroke-width="3"/>
+                    <text x="452" y="152" text-anchor="middle" font-size="12" fill="var(--text-strong)">左腿 φ=0.00</text>
+
+                    <circle cx="546" cy="106" r="30" fill="none" stroke="var(--border)" stroke-width="2"/>
+                    <line x1="546" y1="106" x2="546" y2="136" stroke="var(--callout-tip-bar)" stroke-width="3"/>
+                    <text x="546" y="152" text-anchor="middle" font-size="12" fill="var(--text-strong)">右腿 φ=0.50</text>
+
+                    <circle cx="646" cy="106" r="30" fill="none" stroke="var(--border)" stroke-width="2"/>
+                    <line x1="646" y1="106" x2="616" y2="106" stroke="var(--danger)" stroke-width="3"/>
+                    <text x="646" y="152" text-anchor="middle" font-size="12" fill="var(--text-strong)">左臂 φ=0.25</text>
+                </g>
+                <g font-size="12" fill="var(--text-muted)">
+                    <text x="572" y="196" text-anchor="middle">走路的一个瞬间：三条轴指向不同角度</text>
+                    <text x="572" y="222" text-anchor="middle">同一条腿的摆动相 / 支撑相由自己的轴判定</text>
+                </g>
+                <g stroke="var(--border)" stroke-width="1.5" fill="none">
+                    <path d="M422 252 H 722"/>
+                    <path d="M422 252 V 330"/>
+                </g>
+                <path d="M432 320 L 700 262" stroke="var(--primary)" stroke-width="2.5" fill="none"/>
+                <path d="M432 320 L 700 292" stroke="var(--callout-tip-bar)" stroke-width="2.5" stroke-dasharray="6 4" fill="none"/>
+                <text x="586" y="348" text-anchor="middle" font-size="12" fill="var(--text-strong)">横轴：时间；纵轴：某部位的相位（两条不同步的腿）</text>
+            </svg>
+            <figcaption>图 1：全局相位与局部相位。左：一条 <code>φ</code> 轴同时决定所有部位，非对称性只能塞进姿态里；右：每个部位自己的相位轴，走路时左右腿天然反相，节奏与姿态的对应关系可以逐部位成立。</figcaption>
+        </figure>
+
+        <h2>二、LMP 的三件事，逐个到 2020 代码里核</h2>
+
+        <p>2020 的训练侧在 <code>SIGGRAPH_2020/DeepLearning/Models/ExpertModel/</code>，一共七个文件：<code>main.py</code>（配置）、<code>MainNN.py</code>（组装）、<code>ComponentNN.py</code>（一个组件网络）、<code>ExpertWeights.py</code>（专家参数）、<code>AdamW.py</code> / <code>AdamWParameter.py</code>（优化器）、<code>Utils.py</code>。先看配置，因为「局部」这两个字全在特征切分里。</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2020/DeepLearning/Models/ExpertModel/main.py（节选，13-31 行）
+expert_components = [
+    1,                                  # comp0：只有 1 个专家，退化成普通 MLP
+    8                                   # comp1：8 个专家
+]
+
+act_components = [
+    [tf.nn.elu, tf.nn.elu, tf.nn.softmax],   # comp0 末层是 softmax -&gt; 输出混合权重
+    [tf.nn.elu, tf.nn.elu, 0]                # comp1 末层线性（0 = 不加激活）
+]
+
+input_components = [
+    [(469 + i) for i in range(104)],     # comp0 只读第 469..572 维
+    [(i) for i in range(469)]            # comp1 读第 0..468 维
+]</code></pre>
+
+        <p>两个组件、两套互不相同的输入特征子集、两组隐藏层宽度（<code>dim_components</code> = <code>[128,128]</code> 与 <code>[512,512]</code>，见 <code>main.py:37-40</code>）。第一个组件是个 1 专家的普通网络，它唯一的职责就是把 104 维特征压成 <code>K=8</code> 个 softmax 系数；第二个组件才是被这 8 个系数调制出来的姿态网络。</p>
+
+        <p>这就是「局部」的实现形态——<b>不是给每个关节一个显式 <code>φ</code>，而是把「决定用哪些专家」的那部分特征单独切成一个子集，让路由只看这一小子集</b>。哪些维度装的是相位、哪些装的是 gait，需要 <code>dataset/Input.txt</code> 的通道定义才能确定，本轮没有读到那份特征清单，所以我不把「104 维 = 局部相位」写成结论；能写成结论的是这个结构允许你只喂相位相关特征做路由。</p>
+
+        <p>2022 侧对「局部相位」给出了直接得多的一线证据：<code>PhaseModule.cs</code> 里相位不是标量字段，而是<b>按 <code>Functions</code> 数组一条一条存的</b>，每个 function 自带 <code>PhaseVectors</code>（相位 + 模长）。</p>
+
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2022/Unity/Assets/Scripts/Animation/Modules/PhaseModule.cs（节选，183-208 行）
+public float[] GetPhases(float timestamp, bool mirrored) {
+    return Compute();
+    float[] Compute() {
+        float[] values = new float[Functions.Length];   // 每个通道一条相位：局部相位
+        for (int i = 0; i &lt; Functions.Length; i++)
+            values[i] = GetPhase(i, timestamp, mirrored);
+        return values;
+    }
+}
+
+public float GetPhase(int function, float timestamp, bool mirrored) {
+    ...
+    return Mathf.Repeat(
+        (float)(mirrored ? Functions[function].GetSymmetricFunction()
+                         : Functions[function]).GetPhase(...) -
+        Utility.SignedPhaseUpdate(...), 1f);
+}</code></pre>
+
+        <p>注意两件事：其一，<code>GetPhase</code> 的返回永远被 <code>Mathf.Repeat(..., 1f)</code> 折回 <code>[0,1)</code>（第 202 行），所以「相位越界」这类错误在结构上不可能发生；其二，镜像走 <code>GetSymmetricFunction()</code>，左右对称数据靠换函数指针而不是换符号——这是第 12 章特征工程会反复用到的手法。文件第 10 行还有个 <code>MaxIterations = 10</code>，配合第 83 行的 <code>f.PhaseVectors.Magnitudes().Max()</code>，说明每个通道的相位是被拟合出来的一条周期向量序列，而不是查表。</p>
+
+        <h3>第二件事：姿态到底是「谁的」加权组合</h3>
+
+        <p>这里必须修正措辞。加权发生在<b>网络参数</b>上，不是检索到的姿态帧上。<code>MainNN.build_model</code> 把上一个组件的输出当成下一个组件的混合权重，一路传下去：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2020/DeepLearning/Models/ExpertModel/MainNN.py（节选，92-108 行）
+weight_blend = tf.ones((self.expert_components[0], self.batch_size), dtype=tf.float32)
+comp_first   = ComponentNN(self.rng, tf.gather(self.nn_X, self.input_components[0], axis=1),
+                           self.expert_components[0], ..., weight_blend, ..., 'comp0', True)
+weight_blend = tf.transpose(comp_first.output)          # 门控输出 -&gt; 混合权重
+...
+comp_final   = ComponentNN(self.rng, tf.gather(self.nn_X, self.input_components[-1], axis=1),
+                           self.expert_components[-1], ..., weight_blend, ..., 'compN', True)
+self.loss    = tf.reduce_mean(tf.square(self.nn_Y - comp_final.output))</code></pre>
+
+        <p><code>ComponentNN</code> 的每一层不是一个权重矩阵，而是 <code>num_experts</code> 份权重矩阵（<code>ComponentNN.py:51-57</code>），前向时先按混合权重把它们合成<b>一个</b>批相关的权重，再做矩阵乘：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2020/DeepLearning/Models/ExpertModel/ComponentNN.py（节选，59-69 行）
+def buildNN(self, weight_blend, FiLM):
+    H = tf.expand_dims(self.input, -1)              # ?*in -&gt; ?*in*1
+    for i in range(self.num_layers - 1):
+        w = self.experts[i].get_NNweight(weight_blend, self.batchSize)
+        b = self.experts[i].get_NNbias(weight_blend, self.batchSize)
+        if self.useBias:
+            H = tf.matmul(w, H) + b                 # ?*out*in mul ?*in*1 + ?*out*1
+        ...
+    H = tf.nn.dropout(H, keep_prob=self.keep_prob)</code></pre>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2020/DeepLearning/Models/ExpertModel/ExpertWeights.py（节选，40-53 行）
+def get_NNweight(self, controlweights, batch_size):
+    a = tf.expand_dims(self.alpha, 1)                           # 4*out*in -&gt; 4*1*out*in
+    a = tf.tile(a, [1, batch_size, 1, 1])                       # -&gt; 4*?*out*in
+    w = tf.expand_dims(tf.expand_dims(controlweights, -1), -1)  # 4*? -&gt; 4*?*1*1
+    r = w * a
+    return tf.reduce_sum(r, axis=0)                             # ?*out*in：K 份权重相加
+# 注释里的 4 就是专家数（本仓库配置为 8）；beta 初始化为 0（ExpertWeights.py:38）</code></pre>
+
+        <div class="callout callout-info">
+            <strong>证实了什么、证伪了什么</strong>
+            <p><b>①局部相位：部分证实。</b>2022 的 <code>PhaseModule.cs</code> 直接以「每通道一条相位」存储；2020 侧只能证实路由只吃 104 维特征子集，不能证实那 104 维就是相位通道（缺特征清单）。</p>
+            <p><b>②组合式姿态估计：机制成立、措辞需改。</b>加权对象是 <code>K=8</code> 份<b>专家参数</b>而非检索到的姿态候选；由于最后一层是线性（<code>act_components[1][2] == 0</code>）且系数来自 softmax，输出在数学上确实等于 <code>Σₖ cₖ · Expertₖ(m)</code>，即 8 个姿态假设的凸组合。但这三个 py 文件里<b>没有任何数据库检索代码</b>，所以「Top-K 帧加权平均」这个说法不该照抄。</p>
+            <p><b>③GAN 生成/增强：完全证实</b>，见下一小节。</p>
+        </div>
+
+        <p>2022 的 <code>GNN/Network.py</code> 把同一件事写得更直白，注释就叫 Output-Blended MoE Layer——混合发生在<b>输出</b>侧，与 2020 的「混合权重再乘进 matmul」是等价的两种写法，但读起来清楚得多：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/GNN/Network.py（节选，71-86 行）
+class ExpertLinear(torch.nn.Module):        # 71 行注释原文：Output-Blended MoE Layer
+    def forward(self, x, weights):
+        y = torch.zeros((x.shape[0], self.output_dim), device=x.device, requires_grad=True)
+        for i in range(self.experts):
+            y = y + weights[:, i].unsqueeze(1) * (x.matmul(self.W[i, :, :]) + self.b[i, :, :])
+        return y</code></pre>
+
+        <p>门控在同一个文件的 <code>G1/G2/G3</code>（第 24-26 行）里，末层过 <code>F.softmax(g, dim=1)</code>（第 53 行）得到 <code>w</code>，然后 <code>E1/E2/E3</code> 三层全部由 <code>w</code> 调制；<code>forward</code> 同时返回 <code>(预测值, 专家权重 w)</code>（第 69 行），导出的 ONNX 输出名就是 <code>['Y', 'W']</code>（第 177-178 行）——<b>运行时能拿到那 8 个系数</b>，这一点在后面画路由诊断时会用到。</p>
+
+        <h3>第三件事：数据库是被生成出来的</h3>
+
+        <p>生成侧在 <code>SIGGRAPH_2020/DeepLearning/Models/GenerativeModel/</code>。<code>train.py</code> 是一份货真价实的对抗训练脚本：生成器是 <code>ControlNetAutoEncoder</code>，判别器是 <code>DiscriminatorConless</code>，损失是 <code>L1 + gan·BCE</code>：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2020/DeepLearning/Models/GenerativeModel/train.py（节选，190-207 行）
+l_loss = l1_weight * criterion(outputs, labels)
+generator_loss_gan = gan_weight * cross_entropy_loss(dis_net(outputs, device), valid)
+g_loss = l_loss + generator_loss_gan
+...
+real_loss = cross_entropy_loss(dis_net(labels, device), valid)
+fake_loss = cross_entropy_loss(dis_net(outputs.detach(), device), fake)
+d_loss = 0.5 * gan_weight * (real_loss + fake_loss)</code></pre>
+
+        <p>权重在这里：默认 <code>gan_weight=0.1</code>、<code>l1_weight=1.0</code>（<code>train.py:65-66</code>），也就是重建项主导、对抗项只做轻微分布修饰。<code>DiscriminatorConless.forward(x)</code> 只吃生成结果、不吃条件（<code>model/discriminator.py:69</code>），是个无条件判别器——它判断「这帧像不像动捕帧」，不判断「这帧像不像给定条件的对应帧」。</p>
+
+        <p>真正服务于「扩库」的是生成器前向里那段潜码扰动：</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2020/DeepLearning/Models/GenerativeModel/model/network.py（节选，72-98 行）
+def forward(self, x, device, noise=None, latent=False, std=None, factor=1.0):
+    ...
+    h = self.dropout2(x)                       # 潜码（瓶颈 = n_channels*time_range/2，第 55 行）
+    if (noise is None) or (noise == -1):
+        x = h
+    else:
+        torch.manual_seed(noise)
+        noise = torch.from_numpy(rd.normal(loc=0, scale=std)).to(torch.float32)
+        x = h + noise * factor                 # 潜空间加高斯扰动 -&gt; 可复现地"造新帧"
+    x = self.ln3(x)
+    x = self.nl3(x)
+    y = self.ln4(x)
+    if latent:
+        return y, h.detach().cpu().numpy()</code></pre>
+
+        <p>三个可调旋钮：<code>std</code>（扰动幅度，来自外部统计）、<code>factor</code>（整体缩放）、<code>noise</code>（当随机种子用，所以样本可复现）。潜码的均值与标准差在每个 checkpoint 时被存成 <code>CP_latent_mean_*.npy</code> / <code>CP_latent_std_*.npy</code>（<code>train.py:241-244</code>），供之后采样时指定 <code>std</code>。同一个文件里还有个 <code>ControlNetVAE</code>（第 103-136 行，带 <code>reparameterize</code>），那是 VAE 分支，<b>不是</b>本章说的 GAN，训练脚本默认走的也不是它。</p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart LR
+    F[特征子集 104 维] --> G[门控网络 comp0 1 专家]
+    G --> S[softmax 得 8 个系数]
+    M[主特征 469 维] --> E1[ExpertLinear E1]
+    M --> E2[ExpertLinear E2]
+    M --> E3[ExpertLinear E3]
+    S --> E1
+    S --> E2
+    S --> E3
+    E1 --> E2
+    E2 --> E3
+    E3 --> P[姿态输出 Y]
+    E3 --> W[专家权重 W]
+    A[动捕数据库] --> AE[ControlNetAutoEncoder]
+    AE -->|潜码加噪| P2[生成帧]
+    P2 --> D[DiscriminatorConless]
+    A --> D
+            </div>
+            <figcaption>图 2：2020 训练侧的两条流水线。上路是「门控 → 8 个专家 → 凸组合出姿态」，导出时连 <code>W</code>（8 个系数）一起给运行时；下路是对抗增强的数据库侧，生成帧与真实帧一起被无条件判别器打分。</figcaption>
+        </figure>
+
+        <div class="callout callout-tip">
+            <strong>什么时候该用这套结构</strong>
+            <p>当你的数据里有<b>同一条件下多种合理姿态</b>（同相位、同速度的走路有几种步态风格）时，单网络回归会平均出一个四不像，而 K 个专家的凸组合让梯度去选边。反过来，如果你的条件已经足够唯一地决定姿态（比如只有走路），8 个专家就是 8 倍参数和 8 倍导出文件，收益接近零——2020 那份 <code>main.py</code> 里门控只有 128×128、姿态网络 512×512（<code>dim_components</code>），本身就说明作者给路由的容量很小：路由不该是个大网络。</p>
+        </div>
+        <h2>三、相位升格为状态：NDO 的说法与本地现实</h2>
+
+        <p>2022 那一支（论文里叫 Neural Dynamics Optimizer，NDO）的核心不是某个网络，而是一个<b>约定</b>：相位是一个独立的状态变量，它有速度、有惯性、会被外部控制量吸引，而不是被控制量直接写死。你给一条路径和一条速度曲线，相位自己跟上——中间允许滞后，允许超调，允许在障碍前减速。</p>
+
+        <div class="callout callout-danger">
+            <strong>本地仓库里没有 NDO 的实现</strong>
+            <p>我在 <code>SIGGRAPH_2022/Unity/Assets</code> 与 <code>SIGGRAPH_2020/Unity/Assets/Scripts</code> 全量搜索 <code>NeuralDynamics</code> / <code>NeuralDynamicsOptimizer</code>，<b>零命中</b>。旧教程提到的 <code>Components/NeuralDynamicsOptimizer.cs</code> 以及它里面「速度 / 脚部滑步 / 控制对齐」三类代价权重，在本地代码里找不到对应文件，因此本章不引用它的任何变量名或数值。真实存在的是：<code>Scripts/Animation/Modules/PhaseModule.cs</code>、<code>Modules/DeepPhaseModule.cs</code>、<code>Projects/DeepPhase/{Demos,PhaseExtraction}/*.cs</code>，以及一个和相位无关的通用差分进化示例 <code>Examples/Optimization/Example_Optimization.cs</code>（用 <code>LibOptimization.Optimization.clsOptDE</code>，第 14、26 行）。</p>
+        </div>
+
+        <p>所以 NDO 在本仓库里只能以「数据结构 + 特征约定」的形式被看到：<code>PhaseModule.cs</code> 为每个通道存一条相位序列（上面那段 <code>GetPhases</code>），<code>Functions.Length</code> 决定这条序列有多宽。至于吸引项怎么算，仓库把它留给使用者——也就正好是我们自己要写的几行。下面这张图和这段脚本，是把「吸引」讲清楚的自制示意，<b>不属于仓库文件</b>。</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 760 330" role="img" aria-label="相位轨迹被控制量吸引">
+                <rect x="52" y="26" width="660" height="240" fill="none" stroke="var(--border)" stroke-width="2"/>
+                <g stroke="var(--border)" stroke-width="1" stroke-dasharray="4 4">
+                    <line x1="52" y1="86" x2="712" y2="86"/>
+                    <line x1="52" y1="146" x2="712" y2="146"/>
+                    <line x1="52" y1="206" x2="712" y2="206"/>
+                </g>
+                <text x="44" y="30" text-anchor="end" font-size="12" fill="var(--text-muted)">1.0</text>
+                <text x="44" y="266" text-anchor="end" font-size="12" fill="var(--text-muted)">0.0</text>
+                <text x="18" y="150" font-size="12" fill="var(--text-strong)" transform="rotate(-90 18 150)" text-anchor="middle">相位（折回 [0,1)）</text>
+                <text x="380" y="300" text-anchor="middle" font-size="12" fill="var(--text-strong)">时间 →</text>
+                <polyline points="52,260 200,200 340,140 480,80 620,40 712,26"
+                          fill="none" stroke="var(--text-muted)" stroke-width="2.5" stroke-dasharray="8 5"/>
+                <polyline points="52,262 160,236 300,190 430,148 470,120 560,96 660,60 712,44"
+                          fill="none" stroke="var(--primary)" stroke-width="3"/>
+                <g stroke="var(--callout-tip-bar)" stroke-width="2" fill="none">
+                    <path d="M120 246 q 14 -8 26 -14"/>
+                    <path d="M330 168 q 12 -8 22 -14"/>
+                </g>
+                <circle cx="133" cy="240" r="5" fill="var(--callout-tip-bar)"/>
+                <circle cx="341" cy="162" r="5" fill="var(--callout-tip-bar)"/>
+                <path d="M470 120 V 80" stroke="var(--danger)" stroke-width="2"/>
+                <polygon points="470,80 466,92 474,92" fill="var(--danger)"/>
+                <text x="482" y="106" font-size="12" fill="var(--danger)">误差 e = φ* − φ：弹簧把它拉回去</text>
+                <text x="596" y="34" font-size="12" fill="var(--text-muted)">虚线：控制输入希望的相位轨迹</text>
+                <text x="614" y="72" font-size="12" fill="var(--primary)">实线：相位自己的轨迹（可滞后）</text>
+                <text x="60" y="48" font-size="12" fill="var(--badge-basic-fg)">起步步态里相位落后于速度指令，属正常</text>
+            </svg>
+            <figcaption>图 3：相位作为被吸引的状态。期望轨迹（虚线）由控制输入积分得到，实际相位（实线）是一条有速度的轨迹，误差 <code>e</code> 通过弹簧项拉回；刚度过大时实线会退化成虚线，自然减速就没了。</figcaption>
+        </figure>
+
+        <div class="details">
+            <details>
+                <summary>本教程编写的相位吸引子示意脚本（不是仓库文件）</summary>
+                <div class="details-content">
+                    <p>把「路径 / 速度曲线 → 期望相位 → 相位被吸引」写成最小可跑的三段式，用来体会刚度这一旋钮的效果。它对应的是论文语义，不能拿去和仓库文件比对。</p>
+<pre><code class="language-python"># 本教程编写，不是仓库文件：相位被外部控制量吸引的最小示意
+import numpy as np
+
+def desired_phase(path, speed, dt=1.0 / 60.0):
+    arclen = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+    distance = np.cumsum(speed * dt)                  # 控制器希望走了多远
+    return np.interp(distance, arclen, arclen / arclen[-1]) % 1.0   # 沿路径的进度折回 [0,1)
+
+def attract(phase, target, velocity, stiffness=40.0, damping=6.0, dt=1.0 / 60.0):
+    error = (target - phase + 0.5) % 1.0 - 0.5        # 圆上有向最短差，别用裸减法
+    velocity += (stiffness * error - damping * velocity) * dt
+    return (phase + velocity * dt) % 1.0, velocity</code></pre>
+                    <p>两个细节值得盯住：<code>error</code> 必须做 <code>(x + 0.5) % 1.0 - 0.5</code> 的回绕，否则相位跨 0 时弹簧会朝反方向猛拉；<code>damping</code> 项是「自然减速」的来源，把它调成 0 或把 <code>stiffness</code> 调到很大，轨迹会变成对期望的硬跟，起步与转向时的动感第一时间消失。</p>
+                </div>
+            </details>
+        </div>
+
+        <p>控制量的上游是第 03 章的样条层：路径与速度曲线要先从离散关键点变成可采样的连续曲线，才有「沿路径的进度」这个东西。Python 侧对应的是 <code>Math/Spline.py</code> 里那个返回整条变换序列的函数——旧稿记录的 <code>71-75</code> 行经复查正确：</p>
+
+<pre><code class="language-python"># 文件：ai4animation/Math/Spline.py（71-75 行，原文）
+def GetPointsOnSplineTransform(transforms, resolution):
+    return Transform.TR(
+        GetPointsOnSpline(Transform.GetPosition(transforms), resolution),
+        GetPointsOnSplineRotation(Transform.GetRotation(transforms), resolution),
+    )</code></pre>
+
+        <p>位置走 <code>_CatmullRom</code>（第 6-33 行，两端用 <code>Tensor.Concat</code> 复制首尾点做 padding），旋转不是直接插值四元数，而是插值 forward/up 轴再 <code>Rotation.Look</code> 重建（第 82-89 行）。为什么？因为 Catmull-Rom 作用在四元数分量上会破坏单位长度，作用在轴上再重新正交化则不会——这是第 03 章的结论在这里的第二次现身。</p>
+
+        <div class="sidebar-note">
+            <strong>「谁写 phase」的三种写法</strong>
+            <p>PFNN：控制器积分，<code>phase += speed * dt</code>，无惯性。本章示意：相位有自己的 <code>velocity</code>，被误差吸引，可滞后。第 10 章 DeepPhase：网络的<b>输入</b>里带相位通道，网络不再反推周期、只做残差修正。三者可叠加，但要知道叠加时谁是主、谁是从。</p>
+        </div>
+
+        <h3>这条相位序列是拟合出来的，不是查表出来的</h3>
+
+        <p><code>PhaseModule.cs</code> 里有几个读数可以拼出它的性质。第 10 行的 <code>MaxIterations = 10</code> 是一个迭代上限；第 30-34 行在 <code>ComputeSeries</code> 里对整段序列逐样本填 <code>instance.Phases[i]</code> 与 <code>instance.Amplitudes[i]</code>——相位与<b>幅度是成对存的两组数组</b>；第 81-84 行遍历所有 <code>Functions</code> 取 <code>f.PhaseVectors.Magnitudes().Max()</code> 作为归一化上界；第 104-108 行画图时把这条幅度直接用作线宽/不透明度（<code>UltiDraw.DrawLine(prevPos, newPos, UltiDraw.Cyan.Opacity(weight))</code>，其中 <code>weight</code> 来自 <code>GetAmplitude(...).Normalize(0f, max, 0f, 1f)</code>）。</p>
+
+        <p>合起来的含义：<b>每条局部相位轴带一个「这条轴有多可信」的标量</b>，编辑器里直接把它画成线条浓淡。这与 Python 版 <code>PeriodicAutoencoder.transform</code> 里 <code>sigmoid(amplitude)</code> 当半径的做法（第 133、150 行）是同一个概念的两种落地——一个是拟合残差意义下的强度，一个是网络输出的强度，都不是随便加的缩放系数。</p>
+
+        <div class="sidebar-note">
+            <strong>读这份 C# 的正确期待</strong>
+            <p>它做的是「从动作数据里把周期参数取出来，供特征导出用」，不是「运行时把相位吸引到控制目标」。把它当成 NDO 的证据会得出错误结论；真正的吸引动力学在本地不存在（见上面的红色框）。顺带一提，同一个模块的镜像路径写得很干净：第 194 行的 <code>GetPhase(int function, float timestamp, bool mirrored)</code> 用 <code>mirrored</code> 决定取 <code>GetSymmetricFunction()</code> 还是原函数（第 203 行），对称性靠换函数指针实现，数值上不需要任何取反或 <code>1 - φ</code> 的手写约定。Python 侧的对应物是 <code>Animation/MirrorModule.py</code>（本轮未读其实现，只确认文件存在，不引行号）。</p>
+        </div>
+
+        <h3>为什么「吸引」比「直接写 phase」稳</h3>
+
+        <p>把两种写法摆在一起看差别，这不是风格问题，是<b>可微性与可审计性</b>的问题。</p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>维度</th><th class="good">相位作为被吸引的状态</th><th class="bad">控制器直接写 <code>phase += speed * dt</code></th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>速度指令突变（急停）</td>
+                    <td>相位带着惯性收尾，多走一小段，符合动量直觉</td>
+                    <td>相位立刻停住，脚还在落地周期里，视觉上「刹车钉地」</td>
+                </tr>
+                <tr>
+                    <td>期望轨迹不可行（路径太短）</td>
+                    <td>误差项持续存在，可被上层代价吸收、可打印</td>
+                    <td>无误差概念，只能靠人为裁剪 <code>speed</code>，裁剪逻辑散落在控制器里</td>
+                </tr>
+                <tr>
+                    <td>多个目标争夺时间轴（转身的同时要迈步）</td>
+                    <td>每个目标给一个吸引项，权重即优先级，可整体优化</td>
+                    <td>只能串行写：<code>phase = ...</code> 后写覆盖前写，优先级靠代码顺序</td>
+                </tr>
+                <tr>
+                    <td>与姿态端的一致性</td>
+                    <td>相位误差是显式状态，可与姿态/接触代价一起进同一个优化</td>
+                    <td>相位无误差可言，姿态歪了也没有信号回传</td>
+                </tr>
+                <tr>
+                    <td>可调参数</td>
+                    <td>2 个：<code>stiffness</code> / <code>damping</code>，物理含义明确</td>
+                    <td>0 个：等于把全部手感写死在指令映射里</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>关键在最后一行之前的那一行：吸引式写法让「时间轴」进入代价函数。PFNN 那套里你优化的是控制输入，姿态是查表的下游；相位一旦可微，控制、姿态、接触就能同时在一个二阶目标里谈条件。<b>代价是它是个二阶系统</b>：需要维护 <code>velocity</code>，需要回绕处理误差（图 3 里的 <code>e</code>），需要在帧率不稳时做子步积分——这些正是第 15 章实时控制器要收的账。</p>
+
+        <div class="callout callout-warning">
+            <strong>不要把「吸引」实现成低通滤波</strong>
+            <p>把 <code>phase</code> 对 <code>target</code> 做一帧指数平滑，看起来效果接近，但它对<b>相位</b>做平滑而不对<b>相位速度</b>做动力学：跨 0 时一帧会从 0.99 拉回 0.01（一次巨大的假倒退），而且平滑常数随帧率变化。有阻尼的弹簧形式对帧率更宽容，因为它积分的是速度。示意脚本里的 <code>error = (target - phase + 0.5) % 1.0 - 0.5</code> 就是为了躲开这个坑。</p>
+        </div>
+
+        <h2>四、2022 的分工：GNN 管路由，PAE 管相位表示</h2>
+
+        <p>把 2022 侧的两个 PyTorch 文件放在一起看，数据流就清楚了，细节留到第 10 章：</p>
+
+        <div class="steps">
+            <div class="step"><strong>1. PAE 离线拟合周期表示。</strong><code>SIGGRAPH_2022/PyTorch/PAE/PAE.py</code> 的 <code>Model</code>（第 8 行）用两层 <code>Conv1d</code> 把一段信号压成 <code>embedding_channels</code> 个通道（默认 5），再从潜表示里同时抽出四元组 <code>(p, f, a, b)</code>。</div>
+            <div class="step"><strong>2. 相位是 <code>atan2</code> 出来的角度。</strong>每个 embedding 通道接一个 <code>nn.Linear(time_range, 2)</code>（第 26-28 行），得到的 2 维向量取 <code>atan2(v[1], v[0]) / 2π</code>（第 70-73 行）——两维表示一个周期，避免 0.99 与 0.01 在数值上打架。</div>
+            <div class="step"><strong>3. 重建走解析正弦。</strong><code>y = a * sin(2π(f * args + p)) + b</code>（第 83 行），频率与幅度由功率谱加权平均给出（<code>FFT</code>，第 35-50 行，注意第 18 行显式丢掉 DC 频率）。</div>
+            <div class="step"><strong>4. GNN 在线消费这些特征。</strong><code>SIGGRAPH_2022/PyTorch/GNN/Network.py</code> 把输入按 <code>gating_indices</code> / <code>main_indices</code> 切成两半（第 40、56 行），路由 softmax 出 8 个系数，三层 <code>ExpertLinear</code> 混合，导出 ONNX 时输出 <code>['Y', 'W']</code>。</div>
+        </div>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/PAE/PAE.py（节选，66-83 行）
+f, a, b = self.FFT(y, dim=2)              # 频率 / 幅度 / 偏置：功率谱加权平均
+p = torch.empty((y.shape[0], self.embedding_channels), dtype=torch.float32, device=y.device)
+for i in range(self.embedding_channels):
+    v = self.fc[i](y[:, i, :])            # 每个通道一个 2 维相位向量
+    p[:, i] = torch.atan2(v[:, 1], v[:, 0]) / self.tpi
+
+params = [p, f, a, b]                     # 四元组：相位 / 频率 / 幅度 / 偏置
+y = a * torch.sin(self.tpi * (f * self.args + p)) + b</code></pre>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>维度</th><th>SIGGRAPH 2020（LMP）</th><th>SIGGRAPH 2022（PAE + GNN）</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>相位的来源</td>
+                    <td class="good">数据侧特征子集 + 门控路由，语义隐含</td>
+                    <td class="good">显式拟合出 <code>(p, f, a, b)</code>，可解释、可外推</td>
+                </tr>
+                <tr>
+                    <td>组合式姿态</td>
+                    <td>混合<b>层权重</b>（<code>ExpertWeights.get_NNweight</code>）</td>
+                    <td>混合<b>层输出</b>（<code>ExpertLinear.forward</code>），等价但更好读</td>
+                </tr>
+                <tr>
+                    <td>数据库</td>
+                    <td class="bad">GAN 增强，但无条件判别器容易污染分布</td>
+                    <td>不做生成增强，改把周期参数训进网络</td>
+                </tr>
+                <tr>
+                    <td>框架</td>
+                    <td class="bad">TensorFlow 1.x（<code>tf.placeholder</code> / <code>compat.v1</code>）</td>
+                    <td>PyTorch + ONNX 导出，运行时可直接吃</td>
+                </tr>
+                <tr>
+                    <td>运行时可观测</td>
+                    <td>专家权重存在网络里，不外露</td>
+                    <td class="good">ONNX 第二输出 <code>W</code>，路由分布可在运行时画出来</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h3>顺带看一眼：两套训练配置其实是同一套思路</h3>
+
+        <p>相位表示换了、混合方式换了，但两侧对优化器的选择一模一样——<b>AdamW + 带重启的循环学习率，重启周期 10、倍增 2</b>。这不是巧合：专家混合的损失面有多个对称的极小值（把 8 个专家的编号整体置换，损失不变），恒定学习率很容易卡在某个分配上不动，周期性重启正好反复打散它。</p>
+
+<pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/GNN/Network.py（节选，115-146 行）
+epochs = 150; batch_size = 32; dropout = 0.3
+gating_hidden = 64; main_hidden = 1024; experts = 8      # 与 2020 的 K=8 一致
+learning_rate = 1e-4; weight_decay = 1e-4
+restart_period = 10; restart_mult = 2
+
+optimizer = adamw.AdamW(network.parameters(), lr=learning_rate, weight_decay=weight_decay)
+scheduler = cyclic_scheduler.CyclicLRWithRestarts(optimizer=optimizer, batch_size=batch_size,
+    epoch_size=sample_count, restart_period=restart_period, t_mult=restart_mult, policy="cosine")
+
+# 5-6 行：sys.path.append("../") 之后 import Library.AdamWR.adamw / cyclic_scheduler
+#         也就是说这套调度器在 2022 的 PyTorch 目录里是共享库，不是每个网络各写一份</code></pre>
+
+        <p>2020 的 TensorFlow 1.x 侧写的是同一组超参，只是把它塞进了一个自制的参数对象：<code>MainNN.py:76-83</code> 构造 <code>AdamWParameter(nEpochs=..., Te=10, Tmult=2, LR=..., weightDecay=..., batchSize=..., nBatches=...)</code>，再由 <code>MainNN.py:108</code> 的 <code>AdamOptimizer(learning_rate=self.nn_lr_c, wdc=self.nn_wd_c)</code> 消费，学习率本身是 placeholder，每个 batch 由外部按调度器喂进去。注意两处默认值并不一致：类签名里 <code>epoch=150</code>（<code>MainNN.py:31</code>），实际调用传 <code>epoch=70</code>（<code>ExpertModel/main.py:62</code>），而 2022 又是 150。抄配置时请以调用点为准。</p>
+
+        <p>还有一个工程差异值得学：2022 的读取是<b>按需从二进制文件切批</b>（<code>Network.py:158-159</code> 的 <code>utility.ReadBatchFromFile(InputFile, train_indices, input_dim)</code>），559 维、几十万帧的特征不需要整个进内存；2020 则是先把指针收集成 <code>np.array(utils.CollectPointers(...))</code>（<code>MainNN.py:44-45</code>），指针数组本身还要占 <code>size_data</code> 个 int64×2。数据量再上一个台阶时，这两种写法会决定你能不能开机训。</p>
+
+        <div class="callout callout-tip">
+            <strong>相位端可微之后，先别急着加网络</strong>
+            <p>如果你的目标是「让节奏更贴数据」，本章的证据支持一条更便宜的路：把 <code>(p, f, a)</code> 或 sin/cos 两维作为<b>特征</b>喂进去，而不是把相位做成网络的输出。2020/2022 两侧都选择了「相位属于输入侧、姿态属于输出侧」，这是被两代实现共同确认的方向。</p>
+        </div>
+
+        <h2>五、Python 版为什么没重写这些</h2>
+
+        <p>结论先摆出来：<b>可执行的 Python 版里没有 LMP 的等价实现</b>。我在 <code>E:\Projects\Study\AI4AnimationPy\ai4animation</code> 全量搜 <code>expert</code> / <code>mixture</code> / <code>gating</code> / <code>blend</code> / <code>discriminat</code> / <code>adversarial</code> / <code>GAN</code>，命中的只有 <code>Standalone/Camera.py</code> 里的 <code>LimitBlend</code>（相机角度平滑）和导出器里字面含 <code>generator</code> 的无关函数。也就是说：既没有专家混合的姿态估计，也没有 GAN 数据库增强。</p>
+
+        <p>思想留下的痕迹只有一处，而且留的是 2022 那一支：<code>ai4animation/AI/Models/PeriodicAutoencoder.py</code>。注意一个容易踩的小坑——文件里第 11 行的类名是 <code>Model</code>，不是 <code>PeriodicAutoencoder</code>，按旧稿的写法去 <code>from ... import PeriodicAutoencoder</code> 会失败。</p>
+
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/PeriodicAutoencoder.py（节选，115-150 行）
+def transform(self, phase, frequency, amplitude):
+    phase = F.normalize(phase.reshape(-1, self.Channels, 2), dim=-1, eps=1e-8)
+    phase = -torch.atan2(phase[..., 1], phase[..., 0]) / (2.0 * torch.pi)   # (B, C) 周期
+    frequency = F.softplus(frequency)          # 非负频率 (Hz)
+    amplitude = torch.sigmoid(amplitude)       # 幅度压到 [0, 1]
+    t = torch.linspace(-self.SequenceWindow / 2.0, self.SequenceWindow / 2.0,
+                       self.SequenceLength, device=phase.device).reshape(1, self.SequenceLength, 1)
+    sequence = phase.unsqueeze(1) + frequency.unsqueeze(1) * t          # (B, S, C)
+    angle = 2.0 * torch.pi * sequence
+    manifold = torch.stack([torch.cos(angle), -torch.sin(angle)], dim=-1)
+    manifold = amplitude.reshape(-1, 1, self.Channels, 1) * manifold    # 半径 = 周期强度
+    return manifold</code></pre>
+
+        <p>对照 2022 的 <code>PAE.py</code>：<code>atan2</code> 取相位、sin/cos 两维表示、每个通道独立一条相位轴，三件事都在。差别是频率与幅度不再用 FFT 求，而由两个 <code>LinearBlock</code> 预测再套 <code>softplus</code> / <code>sigmoid</code>（第 50-63 行）；多出来的是 <code>amplitude</code> 被当作<b>圆内半径</b>——单位圆上「周期明确」，圆心附近「没什么周期性」，这个几何解释比 2022 的硬幅度更利于混合。文件第 30-33 行还打印了采样窗口能分辨的最高频率（Nyquist），低于这个分辨率的慢周期会被混叠掉。</p>
+
+        <div class="tabs">
+            <div class="tab-buttons">
+                <button class="active">为什么 LMP 这一支没过来</button>
+                <button>那本章的代码还有用吗</button>
+            </div>
+            <div class="tab-content">
+                <p>Python 版换掉了 LMP 的两个前提。第一，它不做「检索数据库帧」这条路，也就不需要为检索提供路由；第二，它不训练 GAN，数据库就是导入的原始 BVH，扩库靠第 12 章的特征工程（镜像、平滑、噪声、power/shift 通道，见 <code>MotionModule.py:14-19</code> 的 <code>MAX_SMOOTHING</code> / <code>MIN_POWER</code> / <code>MAX_SHIFT</code> 常量）而不是靠生成。姿态多样性于是交给可微 FK 与码本匹配（第 11、14 章），专家混合没有留下动机。</p>
+            </div>
+            <div class="tab-content">
+                <p>有。两个文件仍然值得读：<code>ExpertWeights.get_NNweight</code> 是「用少量特征调制大网络」的最省实现的样本；<code>GNN/Network.py</code> 的 <code>(Y, W)</code> 双输出是运行时诊断路由的手术口。当你在 Python 版里遇到「同一条件多种合理输出」时，把它们俩抄成 PyTorch 的 <code>ExpertLinear</code>（只有 6 行）是成本最低的引入方式。</p>
+            </div>
+        </div>
+
+        <h2>六、把相位摆在圆上：混合、平均与差</h2>
+
+        <p>一旦相位变成多条独立的时间轴，立刻冒出一个新问题：<b>两条相位怎么平均？</b>这不是数学练习，检索式方法在相邻帧之间插值、混合两个风格、或者做镜像（第 12 章）时，每天都碰到它。算术平均是错的：<code>0.95</code> 与 <code>0.05</code> 的平均会得到 <code>0.5</code>，而正确的答案是 <code>0.0</code>——跨 0 的相位差必须沿圆走短弧。</p>
+
+        <div class="definition">
+            <h4>圆上差（signed circular difference）</h4>
+            <p><code>Δ = (b − a + 0.5) mod 1 − 0.5</code>，落在 <code>[-0.5, 0.5)</code>，符号告诉你短弧方向。2022 的运行时里就有这个原语：<code>PhaseModule.cs:204</code> 在算跨循环边界的相位时调用了 <code>Utility.SignedPhaseUpdate(...)</code>，再套一层 <code>Mathf.Repeat(..., 1f)</code>。它之所以存在，正是因为逐帧存的相位序列在每个循环结尾会跳回 0，不做回绕处理就会在每一圈产生一次假的一整圈误差。</p>
+        </div>
+
+        <div class="definition">
+            <h4>圆上平均（circular mean）</h4>
+            <p>把每个相位映成单位向量 <code>(cos 2πφ, sin 2πφ)</code>（注意是角度的两倍），向量求和后再取 <code>atan2</code> 反解角度。两个几乎重合的相位给出长向量，两个反相的相位互相抵消给出近零向量——这时「平均」本身失去意义，<b>向量长度（合向量的模）就是这批相位的一致性度量</b>。</p>
+        </div>
+
+        <div class="definition">
+            <h4>半径与角度分离</h4>
+            <p>相位向量并不总是单位长。2022 的 <code>PhaseModule.cs:83</code> 就在读 <code>f.PhaseVectors.Magnitudes()</code>：每条通道存的是「角度 + 模长」的向量序列，模长表征这一通道周期性有多强。Python 版把这个量做成显式的 <code>amplitude</code>，并且把它乘到单位圆上（<code>PeriodicAutoencoder.py:148-150</code>）：<code>stack([cos, -sin])</code> 得到方向，再乘 <code>sigmoid</code> 后的幅度得到半径。混合时请分别处理——<b>角度走圆插值，半径走线性插值</b>，反过来做会得到一条穿过圆心的轨迹，视觉上表现为相位「短暂失去周期感」。</p>
+        </div>
+
+        <div class="details">
+            <details>
+                <summary>本教程编写的相位圆算术脚本（不是仓库文件）</summary>
+                <div class="details-content">
+<pre><code class="language-python"># 本教程编写，不是仓库文件：局部相位的平均、混合与一致性度量
+import numpy as np
+
+def to_unit(phi):                       # phi: (..., ) in [0,1) -&gt; (cos, sin)
+    a = 2.0 * np.pi * np.asarray(phi)
+    return np.stack([np.cos(a), np.sin(a)], axis=-1)
+
+def circular_mean(phi, weights=None):
+    v = to_unit(phi)
+    if weights is not None:
+        v = v * np.asarray(weights).reshape(-1, 1)
+    s = v.sum(axis=-2)
+    phi_bar = np.arctan2(s[..., 1], s[..., 0]) / (2.0 * np.pi) % 1.0
+    coherence = np.linalg.norm(s, axis=-1) / max(np.sum(weights) if weights is not None else len(phi), 1e-8)
+    return phi_bar, coherence            # coherence -&gt; 0 表示这批相位根本不该平均
+
+def signed_diff(a, b):
+    return (np.asarray(b) - np.asarray(a) + 0.5) % 1.0 - 0.5
+
+def blend(a, b, t):                      # 圆上插值：沿短弧走 t
+    return (np.asarray(a) + signed_diff(a, b) * np.asarray(t)) % 1.0</code></pre>
+                    <p><code>coherence</code> 这个返回值是本章最实用的一个诊断量：走路数据里左腿各帧的相位一致性接近 1，而把「走路」和「转身」混在一批里算，一致性会掉到 0.3 以下——此时任何基于平均相位的插值都不可信，问题在上游的批构造而不是插值函数。</p>
+                </div>
+            </details>
+        </div>
+
+        <h3>相位与接触必须一起读</h3>
+
+        <p>有了多条相位轴之后，最常见的误用是「只看相位判断支撑相/摆动相」。相位是从数据里拟合出来的周期参数，它不知道地面在哪。接触侧的判据在 Python 里非常直白：<code>ContactModule.py:107-119</code> 用 <code>velocities &lt; (self.VelocityThresholds * scales)</code> 给每根骨骼一个接触布尔，<code>121-131</code> 用高度阈值给 <code>Grounded</code>，两者都带一个 <code>Proportional</code> 开关按腿长缩放（同一阈值可以直接用于四足）。把 <code>blend()</code> 出来的相位和这两列对撞，脚滑会变成可测量的量：<b>接触为真但足部速度不为零的帧数</b>。</p>
+
+        <p>2022 的 Unity Modules 目录里同样有 <code>ContactModule.cs</code>，与 <code>PhaseModule.cs</code>、<code>StyleCodeModule.cs</code>、<code>CylinderMapModule.cs</code> 等平级（本轮只做了目录列举，未读实现，故不引行号）。也就是说「相位通道」与「接触通道」在 2022 是两套并列的特征模块，网络输入里同时带着它们；谁也不负责校验谁。</p>
+
+        <div class="sidebar-note">
+            <strong>2020 数据侧也有一个相位序列文件</strong>
+            <p>目录列举显示 <code>SIGGRAPH_2020/Unity/Assets/Scripts/Animation/Series/PhaseSeries.cs</code> 存在，与 2020 的 <code>Scripts/DataProcessing/Modules/PhaseModule.cs</code> 配套（这两条路径都不是旧稿写的 <code>AssetPipeline/</code>）。本轮没有读它的实现，因此只把它标为「2020 运行时里相位序列的容器」，具体字段请自行核对。</p>
+        </div>
+
+        <h2>七、排查相位问题的顺序</h2>
+
+        <p>相位类 bug 的共同点是<b>不崩</b>。按下面顺序走，通常十几分钟能把责任定位到某一侧。</p>
+
+        <div class="steps">
+            <div class="step"><strong>1. 先确认列索引，再确认数值。</strong>打印训练侧的 <code>gating_indices</code> / <code>main_indices</code> 个数之和，和 <code>InputNormalization.txt</code> 的列数对齐（<code>GNN/Network.py:18-19</code> 只在不等时 print，不 assert）。这一步排除掉一半的「姿态缓慢跑偏」。</div>
+            <div class="step"><strong>2. 看路由分布 <code>W</code>，不要先看姿态。</strong>2022 的 ONNX 把 <code>W</code> 作为第二输出导出。若 8 个系数长期被一个独占，门控已经退化，此时任何相位端的调整都没有意义；若 <code>W</code> 在两个专家间高频抖动（每帧换主），你会看到姿态在每个瞬间跳——症状像脚滑，根源是路由。</div>
+            <div class="step"><strong>3. 单独画一条局部相位轨迹。</strong>按通道取 <code>GetPhases</code>（2022）或 <code>M[:, :, 0] / M[:, :, 1]</code>（Python 版 <code>PeriodicAutoencoder</code> 的 <code>manifold</code> 两维）反解 <code>atan2</code>。检查两点：是否单调推进（抖动意味着频率估计被噪声带跑）、循环边界处有没有跳一整圈（回绕没做，见 <code>Utility.SignedPhaseUpdate</code>）。</div>
+            <div class="step"><strong>4. 对撞接触标签。</strong>接触为真的帧上量足部速度；把滑步帧的相位值抄下来，看它们在圆上是否集中在某一段。集中在一段意味着该相位区间的姿态数据不足或专家配比失衡，而不是全局学坏了。</div>
+            <div class="step"><strong>5. 最后才调刚度。</strong>只有前四步干净、轨迹仍恒定滞后时，<code>stiffness</code> / <code>damping</code> 才是有效旋钮。顺序反过来你会用参数掩盖数据问题，之后再也没法复现。</div>
+        </div>
+
+        <div class="callout callout-tip">
+            <strong>一个便宜的回归检查</strong>
+            <p>把 <code>GetPhases</code> 返回的数组对时间做差分，合法结果应当近似常数（每个通道的固有频率）且绝对值远小于 0.5。任何一次接近 0.5 的尖刺都是一次回绕遗漏——它出现在循环边界，所以只在数据首尾相接处出现，测试时记得跨过 <code>timestamp = 0</code> 采一段。</p>
+        </div>
+
+        <h2>八、这套结构什么时候翻车</h2>
+
+        <h3>1. 局部相位一多，特征维度爆炸，而对不上只 print 一句警告</h3>
+        <p>2020 的输入是 <code>469 + 104 = 573</code> 维（<code>ExpertModel/main.py:28-31</code>），2022 是 <code>429 + 130 = 559</code> 维（<code>GNN/Network.py:99-100</code>）。每加一条局部相位轴，你要多喂它的 sin/cos 两维，有时还加幅度，主特征与门控特征同时变宽。更麻烦的是 <code>GNN/Network.py:18-19</code>：当 <code>gating_indices + main_indices</code> 的个数和 <code>input_norm</code> 列数不一致时，它<b>只打印一行 Warning 就继续训练</b>。维度对不上不会失败，只会让归一化数组与特征错位，训练照样收敛到一坨没用的东西。</p>
+
+        <h3>2. 相位与姿态脱节时不报错，只脚滑</h3>
+        <p><code>PhaseModule.cs:202</code> 把相位永远 <code>Mathf.Repeat(..., 1.0)</code> 折回合法区间，于是「相位非法」这个错误类别在运行时不存在。姿态错了，时间轴照样光鲜。诊断要从别处取：<code>GNN</code> 导出的 <code>W</code>（<code>Network.py:177-178</code>）如果长期被一个专家独占，说明路由已经退化成单网络；Python 侧要拿接触标签自己验——<code>ContactModule.py:107-119</code> 的 <code>GetContacts</code> 就是「骨速低于阈值即视为接触」，把它和生成姿态的足部速度对撞，滑步会直接表现为接触帧上的非零速度。这个检查在 2020/2022 的 py 文件里都没有。</p>
+
+        <h3>3. NDO 吸引刚度调大，相位「硬跟」，动感第一时间没了</h3>
+        <p>示意脚本里 <code>stiffness</code> 从 40 拉到 400，实线立刻贴上虚线：起步不再有相位滞后、转向不再有overshoot、减速不再有惯性尾巴。反过来 <code>damping</code> 太小会持续振荡，脚步踩在不稳定的相位上。判据很朴素：把期望轨迹与实际轨迹画在一张图上（图 3 那两条线），<b>起步阶段允许肉眼可见的滞后，稳态阶段滞后应压到接近零</b>；如果稳态还有恒定滞后，那是阻尼不足而不是刚度不足。</p>
+
+        <h3>4. GAN 增强污染检索库</h3>
+        <p>三个具体机制在代码里都能看到。<code>DiscriminatorConless.forward(x)</code>（<code>discriminator.py:69</code>）不吃条件，所以「像动捕帧」和「属于这个条件」被分开了——生成帧可以整体上很真却配错相位。<code>train.py:35-37</code> 把 <code>'output'</code> 也指向 <code>Input.txt</code> 的前 221 通道，即默认配置里训练目标是特征本身而不是姿态，照抄配置会训出一个「重建特征的自编码器」而被当成数据增强用。潜码扰动的 <code>std</code> 来自外部统计再乘 <code>factor</code>（<code>network.py:86-90</code>），<code>factor</code> 稍大就把样本推出流形，一旦写回数据库，后续所有按最近邻检索的结果都会被这些帧吸走。建议：生成样本<b>只用于训练判别/回归，不进入检索库</b>；若必须入库，按 <code>W</code>（路由分布）与接触标签双条件筛一遍。</p>
+
+        <h3>5. 运行时与训练时的相位轴不一致</h3>
+        <p>2022 的 Modules 目录里<b>同时</b>有 <code>PhaseModule.cs</code> 和 <code>DeepPhaseModule.cs</code>，前者按 <code>Functions</code> 通道给一条周期相位序列，后者服务 DeepPhase 的潜空间导入（配套 <code>Projects/DeepPhase/PhaseExtraction/DeepPhaseImporter.cs</code>）。两边给出的通道含义不同，ONNX 输入按列号取特征（<code>x[:, self.gating_indices]</code>，<code>Network.py:40</code>），列号是训练期固定数组。这属于第 08 章讲过的「gait 通道维度差异」的同一种病：换模块不改列索引，症状是姿态缓慢跑偏而不是崩溃。改配置时永远同步重导 <code>InputShape.txt</code> / <code>InputNormalization.txt</code>（<code>Network.py:108-111</code> 读的就是这四个文件）。</p>
+
+        <h3>6. 路径、大小写与类名：三处旧稿错误会直接让脚本抛异常</h3>
+        <p><code>SIGGRAPH_2022/PyTorch/Phase/</code> 不存在（相位相关的是 <code>GNN/</code> 与 <code>PAE/</code>）；<code>AssetPipeline/</code> 在本地根本没有该目录，2017-2020 的特征模块在 <code>Unity/Assets/Scripts/DataProcessing/Modules/</code>（2020 的 <code>PhaseModule.cs</code> 就在这里，与 2022 的同名文件不是同一个）；<code>PeriodicAutoencoder.py</code> 里的类是 <code>Model</code>。在大小写不敏感的 Windows 上，<code>Models</code> 与 <code>models</code> 的差异要到换机器或走 Linux CI 时才暴露，所以 import 路径请照抄文件名原样。</p>
+
+        <div class="callout callout-warning">
+            <strong>读 2020 代码时撞到的两处真实脆弱点</strong>
+            <p><code>MainNN.py:51-53</code>：一旦 <code>output_components</code> 不是 <code>[Ellipsis]</code>，就执行 <code>self.output_data = self.output_data[:, output_components]</code>，但 <code>self.output_data</code> 在此之前从未赋值——配置它就直接 <code>AttributeError</code>（该属性只被读、没有被初始化，同段落对 <code>self.output_norm</code> 的切片倒是有效的）。想只训部分输出，请把通道筛在数据导出阶段做完。</p>
+            <p><code>ComponentNN.py:104-105</code> 与 <code>ExpertWeights.py:64-65</code> 两套保存命名不同（<code>wc%0i%0i%0i_w.bin</code> 对 <code>cp%0i_a%0i.bin</code>）。它们是同一条导出链上的两个版本，运行时按哪套命名找文件，取决于你调用哪一个保存函数；混用会得到「目录非空但缺文件」。以你实际调用的那条路径为准，别两条都跑。</p>
+        </div>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li>主线只有一句话：<b>相位从「网络的输出物」升格为「可微、可控、可优化的独立状态」</b>。PFNN 是积分出来的标量，本章结束时应是你自己持有的一份带速度的量。</li>
+            <li>局部相位的直接实现在 2022：<code>PhaseModule.cs:183-208</code> 每个 <code>Functions</code> 通道一条相位，永远折回 <code>[0,1)</code>。2020 侧的证据是特征切分（<code>main.py:28-31</code>），不是显式的每关节 φ。</li>
+            <li>组合式姿态估计的真相：加权对象是 K=8 份<b>专家参数</b>（<code>ExpertWeights.py:40-45</code>），因为末层线性（<code>act_components[1][2] == 0</code>），输出等价于 8 个姿态假设的凸组合；这三个文件里没有数据库 Top-K 检索。</li>
+            <li>2022 用另一种写法表达同一件事：<code>ExpertLinear.forward</code> 直接混合输出（<code>GNN/Network.py:82-86</code>），并且把路由 <code>W</code> 随 ONNX 一起导出（第 177-178 行）。</li>
+            <li>GAN 增强确实存在（<code>train.py:190-207</code>），机制是在潜码上加可复现的高斯扰动（<code>network.py:86-90</code>）；判别器无条件，且默认配置连训练目标都指向特征而非姿态，这是最容易照抄出错的地方。</li>
+            <li>NDO 在本地仓库<b>没有实现</b>：<code>NeuralDynamicsOptimizer.cs</code> 与它的三类代价权重都找不到，能引用的是相位的数据结构与通用 <code>clsOptDE</code> 示例。弹簧式吸引请照本章示意思路自己实现，误差记得回绕。</li>
+            <li>控制量的上游仍然是第 03 章的样条（<code>Math/Spline.py:71-75</code>）：位置 Catmull-Rom、旋转插轴后 <code>Rotation.Look</code> 重建。</li>
+            <li>Python 侧的诚实账：LMP 的专家混合与 GAN 增强<b>都没有等价实现</b>；只有 <code>AI/Models/PeriodicAutoencoder.py:11</code> 继承了 2022 的相位表示（类名是 <code>Model</code>），并把幅度改成圆内半径。</li>
+            <li>维度对不上只 print 警告、相位永远合法、生成帧入库会吸走最近邻——这三类故障都不会崩，只会让你的角色「看着挺正常但就是不对」。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>
+            <p>论文：Zhao et al., <em>Local Motion Phases for Learning Multi-Character Character Controllers</em>（SIGGRAPH 2020）——局部相位与 MoE 姿态估计；Liu et al., <em>Advancing Mesh-Based Character Animation</em> / DeepPhase 与 2022 的相位动力学（PAE + GNN 双网络方案）；以及 PFNN（SIGGRAPH Asia 2018）作为对照，看清「相位谁积分」的差别。</p>
+            <p>仓库入口：<code>SIGGRAPH_2020/DeepLearning/Models/ExpertModel/main.py</code>（先看特征切分再读组装）、<code>SIGGRAPH_2022/PyTorch/GNN/Network.py</code>（<code>__main__</code> 段就是一个完整训练循环，含 ONNX 导出）、<code>SIGGRAPH_2022/PyTorch/PAE/PAE.py</code>、<code>SIGGRAPH_2022/Unity/Assets/Projects/DeepPhase/</code>。</p>
+        </div>
+
+        <p>现在时间轴已经是独立状态了，但它仍然只是一堆「从数据里量出来的角度」。下一章的问题是这个状态该怎么<b>表示成网络能学的形式</b>：把相位放进圆上、让网络预测频率与幅度、用重建损失逼它自己发现周期——也就是 <a href="10-DeepPhase周期自编码器.html">第 10 章：DeepPhase 与周期自编码器</a>。本章已经提前把它的接口摊开了：<code>PAE.py</code> 的四元组 <code>(p, f, a, b)</code> 与 <code>PeriodicAutoencoder.transform</code> 的 <code>manifold</code>。</p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">目录</a>
+            <a href="08-NSM神经状态机与场景交互.html">上一章</a>
+            <a href="10-DeepPhase周期自编码器.html">下一章</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

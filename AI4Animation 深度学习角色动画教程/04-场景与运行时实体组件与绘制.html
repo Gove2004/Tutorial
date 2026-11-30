@@ -1,0 +1,969 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>场景与运行时：实体、组件、GUI 与三种运行模式 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="03-数学层变换四元数与样条.html">← 上一章</a>
+        <a href="05-前向与逆向运动学.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>场景与运行时：实体、组件、GUI 与三种运行模式</h1>
+
+        <p class="intro">
+            上一章结束时，我们手里有一段动作：一个 <code>[F, J, 4, 4]</code> 的数组。
+            但数组本身不会动——它躺在内存里，没人读它也没人写它。本章回答两个非常具体的问题：
+            <em>这个数组由谁持有</em>，以及<em>每一帧这些数字按什么顺序被谁调用</em>。
+            答案全部藏在 <code>ai4animation/AI4Animation.py</code> 这不到 160 行里：构造函数就是主循环，
+            回调顺序是硬合约，场景是三条并行数组，实体改姿态靠的是 delta 广播而不是递归。
+            这一章不需要数学基础，需要的是愿意把源码从上到下读一遍的耐心——后面十六章的所有 demo
+            都跑在这套调度上，包括那些看起来「莫名其妙只能这样写」的地方。
+        </p>
+
+        <h2>承接：谁来持有那个 [F, J, 4, 4]</h2>
+
+        <p>
+            第 02 章给出的结论是「一个姿态 = 每根骨骼一个世界矩阵，一段动作 = <code>[F, J, 4, 4]</code>」。
+            第 03 章补齐了这些矩阵怎么乘、怎么插。现在还缺三块拼图：
+        </p>
+
+        <p>
+            第一，<strong>容器</strong>。运行时必须有一个地方存「当前场景里所有实体的当前世界变换」，
+            而且访问方式要对渲染层友好——每帧把所有实体遍历一遍、每个都调一次属性，在 Python 里是明确的性能自杀。
+            第二，<strong>调度</strong>。谁在什么时候调用你的 <code>Update</code>、你的 <code>Draw</code>、你的 <code>GUI</code>。
+            第三，<strong>模式</strong>。同一份 <code>Program.py</code> 既要能在本机开窗口调姿态，
+            也要能在没有显示器的服务器上跑一夜训练，还要能在训练脚本里被手动逐帧推进。
+        </p>
+
+        <p>这套框架对第三块的答案是三个枚举值：</p>
+
+        <div class="definition">
+            <h4>STANDALONE（模式 1）</h4>
+            <p>
+                <strong>有窗口、有交互的完整运行。</strong>初始化 raylib 窗口、渲染管线、输入系统、网格与相机，
+                每帧的顺序是「读输入 → 更新 → 绘制 → 画界面」。本地跑任何 demo 默认就是这个模式。
+                只有这个模式下 <code>self.Standalone</code> 不为 <code>None</code>，
+                也只有在它下面实体才会挂上可拖拽的控制手柄。
+            </p>
+        </div>
+
+        <div class="definition">
+            <h4>HEADLESS（模式 2）</h4>
+            <p>
+                <strong>没有窗口，但仍然自己在转。</strong>不初始化任何图形资源，
+                构造函数里直接进一个 <code>while True</code> 空转计时循环，靠真实时间差驱动 <code>Update</code>。
+                <code>Draw</code> 和 <code>GUI</code> 在这个模式下一行都不会执行。
+                它的存在是为了让「在集群里跑批处理」不需要改代码——但注意，它<em>自己不会退出</em>。
+            </p>
+        </div>
+
+        <div class="definition">
+            <h4>MANUAL（模式 3）</h4>
+            <p>
+                <strong>把主循环交还给调用者。</strong>构造函数走到这里对应的分支只有一个 <code>pass</code>，
+                于是 <code>AI4Animation(...)</code> 会正常返回，控制权回到你的训练脚本；
+                之后由你自己一行行调 <code>Update(deltaTime)</code>。
+                第 12-13 章的数据管线和训练循环用的就是这个模式：推进多少帧、什么时候推进，全由外部决定。
+            </p>
+        </div>
+
+        <p>
+            三种模式在源码里只有三个布尔判断，却决定了你的回调被不被调、界面元素存不存在、
+            以及程序会不会返回。下面这张图是整个 <code>__init__</code> 的分支形状。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["AI4Animation(program)"] --> B{mode 参数给了吗}
+    B -- 没给 --> C["DetermineRunMode()"]
+    C --> D{"HasDisplay()"}
+    D -- 有显示器 --> E["Mode.STANDALONE"]
+    D -- 无显示器 --> F["Mode.HEADLESS"]
+    B -- 显式传入 --> G["用传入的 Mode"]
+    E --> H["LoadModule Standalone 建窗口与管线"]
+    G --> H
+    H --> I["Scene.Standalone 建地面 Canvas"]
+    I --> J["Program.Start"]
+    J --> K{模式}
+    K -- STANDALONE --> L["Program.Standalone"]
+    L --> M["Standalone.Run 主循环，永不返回"]
+    K -- HEADLESS --> N["while True 按真实时间差 Update，无退出条件"]
+    K -- MANUAL --> O["pass：构造函数直接返回"]
+    O --> P["外部自己调 Update(deltaTime)"]
+            </div>
+            <figcaption>图 1：三种运行模式在构造函数里的分叉。注意三条出口里只有 MANUAL 会把控制权还给你。</figcaption>
+        </figure>
+
+        <div class="callout callout-info">
+            <p>
+                <code>DetermineRunMode</code>（第 39-43 行）的判定只看一件事：这台机器上有没有显示器。
+                你几乎永远不需要手写模式参数——除非你在写测试、写批处理，或者想在有屏幕的机器上故意不开窗口。
+            </p>
+        </div>
+
+        <h2>构造函数就是主循环</h2>
+
+        <p>
+            这是本章第一个反直觉的点：<code>AI4Animation.__init__</code>（第 45-88 行）不是一个准备阶段，
+            它就是程序的一生。前一半在做依赖装配，后一半在<em>代替</em>你跑循环。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 45-56 行，节选）
+def __init__(self, program, mode=None, profiler=None):
+    self.Program = program
+    if mode is None:
+        mode = AI4Animation.DetermineRunMode()
+    self.Mode = mode
+    self.Profiler = profiler
+    self.Standalone = None
+    self.Scene = Scene.Scene()
+    self.Draw = Draw
+    self.GUI = GUI
+    self.Color = Color</code></pre>
+
+        <p>
+            第 46 行把 <code>Program</code> 存下来——注意它是<em>实例</em>而不是类，
+            你的 <code>Program.py</code> 里那些 <code>Start / Standalone / Update / Draw / GUI</code>
+            都是挂在实例上的普通方法。第 52-56 行把 <code>Standalone / Scene / Draw / GUI / Color</code>
+            这几个命名空间塞进自己，等于给后面所有代码发了一张「从哪里取全局状态」的地图。
+            其中最关键的是 <code>Standalone = None</code>：它先被置空，只有 STANDALONE 分支才会把它变成真对象。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 59-67 行，节选）
+if self.IsStandalone():
+    self.Standalone = Utility.LoadModule(
+        "Standalone/Standalone.py").Standalone()
+if self.Standalone is not None:
+    self.Scene.Standalone()</code></pre>
+
+        <p>
+            第 59-62 行的 <code>Utility.LoadModule</code> 是运行期动态导入：整个 raylib 依赖树
+            （窗口、渲染管线、输入、光照、图元、视频录制）只在需要窗口时才加载。
+            这就是为什么 <code>import ai4animation</code> 在无显示器的服务器上不会炸——
+            图形代码根本没进内存。第 65-67 行 <code>Scene.Standalone()</code> 则往场景里放地面和两个按钮，
+            对应 <code>Scene.py</code> 第 19-28 行。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 70-78 行，节选）
+self.Program.Start()
+if self.IsStandalone():
+    self.Program.Standalone()
+if self.IsStandalone():
+    self.Standalone.Run()</code></pre>
+
+        <p>
+            顺序值得背下来：<strong>先 <code>Start</code>，再 <code>Standalone</code>，最后 <code>Run</code></strong>。
+            <code>Start</code> 是「模式无关」的初始化，两种有循环的模式都会跑；
+            <code>Standalone</code> 是「只有开了窗口才该做」的初始化，
+            而 <code>Run</code> 一旦进去就<em>再也不返回</em>。所以 <code>Program.Start</code> 里不能碰相机，
+            <code>Program.Standalone</code> 里可以——这是很多「相机不生效」问题的根源，后面会展开。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 79-88 行，节选）
+elif self.IsHeadless():
+    then = time.time()
+    while True:
+        now = time.time()
+        dt = now - then
+        if dt > 0:
+            self.Update(dt)
+        then = now
+elif self.IsManual():
+    pass</code></pre>
+
+        <div class="callout callout-danger">
+            <p>
+                <strong>HEADLESS 那个 <code>while True</code> 没有任何退出条件</strong>——没有帧数上限、没有标志位、
+                没有异常检查。你写在 <code>AI4Animation(...)</code> 之后的代码永远执行不到，
+                而你的进程会一直占着一个 CPU 核直到被 <code>Ctrl+C</code> 或 <code>kill -9</code>。
+                批量导出数据集时最常见的「脚本跑完第一份就再也不动」，九成的原因是这里，
+                而不是你的导出逻辑写错了。需要在有限帧后结束的场合，请改用 MANUAL 模式自己推进。
+            </p>
+        </div>
+
+        <p>
+            MANUAL 分支只有一个 <code>pass</code>，看着像没写完，其实是设计：
+            整个函数体的结构是「if / elif / elif」，前两个分支已经吞掉了控制权，
+            第三个分支必须什么都不做才能让 <code>__init__</code> 正常结束。
+            这也是三种模式里唯一让 <code>self</code> 活着回到你手上的分支。
+        </p>
+
+        <h2>HasDisplay：为什么在有屏幕的机器上它也不弹窗</h2>
+
+        <p>
+            模式自动判定的实现是 <code>HasDisplay</code>（第 125-151 行），三段平台分支：
+            Windows 走 <code>ctypes.windll.user32.GetSystemMetrics(80)</code> 看虚拟屏幕宽度是否大于 0；
+            macOS 尝试 <code>Quartz.CGGetActiveDisplayList</code>，一旦 <code>ImportError</code> 就直接返回 <code>True</code>；
+            Linux 与其它平台检查 <code>DISPLAY</code> / <code>WAYLAND_DISPLAY</code> 环境变量。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>环境</th><th>HasDisplay 结果</th><th>实际模式</th><th>你能看到什么</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>本机桌面，双显示器</td><td class="td good"><code>True</code></td><td>STANDALONE</td><td>窗口、手柄、滑杆，全套</td></tr>
+                <tr><td>Windows 远程桌面被断开后</td><td class="td bad"><code>False</code>（虚拟屏宽为 0）</td><td>HEADLESS</td><td>什么都没，程序还在跑</td></tr>
+                <tr><td>SSH 无 X 转发的 Linux</td><td class="td bad"><code>False</code></td><td>HEADLESS</td><td>只有 stdout</td></tr>
+                <tr><td>VNC / RDP 已连接会话</td><td class="td good"><code>True</code></td><td>STANDALONE</td><td>窗口在远端画面里</td></tr>
+                <tr><td>macOS 缺 pyobjc</td><td class="td good"><code>True</code>（保守回退）</td><td>STANDALONE</td><td>正常，但失败是静默的</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            设计取向很明确：<strong>退化是静默的</strong>。框架宁可让你在 HEADLESS 下安静地跑一个「本该有窗口」的程序，
+            也不愿意抛一个「没有显示器」的异常打断长任务。代价是你必须自己确认模式——
+            排查的第一步永远是打印 <code>AI4Animation.IsStandalone()</code>，而不是去猜。
+            macOS 那条 <code>ImportError → True</code> 的分支尤其值得记住：它把「依赖没装」误判成「有屏幕」。
+        </p>
+
+        <div class="sidebar-note">
+            <p>
+                如果你的集群节点确实想开窗口（比如为了做可视化调试），需要显式传 <code>mode=Mode.STANDALONE</code>
+                并保证 raylib 能拿到 GPU 上下文；否则不如老实待在 HEADLESS，用第 16 章的离线渲染出图。
+            </p>
+        </div>
+
+        <h2>回调顺序是合约，不是建议</h2>
+
+        <p>
+            <code>Standalone.Run()</code> 每一帧最终会打到 <code>AI4Animation</code> 的三个双下划线方法上。
+            它们的内部顺序是硬编码的，而且互相有依赖，构成了这套框架的调用合约。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 100-106 行，节选）
+def __UPDATE__(self):
+    self.Program.Update()
+    self.Scene.Update()
+    if self.Profiler is not None:
+        self.Profiler.Check()</code></pre>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 109-116 行，节选）
+def __DRAW__(self):
+    if self.Standalone is not None:
+        Draw.SetDepthRendering(False)
+        self.Scene.Draw()
+        self.Program.Draw()
+        Draw.SetDepthRendering(True)</code></pre>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 119-123 行，节选）
+def __GUI__(self):
+    self.Program.GUI()
+    self.Scene.GUI()</code></pre>
+
+        <p>合约内容有三条，逐条说清。</p>
+
+        <p>
+            <strong>第一条：<code>Update</code> 里先 <code>Program</code> 后 <code>Scene</code>，<code>GUI</code> 也是先 Program 后 Scene。</strong>
+            这意味着你的 <code>Program.Update</code> 读到的 <code>Scene.Entities[i]</code> 还是<em>上一帧</em>的实体状态；
+            你在 <code>Program.Update</code> 里对实体做的任何 <code>SetPosition</code> / <code>SetRotation</code>
+            会在同一帧的 <code>Scene.Update</code> 之后被组件写入覆盖掉。反过来，
+            <code>Program.GUI</code> 里滑杆的值在被读到时，<code>Scene.GUI</code> 还没画自己的面板——
+            两个面板重叠时后者压在前者之上。
+        </p>
+
+        <p>
+            <strong>第二条：<code>Draw</code> 的顺序反过来了，先 <code>Scene</code> 后 <code>Program</code>。</strong>
+            场景先画地面和实体，你的调试图元后画，所以图元天然盖在地面之上。
+        </p>
+
+        <p>
+            <strong>第三条，也是最容易被忽略的一条：整个 <code>__DRAW__</code> 被 <code>SetDepthRendering(False)</code> 包住。</strong>
+            字面意思是：在 <code>Scene.Draw()</code> 和 <code>Program.Draw()</code> 期间，深度测试关掉。
+            后果是<strong>调试图元不参与深度测试，所以不会被地面、也不会被角色自己的其它骨骼挡住</strong>。
+            这正是后面所有章节敢往场景里堆 <code>Draw.Line</code> / <code>Draw.Sphere</code> / <code>Draw.Vector</code> 的原因：
+            画在世界原点的那条速度箭头，即使埋进了地板下面，你在屏幕上照样看得见。
+            第二个好处是这些半透明图元之间不会因为绘制顺序而互相被裁掉。
+        </p>
+
+        <div class="callout callout-warning">
+            <p>
+                同一个性质也是它的坑：关闭深度测试意味着<strong>图元不能用来判断遮挡关系</strong>。
+                如果你想画一个「真的被身体挡住」的东西（比如做遮挡消隐实验），
+                必须在自己的 <code>Draw</code> 里重新调用 <code>Draw.SetDepthRendering(True)</code>，
+                并且<em>在函数返回前恢复成 <code>False</code></em>，否则会把框架的绘制状态污染掉。
+            </p>
+        </div>
+
+        <p>
+            顺带回答一个常见疑问：<strong>为什么 <code>Update</code> 里没有 <code>Draw</code>？</strong>
+            因为两者的调用频率可以不同，而且 <code>Draw</code> 在 HEADLESS 下压根不存在。
+            如果你把状态更新写进 <code>Draw</code>，那这段代码在无窗口模式下永远不执行——
+            逻辑会静默地「在服务器上不生效」。合约的存在意义就是：<em>改状态只写在 Update，画图只写在 Draw，调参只写在 GUI</em>。
+        </p>
+
+        <p>下面这张时序图是本地跑 demo 时每一帧真正发生的事。</p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+sequenceDiagram
+    participant SA as Standalone.Run
+    participant AI as AI4Animation
+    participant PG as 你的 Program
+    participant SC as Scene
+    participant RP as RenderPipeline
+    SA->>AI: Update(dt)
+    AI->>AI: Time.DeltaTime = dt * Timescale
+    AI->>SA: 采样输入并同步相机
+    SA->>AI: __UPDATE__
+    AI->>PG: Program.Update
+    AI->>SC: Scene.Update 各组件 Update
+    AI->>RP: __DRAW__ 关闭深度测试
+    AI->>SC: Scene.Draw 实体与图元
+    AI->>PG: Program.Draw 调试图元
+    AI->>RP: 恢复深度测试并提交帧缓冲
+    AI->>PG: Program.GUI 滑杆与按钮
+    AI->>SC: Scene.GUI 场景面板
+            </div>
+            <figcaption>图 2：STANDALONE 模式一帧内的调用顺序。Update 阶段没有任何绘制，Draw 阶段没有任何状态迁移。</figcaption>
+        </figure>
+
+        <h2>Scene：三条并行数组，不是一个对象图</h2>
+
+        <p>
+            如果你按「场景 = 一棵 GameObject 树」的直觉去读 <code>Scene.py</code>，会找不到那个树。
+            因为这里根本没有。整个场景的全部字段是三个列表：
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Scene.py（第 10-13 行）
+self.Entities = []
+self.Transforms = Transform.Identity(0)
+self.Scales = []</code></pre>
+
+        <pre><code class="language-python"># 文件：ai4animation/Scene.py（第 46-51 行，节选）
+def AddEntity(self, entity):
+    self.Entities.append(entity)
+    ...</code></pre>
+
+        <p>
+            <code>Entities[i]</code>、<code>Transforms[i]</code>、<code>Scales[i]</code> 描述同一个实体，
+            下标就是它的身份。<code>Transform.Identity(0)</code> 是个很妙的起点：批量数为 0 的单位矩阵，
+            形状已经是 <code>[0, 4, 4]</code>，后续每加一个实体只需沿第 0 维拼接，
+            于是 <code>Transforms</code> 永远是形状 <code>[N, 4, 4]</code> 的<em>单个</em> ndarray。
+        </p>
+
+        <p>
+            这样做的收益直接对应上面那条合约：渲染层要的是「一次把所有世界矩阵交出去」，
+            而不是「递归走一遍树、每步读一个属性」。第 03 章末尾提到的 <code>Transform.MultiplyVector</code>
+            之类的批量操作，只有在这种连续内存上才有意义——一次 <code>[N,4,4] @ [N,4,1]</code> 顶替 N 次 Python 循环。
+        </p>
+
+        <p>
+            代价同样直接：<strong>数组下标顺序不等于父子关系</strong>。父子存在每个实体的 <code>Parent</code> 引用里，
+            所以 <code>Entities</code> 里相邻两项很可能是毫不相干的骨骼，
+            而一根骨头的孩子可能散落在数组两端。任何需要「按层级顺序」的算法都必须显式走
+            <code>Entity.GetHierarchy()</code>（第 208-227 行）做深度遍历，而不是假设 <code>i+1</code> 是孩子。
+        </p>
+
+        <figure class="diagram">
+            <figcaption>图 3：场景的存储布局（左）与逻辑父子关系（右）。同一个实体在两边各出现一次，两边的顺序互不相关。</figcaption>
+            <svg viewBox="0 0 780 300" width="780" height="300" role="img" aria-label="Scene 并行数组与父子树">
+                <text x="10" y="20" fill="var(--text-strong)" font-size="14">Scene 的三条并行数组（下标即身份）</text>
+                <text x="24" y="52" fill="var(--text-muted)" font-size="12">Entities</text>
+                <rect x="90" y="36" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="125" y="53" fill="var(--text-strong)" font-size="11" text-anchor="middle">root</text>
+                <rect x="162" y="36" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="197" y="53" fill="var(--text-strong)" font-size="11" text-anchor="middle">spine</text>
+                <rect x="234" y="36" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="269" y="53" fill="var(--text-strong)" font-size="11" text-anchor="middle">head</text>
+                <rect x="306" y="36" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="341" y="53" fill="var(--text-strong)" font-size="11" text-anchor="middle">armL</text>
+                <rect x="378" y="36" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="413" y="53" fill="var(--text-strong)" font-size="11" text-anchor="middle">handL</text>
+
+                <text x="24" y="92" fill="var(--text-muted)" font-size="12">Transforms</text>
+                <rect x="90" y="76" width="70" height="26" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="125" y="93" fill="var(--text-strong)" font-size="11" text-anchor="middle">[4,4]</text>
+                <rect x="162" y="76" width="70" height="26" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="197" y="93" fill="var(--text-strong)" font-size="11" text-anchor="middle">[4,4]</text>
+                <rect x="234" y="76" width="70" height="26" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="269" y="93" fill="var(--text-strong)" font-size="11" text-anchor="middle">[4,4]</text>
+                <rect x="306" y="76" width="70" height="26" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="341" y="93" fill="var(--text-strong)" font-size="11" text-anchor="middle">[4,4]</text>
+                <rect x="378" y="76" width="70" height="26" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="413" y="93" fill="var(--text-strong)" font-size="11" text-anchor="middle">[4,4]</text>
+
+                <text x="24" y="132" fill="var(--text-muted)" font-size="12">Scales</text>
+                <rect x="90" y="116" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="125" y="133" fill="var(--text-strong)" font-size="11" text-anchor="middle">1.0</text>
+                <rect x="162" y="116" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="197" y="133" fill="var(--text-strong)" font-size="11" text-anchor="middle">1.0</text>
+                <rect x="234" y="116" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="269" y="133" fill="var(--text-strong)" font-size="11" text-anchor="middle">1.0</text>
+                <rect x="306" y="116" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="341" y="133" fill="var(--text-strong)" font-size="11" text-anchor="middle">1.0</text>
+                <rect x="378" y="116" width="70" height="26" fill="var(--bg-muted)" stroke="var(--border)"/>
+                <text x="413" y="133" fill="var(--text-strong)" font-size="11" text-anchor="middle">1.0</text>
+
+                <text x="125" y="164" fill="var(--text-muted)" font-size="11" text-anchor="middle">0</text>
+                <text x="197" y="164" fill="var(--text-muted)" font-size="11" text-anchor="middle">1</text>
+                <text x="269" y="164" fill="var(--text-muted)" font-size="11" text-anchor="middle">2</text>
+                <text x="341" y="164" fill="var(--text-muted)" font-size="11" text-anchor="middle">3</text>
+                <text x="413" y="164" fill="var(--text-muted)" font-size="11" text-anchor="middle">4</text>
+
+                <text x="530" y="20" fill="var(--text-strong)" font-size="14">Entity.Parent 指向的父子树</text>
+                <circle cx="600" cy="52" r="15" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="600" y="56" fill="var(--text-strong)" font-size="10" text-anchor="middle">root</text>
+                <circle cx="600" cy="106" r="15" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="600" y="110" fill="var(--text-strong)" font-size="10" text-anchor="middle">spine</text>
+                <circle cx="560" cy="164" r="15" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="560" y="168" fill="var(--text-strong)" font-size="10" text-anchor="middle">head</text>
+                <circle cx="660" cy="164" r="15" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="660" y="168" fill="var(--text-strong)" font-size="10" text-anchor="middle">armL</text>
+                <circle cx="660" cy="220" r="15" fill="var(--bg-muted)" stroke="var(--primary)"/>
+                <text x="660" y="224" fill="var(--text-strong)" font-size="10" text-anchor="middle">handL</text>
+                <line x1="600" y1="67" x2="600" y2="91" stroke="var(--text-muted)"/>
+                <line x1="594" y1="120" x2="566" y2="150" stroke="var(--text-muted)"/>
+                <line x1="606" y1="120" x2="654" y2="150" stroke="var(--text-muted)"/>
+                <line x1="660" y1="179" x2="660" y2="205" stroke="var(--text-muted)"/>
+                <text x="530" y="256" fill="var(--danger)" font-size="11">按 GetHierarchy 深度遍历才是这个顺序</text>
+                <text x="530" y="276" fill="var(--text-muted)" font-size="11">数组下标只是「加入场景的先后」</text>
+                <line x1="470" y1="30" x2="470" y2="290" stroke="var(--border)" stroke-dasharray="4 4"/>
+            </svg>
+        </figure>
+
+        <p>
+            还有第三个字段 <code>Scales</code>，它单独存在是因为缩放不参与仿射矩阵的组合链
+            ——把 scale 塞进 <code>Transforms</code> 会让「父骨缩放后子骨世界尺度」的处理变复杂，
+            框架选择把它拆出来单独维护，代价是 <code>SetScale</code> 的实现要多写一段。
+        </p>
+
+        <div class="callout callout-warning">
+            <p>
+                <code>Scene.py</code> 第 60 行附近源码里留着一行注释 <code># Buggy for now...</code>。
+                它对应的是场景侧的<em>移除实体</em>操作：三条数组要同步删同一下标，
+                一旦有实体的 <code>Parent</code> 或组件还指着那个位置，就会出现悬空引用。
+                实践建议是<strong>不要运行中删实体</strong>——需要「消失」时用 <code>Actor.ShowMesh(False)</code>
+                或者把该实体的 scale 置零，而不是真的从 <code>Entities</code> 里摘掉。
+            </p>
+        </div>
+
+        <p>
+            最后看一眼场景自带的两个回调。<code>Draw()</code> / <code>GUI()</code>（第 30-44 行）里主要是遍历实体绘制手柄与标签，
+            <code>Standalone()</code>（第 19-28 行）建地面 Canvas 和两个按钮。也就是说
+            <strong>地面这个「东西」本身也是场景里的实体和图元，不是引擎提供的概念</strong>。
+        </p>
+
+        <h2>Entity：delta 广播，不是递归刷新</h2>
+
+        <p>
+            实体这一层的实现选择非常鲜明：<strong>世界矩阵是唯一真相，改动靠「算差量、再乘到整棵子树」传播。</strong>
+            <code>SetPosition</code>（第 55-65 行）、<code>SetRotation</code>（第 67-77 行）、<code>SetTransform</code>（第 43-53 行）
+            三个方法是同一个套路，语义摘要如下（省略具体标识符，逐行请看该文件）：
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Entity.py（第 55-65 行，语义摘要）
+def SetPosition(self, position):
+    # 1) 用「目标位置 - 当前位置」构造一个纯平移矩阵 delta
+    # 2) 把 delta 左乘到自己以及整棵子树的世界变换上
+    ...</code></pre>
+
+        <p>
+            为什么这么写而不是「设完自己再递归刷新孩子」？因为递归刷新需要<em>知道孩子的局部姿态</em>，
+            而框架里存的是世界矩阵，局部姿态是每次临时算出来的（<code>父的逆 @ 自己</code>）。
+            delta 广播绕开了这个麻烦：<strong>父骨平移，子骨跟着刚性平移；父骨旋转，子骨的世界姿态被同一个旋转变换左乘</strong>——
+            数学上就是「先做父的变换、再做子的变换」这条链被整体改写了一次。
+            代价是这套做法<em>不做逆运算</em>：你无法用「设置父」来间接得到某个想要的子姿态，那是第 05 章 IK 的活。
+        </p>
+
+        <p>
+            <code>SetScale</code>（第 92-109 行）要多写一段，原因上面提过：缩放住在 <code>Scene.Scales</code> 而不是 <code>Transforms</code> 里，
+            所以它既要维护 scale 数组，又要把缩放效果反映到世界矩阵的平移分量与旋转尺度上。
+            <strong>经验法则：能用 scale 做的显隐就别说自己在做几何变换</strong>，把 scale 设 0 是最便宜的隐藏手段。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Entity.py（第 123-135 行，节选）
+def SetParent(self, parent):
+    ...
+def AddSuccessor(self, successor):
+    ...</code></pre>
+
+        <p>
+            父子关系就在这里建立：<code>SetParent</code> 从孩子侧声明，<code>AddSuccessor</code> 从父侧声明，两种写法最终改的是同一份引用。
+            注意<em>建立父子不会立刻改变任何世界矩阵</em>——它只登记关系。这就是「挂上去之后角色散架了」
+            和「挂上去之后什么都没变」两种困惑的分水岭：前者是你随后改了父，后者是关系其实还没生效到姿态上。
+        </p>
+
+        <p>
+            <code>FindChild</code>（第 153-179 行）按名字搜子树。它遇到<em>命中多个同名</em>时的处理是
+            <strong>打印一条信息并返回 <code>None</code></strong>，不是返回第一个。
+            这在导入某些 GLB/FBX 时真的会发生（导出工具爱给 <code>bone</code> / <code>bone001</code> 这类重复名），
+            而返回 <code>None</code> 会让下一行 <code>.Position</code> 抛 <code>AttributeError</code>，
+            把栈顶指向你的代码而不是导入代码。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Entity.py（第 181-194 行，语义摘要）
+def AddComponent(self, component_type, *params):
+    # 同一类型已存在时：打印一条信息，返回 None
+    # 正常路径：实例化组件并登记，返回组件实例
+    ...</code></pre>
+
+        <div class="callout callout-danger">
+            <p>
+                <strong><code>AddComponent</code> 重复挂载时返回 None，而且不抛异常。</strong>
+                这是整套框架里最阴的一个坑：调用方十有八九写成
+                <code>self.Footstep = self.AddComponent(FootstepBehavior, ...)</code> 然后直接丢掉了返回值，
+                或者更糟——拿到 <code>None</code> 之后在 <code>Update</code> 里访问它的字段，
+                于是「组件根本没挂上，但没有任何异常告诉你为什么」。
+                规则：<em>永远判空</em>，<code>comp = entity.AddComponent(...); assert comp is not None</code>。
+                同理，若你希望「每次重置组件」，必须先确认框架不提供移除组件的接口。
+            </p>
+        </div>
+
+        <p>
+            <code>GetHierarchy</code> / <code>GetChain</code>（第 208-227 行）是两个必用的遍历入口：
+            前者从当前实体向下做深度遍历、返回有序列表；后者返回「从当前实体到根」的祖先链。
+            <code>DrawHierarchy</code> / <code>DrawHandle</code> / <code>DrawLabel</code>（第 245-267 行）则纯是给可视化用的，
+            ECS demo 的 <code>Draw</code> 里那句 <code>Scene.DrawHierarchy()</code> 就是打到这里。
+        </p>
+
+        <figure class="diagram">
+            <figcaption>图 4：Entity API 的三个坐标空间。同一个 SetPosition 参数落在哪个空间，决定了 delta 会波及谁。</figcaption>
+            <svg viewBox="0 0 760 210" width="760" height="210" role="img" aria-label="实体 API 的三种空间">
+                <rect x="16" y="30" width="228" height="140" rx="6" fill="none" stroke="var(--border)"/>
+                <text x="130" y="54" fill="var(--text-strong)" font-size="13" text-anchor="middle">父局部空间</text>
+                <text x="130" y="78" fill="var(--text-muted)" font-size="11" text-anchor="middle">写入 Scene.Transforms</text>
+                <text x="130" y="98" fill="var(--text-muted)" font-size="11" text-anchor="middle">的连续区间（渲染真相）</text>
+                <text x="130" y="126" fill="var(--primary)" font-size="11" text-anchor="middle">父动 → 子刚性跟随</text>
+                <text x="130" y="146" fill="var(--danger)" font-size="11" text-anchor="middle">不要直接切片赋值</text>
+
+                <rect x="266" y="30" width="228" height="140" rx="6" fill="none" stroke="var(--primary)"/>
+                <text x="380" y="54" fill="var(--text-strong)" font-size="13" text-anchor="middle">世界空间</text>
+                <text x="380" y="78" fill="var(--text-muted)" font-size="11" text-anchor="middle">SetPosition / SetRotation</text>
+                <text x="380" y="98" fill="var(--text-muted)" font-size="11" text-anchor="middle">SetTransform 的入口</text>
+                <text x="380" y="126" fill="var(--primary)" font-size="11" text-anchor="middle">内部算 delta 再广播子树</text>
+                <text x="380" y="146" fill="var(--text-muted)" font-size="11" text-anchor="middle">手柄拖拽走的就是这条</text>
+
+                <rect x="516" y="30" width="228" height="140" rx="6" fill="none" stroke="var(--border)"/>
+                <text x="630" y="54" fill="var(--text-strong)" font-size="13" text-anchor="middle">根（模型）空间</text>
+                <text x="630" y="78" fill="var(--text-muted)" font-size="11" text-anchor="middle">Actor 内部局部姿态数组</text>
+                <text x="630" y="98" fill="var(--text-muted)" font-size="11" text-anchor="middle">第 06-11 章网络的输入输出</text>
+                <text x="630" y="126" fill="var(--primary)" font-size="11" text-anchor="middle">SyncToScene 才落到世界</text>
+                <text x="630" y="146" fill="var(--text-muted)" font-size="11" text-anchor="middle">SyncFromScene 反向读回</text>
+
+                <line x1="244" y1="100" x2="266" y2="100" stroke="var(--text-muted)"/>
+                <line x1="494" y1="100" x2="516" y2="100" stroke="var(--text-muted)"/>
+                <text x="380" y="196" fill="var(--text-muted)" font-size="11" text-anchor="middle">三个空间的名字在源码里没有显式区分，靠调用方式区分——这是新手最容易混的地方</text>
+            </svg>
+        </figure>
+
+        <h2>组件生命周期：和 Unity 只有三步之差</h2>
+
+        <p>
+            <code>Component.py</code> 第 10-33 行是一个抽象基类，
+            它的 <code>__init__</code> 干了一件 Unity 绝不会做的事：<strong>在构造的那一刻直接调用 <code>Start(params)</code></strong>，
+            然后在 STANDALONE 模式下再补一次 <code>Standalone()</code>。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Components/Component.py（第 10-33 行，语义摘要）
+class Component:
+    def __init__(self, entity, *params):
+        self.Entity = entity
+        self.Start(*params)          # 立刻执行，不等下一帧
+        if AI4Animation.IsStandalone():
+            self.Standalone()        # 只有开了窗口才执行</code></pre>
+
+        <p>
+            于是组件的完整生命周期只有 <code>__init__</code> → <code>Start</code> →（<code>Standalone</code>）→ 每帧 <code>Update</code> / <code>Draw</code> / <code>GUI</code>。
+            没有延迟到下一帧的 Start，<strong>也没有任何依赖注入阶段</strong>：
+            不存在「等所有组件都 Start 完再统一初始化」的时机。这一点会在两个地方咬人。
+        </p>
+
+        <div class="steps">
+            <ol>
+                <li><strong>Start 里可以做：</strong>读自己的 <code>params</code>、<code>self.Entity</code>、创建/查找子实体、往 <code>Scene</code> 加实体、申请自己的数组与张量。这些都是本地依赖。</li>
+                <li><strong>Start 里可以做：</strong>加载模型文件。构造期同步 IO 在这套框架里是允许的，因为没有帧预算约束。</li>
+                <li><strong>Start 里不能做：</strong>访问<em>别的组件</em>的 Start 产物。兄弟组件可能还没 Start，字段还是 <code>None</code>。</li>
+                <li><strong>Start 里不能做：</strong>调 <code>Camera.SetTarget(...)</code> 或任何依赖 <code>self.Standalone</code> 的 API。此时 <code>Standalone</code> 可能还没建（详见下面第 09 节的时序解释）。</li>
+                <li><strong>要跨组件协作怎么办：</strong>把这件事挪到第一个 <code>Update</code> 里，用一个 <code>self.Initialized</code> 布尔守卫一次。这是这套框架的惯用替代方案，不是权宜之计。</li>
+            </ol>
+        </div>
+
+        <p>
+            <code>Actor.py</code> 第 13-16 行还体现另一个约定：<strong>用参数<em>类型</em>嗅探行为</strong>。
+            同一个 <code>Actor</code> 组件，你给它一个字符串路径它就导入模型文件，给它一个已经建好的骨架/矩阵数组它就走另一条构造路径。
+            读起来省事，写起来灵活，代价是拼错路径类型时错误会推迟到很后面才暴露。
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/ECS/Program.py（第 37-49 行，节选）
+cube = self.Standalone.Primitives.CreateCube(...)
+sphere = self.Standalone.Primitives.CreateSphere(...)
+self.AddComponent(self.CustomBehavior1, 0.5, 1)</code></pre>
+
+        <p>
+            这行 <code>AddComponent(self.CustomBehavior1, 0.5, 1)</code> 把 <code>0.5</code> 和 <code>1</code> 原样传给 <code>CustomBehavior1(entity, 0.5, 1)</code>，
+            也就是 <code>Start(self, a, b)</code> 的位置参数。没有字典、没有序列化、没有 Inspector——
+            参数装配完全靠 Python 函数签名，改起来最直接，重构时也最容易漏。
+        </p>
+
+        <h2>Actor：把 GLB 骨架展开成场景实体</h2>
+
+        <p>
+            <code>Actor</code> 是这套运行时最重要的一个组件，也是「两份状态」问题的典型。
+            模型导入分两条路（第 22-31 行）：<strong>GLB 直接读；FBX 走延迟导入</strong>——
+            因为 FBX 依赖外部转换工具，放在模块顶层会把所有人的导入都拖住。
+            骨架解析如果缺骨骼，第 51-58 行会直接抛 <code>ValueError</code>，这是本章提到的少数几个「老实报错」之一。
+        </p>
+
+        <p>
+            第 152-182 行的 <code>CreateEntities</code> 沿骨架递归，为每根骨骼建一个 <code>Entity</code> 并 <code>SetParent</code>，
+            最后由第 46 行的 <code>Create</code> 把这一批交给 <code>Scene.AddEntity</code>。
+            这里有个刻意做法值得注意：<strong>它会跳过 root 节点</strong>——
+            root 常常带一个导入器留下的坐标系修正矩阵，若把它变成一个真实体，
+            整个模型的世界矩阵会被多乘一次，表现为「角色躺在地上」或「朝后」。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Components/Actor.py（第 110-124 行，语义摘要）
+def SetSceneTransforms(self, transforms):
+    # 把批量矩阵直接写入 Scene.Transforms 的一段连续区间
+    # start_index 由实体在场景里的下标决定，长度等于骨骼数
+    ...
+def GetSceneTransforms(self):
+    # 反向：从同一段区间切片读回 [J, 4, 4]
+    ...</code></pre>
+
+        <p>
+            这两行是「渲染层其实就是数组」最硬的实证：Actor 拿姿态不是逐个实体问，
+            而是<em>对 <code>Scene.Transforms</code> 做一次切片读写</em>。
+            性能上这是唯一可行的做法；语义上它意味着一件事——
+        </p>
+
+        <div class="callout callout-warning">
+            <p>
+                <strong>直接写 <code>Scene.Transforms[i]</code> 会绕过 delta 广播。</strong>
+                如果你改的是父骨那一项，子骨不会跟着动，下一帧 <code>SyncToScene</code> 又把你的写入覆盖掉。
+                外部（可视化、IK、物理约束）要改姿态，走 <code>SyncFromScene</code>（第 142-150 行）读回来、
+                在 Actor 内部的局部姿态数组上改、再 <code>SyncToScene</code>（第 132-140 行）写回去。
+                这一对方法是这套运行时里唯一被官方认可的「双向通道」。
+            </p>
+        </div>
+
+        <p>
+            剩下的两块：<code>AssignZeroPose</code> 把当前姿态记成 T-pose 基准（第 152-182 行内），
+            <code>ShowMesh</code> / <code>ToggleMesh</code> 控制蒙皮网格可见性（第 193-208 行）；
+            <code>Standalone</code>（第 210-252 行）建 <code>SkinnedMesh</code> 和按钮面板，
+            <code>Draw</code> / <code>GUI</code>（第 253-296 行）画骨骼线、网格与滑杆。
+            换句话说，<strong>「网格」在 Python 版里是 STANDALONE 分支才创建的东西</strong>，
+            HEADLESS 下 Actor 只有骨架数据——这正是训练时不想要网格却能复用同一份组件的原因。
+        </p>
+
+        <figure class="diagram">
+            <figcaption>图 5：Actor 从导入到每帧绘制，以及两份状态的关系。左侧是 Actor 内部（局部姿态），右侧是场景数组（世界矩阵）。</figcaption>
+            <div class="mermaid">
+sequenceDiagram
+    participant AC as Actor 组件
+    participant SC as Scene 三条数组
+    participant ST as Standalone
+    participant RP as 渲染层
+    Note over AC: Component.__init__ 立刻调 Start
+    AC->>AC: Create 解析 GLB 或 FBX 骨架
+    AC->>SC: CreateEntities 逐骨骼建实体并 SetParent
+    AC->>SC: AddEntity 追加，Transforms 沿第 0 维拼接
+    AC->>AC: AssignZeroPose 记录 T-pose 基准
+    loop 每帧 Update
+        AC->>AC: 计算或接收局部姿态 [J,4,4]
+        AC->>SC: SyncToScene 写 SetSceneTransforms 切片
+    end
+    loop 每帧 Draw（仅 STANDALONE）
+        AC->>ST: 提交 SkinnedMesh 与骨骼线
+        ST->>RP: 一次交出全部世界矩阵
+    end
+    Note over SC,RP: 场景里存世界矩阵，Actor 内部存局部姿态；两份状态靠一对 Sync 方法同步
+            </div>
+        </figure>
+
+        <h2>GUI 是立即模式</h2>
+
+        <p>
+            这套框架的界面不是保留模式（没有「创建控件 → 控件自己活着 → 事件回调」那套），
+            而是每帧画一遍、每帧读一遍的立即模式。控件都是 <code>GUI.py</code> 里的普通 Python 类，真实签名如下：
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Standalone/GUI.py（第 80-83 行）
+class Slider:
+    def __init__(self, x, y, w, h, value, min, max,
+                 integers=False, canvas=None, label=None): ...
+
+# 文件：ai4animation/Standalone/GUI.py（第 366-369 行）
+class Handle:
+    def __init__(self, entity, defaultColor=None,
+                 hoveredColor=None, selectedColor=None): ...</code></pre>
+
+        <p>
+            注意 <code>Slider</code> 的参数顺序：<strong>几何（x, y, w, h）在最前，然后才是 value / min / max</strong>，
+            坐标是 0-1 的归一化屏幕坐标而不是像素。同一个文件里还能看到
+            <code>Dropdown(label, x, y, w, h, options, canvas=None)</code>（第 130-132 行）、
+            <code>TextField(x, y, w, h, canvas=None, default=None)</code>（第 180 行）、
+            <code>Canvas(label, x, y, w, h, scale_width=True, scale_height=True)</code>（第 23 行）和
+            <code>Button(label, x, y, w, ...)</code>（第 269 行起）。
+            这里没有叫 <code>TextBox</code> 的类，文本输入的正确名字是 <strong><code>TextField</code></strong>；
+            复选框在这一层也没有独立类，习惯做法是用带 <code>integers=True</code> 的 0/1 <code>Slider</code>。
+        </p>
+
+        <p>
+            <code>Handle</code> 的创建时机是本章的一个硬约束：<code>Entity.py</code> 第 25-26 行
+            <strong>只在 STANDALONE 模式下才 <code>self.Handle = GUI.Handle(self)</code></strong>。
+            所以 <code>entity.Handle</code> 在 HEADLESS 下就是 <code>None</code>——
+            任何「读一下手柄颜色高亮」的代码都要判空。
+        </p>
+
+        <pre><code class="language-python"># 典型用法（依据 GUI.py 第 125 行的 GetValue 与 ECS demo 的参数惯例归纳）
+# 创建：Start/Standalone 阶段做一次
+slider = GUI.Slider(0.02, 0.90, 0.20, 0.03, 1.0, 0.0, 3.0, label="速度")
+
+# 每帧读：必须写在 GUI 回调里，主动拉值
+def GUI(self):
+    self.Speed = slider.GetValue()   # 不会自动同步，不读就是旧值</code></pre>
+
+        <p>
+            <strong><code>GetValue()</code> 必须每帧主动读</strong>，这是立即模式最直接的后果：
+            控件内部保存的是<em>用户拖完之后的值</em>，你的业务字段是<em>另一份</em>，两者只在 <code>GUI()</code> 里对齐一次。
+            忘记读的症状是「滑杆在动、角色不动」；反过来在 <code>Draw()</code> 里读的症状是「只有开着窗口才生效」。
+        </p>
+
+        <p>
+            还有个结构性问题：<strong>为什么 <code>Scene.DrawHandles()</code> 之类的交互绘制放在 <code>GUI()</code> 而不是 <code>Draw()</code>？</strong>
+            因为手柄需要「这一帧被谁按下、被谁拖走」的输入状态，而输入是在 GUI 阶段被消费的。
+            放进 <code>Draw</code> 里，手柄会被画出来但收不到拖拽；
+            而且 <code>Draw</code> 在 HEADLESS 下不执行、GUI 也不执行，两者的差别要到帧预算和遮挡关系上才显现。
+            规则记成一句：<em>能被鼠标碰到的东西画在 GUI，纯观赏的东西画在 Draw。</em>
+        </p>
+
+        <h2>绘制与图元：清单与调用时机</h2>
+
+        <p>
+            <code>Standalone/Draw.py</code> 是图元的唯一入口，公开函数按源码顺序列在下面（均带 <code>color=BLACK</code> 之类的默认色参数，
+            具体签名见该文件对应行）：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>函数</th><th>作用</th><th>典型用途</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>Line</code> / <code>LineStrip</code>（:78, :84）</td><td>两点线段 / 折线</td><td>速度方向、轨迹尾迹</td></tr>
+                <tr><td><code>Vector</code>（:137）</td><td>带箭头的向量</td><td>接触力、相位梯度方向</td></tr>
+                <tr><td><code>Sphere</code> / <code>Cube</code> / <code>Cuboid</code>（:60, :28, :36）</td><td>实心体</td><td>标记点、足底接触盒</td></tr>
+                <tr><td><code>WireCuboid</code> / <code>WireCircle</code>（:48, :70）</td><td>线框体 / 线框圆</td><td>AABB、落地半径</td></tr>
+                <tr><td><code>Plane</code> / <code>Quad</code> / <code>Cylinder</code>（:92, :111, :100）</td><td>面 / 四边形 / 锥台</td><td>地面参考、朝向圆柱</td></tr>
+                <tr><td><code>Transform</code>（:123）</td><td>画一个坐标系（三轴）</td><td><strong>第 05 章起最常用的调试函数</strong></td></tr>
+                <tr><td><code>Skeleton</code>（:182）</td><td>按骨架画一堆骨棒</td><td>蒙皮前的姿态检查</td></tr>
+                <tr><td><code>Text</code> / <code>Text3D</code>（:142, :170）</td><td>屏幕文字 / 世界文字</td><td>帧号、损失值</td></tr>
+                <tr><td><code>Model</code> / <code>Frustum</code>（:119, :198）</td><td>画一个模型 / 视锥</td><td>相机诊断</td></tr>
+                <tr><td><code>SetDepthRendering</code>（:20）</td><td>开关深度测试</td><td>被 <code>__DRAW__</code> 包着，别自己乱关</td></tr>
+                <tr><td><code>ScreenWidth</code> / <code>ScreenHeight</code>（:12, :16）</td><td>屏幕尺寸</td><td>归一化坐标换算</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            图元是「画一帧消失一帧」的，所以<strong>所有 <code>Draw.*</code> 调用都必须放在 <code>Program.Draw</code> 里每帧重发</strong>；
+            在 <code>Start</code> 里画一次，你只会看到它在第一帧闪一下。
+            与之相对，<em>实体几何</em>由 <code>Standalone.Primitives</code> 创建并常驻场景——
+            它就是 <code>Standalone.py</code> 第 47 行 <code>LoadModule("Primitive")</code> 指向的 <code>Standalone/Primitive.py</code>，
+            提供 <code>CreateSphere(name, radius=0.5, position=None, rotation=None, parent=None)</code>（第 18 行）
+            和 <code>CreateCube(...)</code>（第 9 行）这类 <code>Create*</code> 工厂，返回的是普通 <code>Entity</code>。
+            两者的分工是：<strong>要调试用 Draw，要参与层级和被相机跟随用 Primitives。</strong>
+        </p>
+
+        <pre><code class="language-python"># 文件：Demos/ECS/Program.py（第 53-54 行，节选）
+def Standalone(self):
+    self.Standalone.Camera.SetTarget(self.Root1)</code></pre>
+
+        <p>
+            这段解释了第 03 节那条顺序合约的实际后果：<strong><code>Camera.SetTarget</code> 必须在 <code>Standalone()</code> 里调，
+            不能放在 <code>Start()</code> 里</strong>。因为相机住在 <code>self.Standalone</code> 上，
+            而 <code>Standalone</code> 是在 <code>Program.Start</code> <em>之前</em>由 <code>AI4Animation</code> 建的、
+            但你的 <code>Program.Standalone</code> 才是第一次拿到它的时机。
+            放 <code>Start</code> 里的典型症状是「相机不跟随，画面永远从原点看出去」，或者干脆 <code>AttributeError</code>。
+        </p>
+
+        <p>
+            ECS demo 的 <code>Draw</code> / <code>GUI</code>（第 56-60 行）分别调 <code>Scene.DrawHierarchy()</code> 与 <code>Scene.DrawHandles()</code>，
+            是「层次可视化」的标准写法；<code>CustomBehavior1</code>（第 62-79 行）里两个约定要记住：
+            <strong>用 <code>.copy()</code> 防止多个组件共享同一份矩阵数组</strong>，
+            以及 <code>Tensor.Sin(Frequency * 360 * Time.TotalTime, inDegrees=True)</code>
+            ——角度以<em>度</em>为单位且必须显式声明 <code>inDegrees=True</code>，这是第 03 章那条单位约定的落地。
+        </p>
+
+        <details>
+            <summary>进阶：延迟渲染的 pass 顺序（初学者可跳过）</summary>
+            <div class="details-content">
+                <p>
+                    <code>Standalone/RenderPipeline.py</code> 第 262-282 行给出一条帧的 pass 链：
+                    <strong>ShadowMap → GBuffer → SSAO+Shadows → Blur → Light → Bloom → Debug → FXAA</strong>。
+                    对你写 demo 的实际影响只有两条：
+                    第一，<code>Debug</code> 排在光照之后，所以你画的图元不会被 bloom 和阴影染色，颜色是可信的；
+                    第二，GBuffer 意味着几何先写入多目标缓冲，
+                    所以「半透明叠加」的行为和 forward 管线不同，画大量透明图元时顺序仍然会影响观感。
+                    <code>Standalone.py</code> 第 36-42 行还有一条平台分支：<strong>macOS 强制走 ForwardRenderPipeline</strong>，
+                    原因是它的驱动上延迟管线有问题——这也是同一份 demo 在 Mac 上阴影表现不一致的根源。
+                </p>
+            </div>
+        </details>
+
+        <div class="callout callout-warning">
+            <p>
+                <code>Standalone/VideoRecorder.py</code> 第 6 行是 <code>import pyscreenrec</code>，
+                而 <strong>pyscreenrec 只在 Linux 上装得上</strong>。
+                后果：Windows 与 macOS 上「导出视频」这条路是断的，症状通常是导入期 <code>ImportError</code>
+                或者录制按钮点了没反应。第 16 章讲导出时会给出替代方案（逐帧截屏再合成）。
+            </p>
+        </div>
+
+        <h2>Time 与帧率：切窗口后为什么动画变慢</h2>
+
+        <p>
+            <code>Time</code> 的三个字段只在<em>一个</em>地方被写：<code>AI4Animation.Update</code>（第 91-97 行）的 92-93 行。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 91-97 行，节选）
+def Update(self, deltaTime):
+    Time.DeltaTime = deltaTime * Time.Timescale
+    Time.TotalTime += Time.DeltaTime
+    if self.Standalone is not None:
+        self.Standalone.Update()
+    else:
+        self.__UPDATE__()</code></pre>
+
+        <p>
+            <code>Timescale</code> 直接乘在 DeltaTime 上，所以它是「时间尺度」而不是「倍帧」：
+            设 0.5 之后 <code>TotalTime</code> 走得慢一半，你的 <code>Tensor.Sin(... TotalTime)</code> 自然变慢，
+            而所有依赖 <code>DeltaTime</code> 的积分也一致地变慢——这是它对<em>整个框架</em>自洽的原因。
+            反过来，想「跳帧」不该用 Timescale，应该在 MANUAL 模式下自己决定每次推进多少。
+        </p>
+
+        <pre><code class="language-python"># 文件：ai4animation/Standalone/Standalone.py（第 11-15 行，节选）
+IS_MACOS = ...
+WIDTH, HEIGHT = 1920, 1080
+MAX_DELTA_TIME = 1.0 / 30.0</code></pre>
+
+        <p>
+            <code>Run</code> 主循环（第 97-100 行）在把 <code>dt</code> 交给 <code>Update</code> 之前调 <code>LimitDeltaTime</code>，
+            把单帧时长钳在 <code>1/30 ≈ 33.3ms</code> 以内。这条设计的取舍很实在：
+            你切到别的窗口、或者在断点上停了二十秒，回来时真实 <code>dt</code> 可能是 20.0——
+            若不钳制，所有 <code>TotalTime</code> 相关动画会瞬移到二十秒之后，角色直接跳到轨迹末尾，
+            基于速度估制的模块还会算出一个荒谬的大速度。
+            钳制的代价是<strong>它会掩盖真实的卡顿</strong>：帧率掉到 5fps 时动画看起来只是「变慢了」，
+            而 <code>DeltaTime</code> 报给你的永远是 33ms，profiler 里看不出问题。
+            排查性能请读帧计数或者 raylib 的 FPS，不要读 <code>Time.DeltaTime</code>。
+        </p>
+
+        <p>
+            优雅退出只有一个入口：<code>Standalone.Exit()</code>（第 102 行）。
+            HEADLESS 那个 <code>while True</code> 不调它，也没有别的路径能让 <code>__init__</code> 返回。
+        </p>
+
+        <h2>与 Unity 研究线的落差</h2>
+
+        <details>
+            <summary>对照：引擎替你调度的那部分，Python 版写成了约 150 行可读代码</summary>
+            <div class="details-content">
+                <p>三条落差，各自对应本章一节内容：</p>
+                <ul>
+                    <li><strong>调度：</strong>Unity 由引擎在合适时机回调 <code>Awake/Start/Update/LateUpdate/OnGUI</code>，
+                        时机不可见但被引擎保证；Python 版把整条链写死在 <code>AI4Animation.py</code> 的四个双下划线方法里，
+                        总共 150 行不到，读完你就知道每个回调的确切时刻——也再没有 <code>LateUpdate</code> 这种「所有 Update 之后」的时机。</li>
+                    <li><strong>实体：</strong>Unity 是 GameObject + 组件列表，Inspector 负责序列化参数；
+                        Python 版是 <code>Entity</code> 对象 + 三条并行数组，参数靠函数位置参数传，没有编辑器序列化，也就没有「忘了 Apply」这类问题。</li>
+                    <li><strong>绘制：</strong>Unity 走引擎渲染管线与材质系统，调试图元靠 <code>Gizmos</code>；
+                        Python 版自己实现了延迟管线（<code>RenderPipeline.py</code>）与一整套 <code>Draw.*</code>，
+                        且默认关掉深度测试——这是「Gizmos 永远可见」的行为，但它作用在<em>整个</em> Draw 阶段。</li>
+                </ul>
+                <p>
+                    体量对照：Unity 侧 <code>SIGGRAPH_2024/Unity/Assets/Projects/CodebookMatching/MotionController/MotionController.cs</code>
+                    单个文件就有 861 行。同一件事在 Python 版里被拆进 Actor、Scene、几个 demo 组件，
+                    每个都不到两百行——好处是每处都能读到底，坏处是很多工程化保障（预热、池化、异常边界）需要你自己补。
+                </p>
+            </div>
+        </details>
+
+        <h2>翻车案例集</h2>
+
+        <p>下面九个是本章机制直接推导出的症状，全部有对应的真实成因，建议当索引而不是当故事读。</p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>症状</th><th>成因</th><th>处置</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>脚本跑完第一份数据就不再动</td><td class="td bad">HEADLESS 的 <code>while True</code>（:79-86）没有退出条件</td><td class="td good">改用 <code>Mode.MANUAL</code>，自己写帧循环与结束条件</td></tr>
+                <tr><td>组件的 <code>Update</code> 从没被调用，也没有报错</td><td class="td bad"><code>AddComponent</code> 同类型重复时只打印并返回 <code>None</code>（Entity:181-194）</td><td class="td good">接住返回值并 <code>assert comp is not None</code></td></tr>
+                <tr><td>多个实体做同样动作，结果只有一个在动</td><td class="td bad">忘 <code>.copy()</code>，几个组件共享同一份矩阵数组，互相覆盖</td><td class="td good">写入前 <code>array.copy()</code>；ECS demo 第 62-79 行就是这么做的</td></tr>
+                <tr><td>本地正常，服务器上逻辑「不生效」</td><td class="td bad">把状态改动写进了 <code>Draw</code>，而 <code>__DRAW__</code> 在无 Standalone 时整体跳过</td><td class="td good">状态只写在 <code>Update</code>；<code>Draw</code> 视为纯函数</td></tr>
+                <tr><td>相机不跟随，画面固定从原点看</td><td class="td bad"><code>Camera.SetTarget</code> 写在 <code>Start</code> 里，此时拿不到相机</td><td class="td good">挪到 <code>Program.Standalone</code>（ECS demo :53-54）</td></tr>
+                <tr><td>双击 demo 什么都不弹，进程也不退</td><td class="td bad"><code>HasDisplay</code> 判为无显示器，静默走 HEADLESS</td><td class="td good">显式传 <code>mode=Mode.STANDALONE</code> 看真实报错，或接受无窗口并改成 MANUAL</td></tr>
+                <tr><td>动画莫名「变慢」但 profiler 一切正常</td><td class="td bad"><code>MAX_DELTA_TIME = 1/30</code> 钳住了 DeltaTime，卡顿被伪装成慢动作</td><td class="td good">用帧计数/引擎 FPS 判断性能，别读 <code>Time.DeltaTime</code></td></tr>
+                <tr><td><code>FindChild("hand_l")</code> 后一行 <code>AttributeError: NoneType</code></td><td class="td bad">子树里同名命中多个，实现选择打印并返回 <code>None</code>（Entity:153-179）</td><td class="td good">先解决重命名（导入时改名），不要靠 <code>try/except</code> 兜</td></tr>
+                <tr><td>HEADLESS 下 <code>entity.Handle</code> 与 Actor 网格是 <code>None</code></td><td class="td bad">手柄与蒙皮网格只在 STANDALONE 分支创建（Entity:25-26, Actor:210-252）</td><td class="td good">所有界面与可视化 API 之前先判 <code>IsStandalone()</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>本章小结</h2>
+
+        <ul>
+            <li><code>AI4Animation.__init__</code>（第 45-88 行）不是准备阶段，它是程序的一生：STANDALONE 与 HEADLESS 两个分支都在里面转循环，只有 MANUAL 分支的 <code>pass</code> 会把控制权还给你。</li>
+            <li>模式由 <code>DetermineRunMode</code>（第 39-43 行）依据 <code>HasDisplay</code>（第 125-151 行）自动决定，远程会话与无 X 转发的 SSH 会<strong>静默退化成 HEADLESS</strong>；要确认就打印 <code>IsStandalone()</code>。</li>
+            <li>回调顺序是合约：<code>Update</code> 和 <code>GUI</code> 先 Program 后 Scene，<code>Draw</code> 先 Scene 后 Program；改状态只写在 Update，画图只写在 Draw。</li>
+            <li><code>__DRAW__</code> 整体包在 <code>SetDepthRendering(False/True)</code> 里，所以所有调试图元不参与深度测试、不会被地面或角色挡住——这是后面所有敢往场景里堆图元的章节的前提。</li>
+            <li>场景是三条并行数组 <code>Entities / Transforms / Scales</code>（<code>Scene.py:10-13</code>），起点是 <code>Transform.Identity(0)</code>，下标即身份；数组顺序与父子顺序无关，按层级要走 <code>GetHierarchy()</code>。</li>
+            <li>实体的 <code>SetPosition / SetRotation / SetTransform</code> 用的是 delta 广播：算出改变量，左乘到整棵子树，所以父动子随是刚性且免递归的；<code>SetScale</code> 因为 scale 在数组外，需要额外处理。</li>
+            <li><code>AddComponent</code> 对同类型组件是幂等拒绝并<strong>返回 None</strong>；<code>FindChild</code> 重名时打印并返回 None。两个静默失败点都必须自己判空。</li>
+            <li>组件生命周期只有三步：<code>__init__</code> → 立刻 <code>Start(params)</code> →（STANDALONE 下）<code>Standalone()</code>。没有延迟到下一帧的 Start，也没有依赖注入阶段。</li>
+            <li>Actor 是「两份状态」的样板：内部持局部姿态矩阵数组，通过 <code>SyncToScene</code> 写入 <code>Scene.Transforms</code> 的连续区间；渲染读的是世界矩阵，永远不要直接改那段切片。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <h4>延伸阅读</h4>
+            <ul>
+                <li>raylib 官方文档的 <em>rlgl</em> 与 window 章节：本章 <code>Standalone.py</code> 第 30-42 行的 <code>SetConfigFlags</code> / <code>InitWindow</code> / <code>BeginDrawing</code> 全部一一对应。</li>
+                <li>Glenn Fiedler 的 <em>Data-Oriented Design</em>：第 4 节「并行数组而非对象图」是它的教科书式落地，能解释为什么 <code>[N,4,4]</code> 一次乘比 N 次属性访问快两个数量级。</li>
+                <li>Unity 手册的 <em>Order of execution for event functions</em>：对照读你会发现这套框架是把 Unity 的 <code>Awake/Start/Update/LateUpdate/OnGUI</code> 简化成了 <code>Start/Standalone/Update/Draw/GUI</code>，并砍掉了 <code>LateUpdate</code>。</li>
+                <li>第 03 章「数学层：四层表示、批量维约定与样条」：<code>Transform.Identity(0)</code> 与批量乘法在那一章有完整推导。</li>
+                <li>第 17 章排错手册：本章列出的九个翻车案例都有对应的现场症状与最小复现。</li>
+            </ul>
+        </div>
+
+        <p>
+            现在容器和调度都有了：一段 <code>[F, J, 4, 4]</code> 可以灌进 <code>Scene.Transforms</code>，
+            每帧按合约被更新、被画出来。但它还是一帧一帧的孤立数字，没有「这根骨头的位置应该由那三根决定」的概念。
+            下一章开始就把这些矩阵串起来——<em>前向运动学</em>沿父子链连乘，把局部姿态变成世界姿态；
+            <em>逆向运动学</em>反过来，从末端的手或脚推出该转多少角度。
+            你会看到第 03 章的四元数和这一章的 delta 广播，正是那套算法的两块基石。
+        </p>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="03-数学层变换四元数与样条.html">← 上一章：数学层：变换、四元数与样条</a>
+            <a href="05-前向与逆向运动学.html">下一章：前向与逆向运动学 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

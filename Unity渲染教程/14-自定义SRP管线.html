@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>自定义 SRP 管线 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="13-后处理效果.html">← 上一章</a>
+        <a href="15-SRP光照与阴影.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>自定义 SRP：管线骨架与绘制</h1>
+
+        <p>前 13 章都在 Unity 给定的管线里写 Shader。从本章起换视角：<strong>自己写管线</strong>。SRP（Scriptable Render Pipeline）把剔除、排序、Draw Call 提交的控制权交给 C#。亲手搭一条最小管线，URP 的每个行为都不再是黑盒。本章对应 Custom SRP 系列第 1–2 篇，基于 Unity 2022.3 LTS。</p>
+
+        <div class="version-info">
+            代码基准：Unity 2022.3 LTS + Core RP Library 14.x。原系列始于 2019.2，官方已升级到 2022.3；Unity 6 的 RenderGraph 是后续演进（本章末说明），核心概念不变。
+        </div>
+
+        <h2>三个类的职责</h2>
+
+        <figure class="diagram">
+<pre class="mermaid">
+classDiagram
+    class RenderPipelineAsset {
+        &lt;&lt;ScriptableObject&gt;&gt;
+        +CreatePipeline() RenderPipeline
+        配置面板：批处理开关等
+    }
+    class RenderPipeline {
+        +Render(context, cameras)
+        每帧入口：遍历相机
+    }
+    class CameraRenderer {
+        +Render(context, camera)
+        单相机：剔除→绘制→提交
+    }
+    class ScriptableRenderContext {
+        +Cull() CullingResults
+        +DrawRenderers()
+        +DrawSkybox()
+        +Submit()
+        +ExecuteCommandBuffer()
+    }
+    RenderPipelineAsset --> RenderPipeline : 创建（配置变化时重建）
+    RenderPipeline --> CameraRenderer : 每相机调用
+    CameraRenderer --> ScriptableRenderContext : 录制渲染指令
+</pre>
+            <figcaption>SRP 三件套：Asset 存配置、Pipeline 管每帧、CameraRenderer 管每相机；Context 是命令录制器</figcaption>
+        </figure>
+
+        <h3>最小可运行管线</h3>
+
+<pre><code class="language-csharp">using UnityEngine;
+using UnityEngine.Rendering;
+
+[CreateAssetMenu(menuName = "Rendering/Custom RP")]
+public class CustomRenderPipelineAsset : RenderPipelineAsset {
+    [SerializeField] bool useDynamicBatching = true, useGPUInstancing = true, useSRPBatcher = true;
+
+    protected override RenderPipeline CreatePipeline () {
+        return new CustomRenderPipeline(useDynamicBatching, useGPUInstancing, useSRPBatcher);
+    }
+}
+
+public class CustomRenderPipeline : RenderPipeline {
+    CameraRenderer renderer = new CameraRenderer();
+    bool useDynamicBatching, useGPUInstancing;
+
+    public CustomRenderPipeline (bool db, bool gi, bool srp) {
+        useDynamicBatching = db; useGPUInstancing = gi;
+        GraphicsSettings.useScriptableRenderPipelineBatching = srp;
+        GraphicsSettings.lightsUseLinearIntensity = true;   // 光源强度按线性空间解释
+    }
+
+    protected override void Render (ScriptableRenderContext context, Camera[] cameras) {
+        foreach (Camera cam in cameras)
+            renderer.Render(context, cam, useDynamicBatching, useGPUInstancing);
+    }
+}</code></pre>
+
+<pre><code class="language-csharp">public class CameraRenderer {
+    ScriptableRenderContext context;
+    Camera camera;
+    static ShaderTagId unlitShaderTagId = new ShaderTagId("SRPDefaultUnlit");
+
+    public void Render (ScriptableRenderContext ctx, Camera cam, bool db, bool gi) {
+        context = ctx; camera = cam;
+        PrepareBuffer();                       // Profiler 采样名
+        if (!Cull()) return;                   // 剔除失败（相机参数非法）
+
+        Setup();                               // 相机属性：VP 矩阵、清屏
+        DrawVisibleGeometry(db, gi);
+        DrawUnsupportedShaders();              // 洋红提示：不认识的 Pass
+        context.Submit();                      // 真正提交给 GPU
+    }
+
+    bool Cull () {
+        if (!camera.TryGetCullingParameters(out ScriptableCullingParameters p)) return false;
+        cullingResults = context.Cull(ref p);
+        return true;
+    }
+
+    void Setup () {
+        context.SetupCameraProperties(camera);
+        var flags = camera.clearFlags;
+        cmd.ClearRenderTarget(
+            flags &lt;= CameraClearFlags.Depth,
+            flags == CameraClearFlags.Color,
+            flags == CameraClearFlags.Color ? camera.backgroundColor.linear : Color.clear);
+        cmd.BeginSample(bufferName);
+        ExecuteBuffer();
+    }
+
+    void DrawVisibleGeometry (bool db, bool gi) {
+        var sorting = new SortingSettings(camera) { criteria = SortingCriteria.CommonOpaque };
+        var drawing = new DrawingSettings(unlitShaderTagId, sorting) {
+            enableDynamicBatching = db, enableInstancing = gi
+        };
+        var filtering = new FilteringSettings(RenderQueueRange.opaque);
+        context.DrawRenderers(cullingResults, ref drawing, ref filtering);
+        context.DrawSkybox(camera);
+        // 透明物体：换排序与队列范围再画一遍
+        sorting.criteria = SortingCriteria.CommonTransparent;
+        drawing.sortingSettings = sorting;
+        filtering.renderQueueRange = RenderQueueRange.transparent;
+        context.DrawRenderers(cullingResults, ref drawing, ref filtering);
+    }
+}</code></pre>
+
+        <ul>
+            <li><strong>Context 是录制器不是执行器</strong>：DrawRenderers/ClearRenderTarget 只是记录命令，<code>Submit()</code> 才打包提交。CommandBuffer 里的命令要 <code>ExecuteCommandBuffer</code> 转拷进 Context（拷贝后 buffer 清空可复用）。</li>
+            <li><strong>ShaderTagId 决定画哪些 Pass</strong>：DrawRenderers 只画 LightMode 匹配的 Pass。自定义管线用自己的 tag（如 "CustomLit"），这就是 URP 认 <code>UniversalForward</code>、不认 Built-in tag 的机制根源。</li>
+            <li><strong>颜色要 .linear</strong>：ClearRenderTarget 的颜色在线性空间工作，Gamma 值直接传会偏亮。</li>
+        </ul>
+
+        <h2>SRP Batcher：让 Draw Call 变便宜</h2>
+
+        <p>SRP Batcher 不减少 Draw Call 数量，而是<strong>把材质数据缓存在 GPU</strong>，同 Shader 不同材质连续绘制时跳过重复上传。代价是 Shader 必须遵守严格的 cbuffer 布局：</p>
+
+<pre><code class="language-hlsl">Shader "Custom RP/Unlit" {
+    Properties { _BaseColor ("Color", Color) = (1, 1, 1, 1) }
+    SubShader {
+        Pass {
+            HLSLPROGRAM
+            #pragma vertex UnlitPassVertex
+            #pragma fragment UnlitPassFragment
+            #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Common.hlsl"
+
+            // 材质属性：必须全部进 UnityPerMaterial
+            CBUFFER_START(UnityPerMaterial)
+                float4 _BaseColor;
+            CBUFFER_END
+
+            // 变换矩阵：必须全部进 UnityPerDraw（用了其中任何一个就要声明整组）
+            CBUFFER_START(UnityPerDraw)
+                float4x4 unity_ObjectToWorld;
+                float4x4 unity_WorldToObject;
+                float4 unity_LODFade;
+                real4 unity_WorldTransformParams;
+            CBUFFER_END
+
+            float4 UnlitPassVertex (float3 posOS : POSITION) : SV_POSITION {
+                float3 posWS = mul(unity_ObjectToWorld, float4(posOS, 1)).xyz;
+                return mul(UNITY_MATRIX_VP, float4(posWS, 1));
+            }
+            float4 UnlitPassFragment () : SV_TARGET { return _BaseColor; }
+            ENDHLSL
+        }
+    }
+}</code></pre>
+
+        <div class="callout callout-danger">
+            <strong>SRP Batcher 兼容性的三条铁律</strong>：①所有材质属性进 UnityPerMaterial，且<strong>每个 Pass 的布局完全一致</strong>（用 HLSLINCLUDE 共享最稳）；②UnityPerDraw 按组声明，缺一个 unity_LODFade 都会判不兼容；③MaterialPropertyBlock 直接打断。Inspector 选中 Shader 看 "SRP Batcher: compatible" 一行，Frame Debugger 看 "SRP Batch" 分组与打断原因——这两处是唯一的真相来源。
+        </div>
+
+        <h2>四种批处理怎么选</h2>
+
+        <table>
+            <thead><tr><th>手段</th><th>优化什么</th><th>适用</th><th>互斥点</th></tr></thead>
+            <tbody>
+                <tr><td>SRP Batcher</td><td>每 Draw 的 CPU 准备成本</td><td>同 Shader 多材质的常规场景（默认开）</td><td>MPB</td></tr>
+                <tr><td>GPU Instancing</td><td>Draw Call 数量</td><td>同网格同材质海量重复</td><td>MPB；与 SRP Batcher 同开时 Instancing 优先</td></tr>
+                <tr><td>动态批处理</td><td>Draw Call 数量</td><td>极小网格、无 instancing 支持的老平台</td><td>SRP Batcher 开启时不生效</td></tr>
+                <tr><td>静态批处理</td><td>Draw Call 数量</td><td>不动的物体</td><td>内存代价</td></tr>
+            </tbody>
+        </table>
+
+        <details>
+            <summary>点击展开：Unity 6 的 RenderGraph 与本章代码的关系</summary>
+            <div class="details-content">
+                <p>Unity 6 起 URP 全面转向 RenderGraph：Pass 先声明读写哪些资源，图编译器自动做资源生命周期管理、Pass 合并（Native RenderPass，移动端 TBDR 关键优化）与剔除。本章的"手动 CommandBuffer + 手动 RT 管理"是理解 RenderGraph 的前提——RenderGraph 只是把这套录制工作声明式化。原系列 2.0 之后的项目版教程（Render Graph、Renderer Lists、Forward+）覆盖了这条演进线，学完本章与后两章即可直接跟读。</p>
+            </div>
+        </details>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>画面全黑</strong>：Submit 没调；或 ClearRenderTarget 在 Draw 之后执行把画面清了。</li>
+            <li><strong>物体不出现</strong>：Pass 的 LightMode 与 ShaderTagId 不匹配；FilteringSettings 的 layerMask/queue 把它滤掉了。</li>
+            <li><strong>SRP Batcher 不兼容</strong>：逐条对照三条铁律，Inspector 会给出具体原因文本。</li>
+            <li><strong>Profiler 里看不到相机分段</strong>：BeginSample/EndSample 没配对，或 CommandBuffer 名字没设。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>SRP 三件套：Asset（配置）→ Pipeline（每帧）→ CameraRenderer（每相机）；Context 录制、Submit 提交</li>
+            <li>DrawRenderers 按 ShaderTagId + 排序 + 过滤画 Pass；不透明/透明分两轮</li>
+            <li>SRP Batcher 缓存材质数据，要求 UnityPerMaterial/UnityPerDraw 严格布局</li>
+            <li>四种批处理各有适用面；MPB 是 SRP Batcher 与 Instancing 的共同天敌</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/custom-srp/custom-render-pipeline/" target="_blank">Custom SRP 1 - Custom Render Pipeline</a> · <a href="https://catlikecoding.com/unity/tutorials/custom-srp/draw-calls/" target="_blank">2 - Draw Calls</a></li>
+                <li><a href="https://zhuanlan.zhihu.com/p/164858999" target="_blank">知乎中文翻译：SRP 系列 12 篇目录</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="13-后处理效果.html">← 上一章：后处理效果</a>
+            <a href="15-SRP光照与阴影.html">下一章：SRP 光照与阴影 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

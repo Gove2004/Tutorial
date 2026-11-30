@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>高级几何与映射 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="11-烘焙光照与渲染性能.html">← 上一章</a>
+        <a href="13-后处理效果.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>高级几何与映射</h1>
+
+        <p>本章覆盖原"进阶渲染"系列的几何侧四篇：平面/线框着色、曲面细分、顶点位移、三平面映射。它们共同的主题是<strong>突破"顶点数据只能来自网格"的限制</strong>——在 GPU 上生成几何、改写几何、换一种方式贴图。注意：原系列用的几何着色器与固定管线细分在现代平台已过时，本章同时给出当代替代路线。</p>
+
+        <h2>平面着色与线框：需要"三角形级"信息</h2>
+
+        <p>平面着色（每个面一个法线，低多边形风格）需要面法线，线框需要"到三角形边的距离"——两者都是<strong>三角形级</strong>数据，而顶点着色器只见顶点、片元着色器只见插值结果。三条路线：</p>
+
+        <ul>
+            <li><strong>几何着色器</strong>（原系列方案）：每三角形执行一次，能算面法线、发重心坐标。<code>#pragma geometry</code>，但 Metal/Vulkan 不支持、移动端全灭，且性能差——<strong>新项目不要用</strong>。</li>
+            <li><strong>导数法</strong>（当代平面着色标准做法）：片元里用世界坐标的屏幕空间导数叉积出面法线，零额外数据：</li>
+        </ul>
+
+<pre><code class="language-hlsl">float4 frag (v2f i) : SV_TARGET {
+    // ddx/ddy 是相邻像素差分，叉积即三角形平面法线
+    float3 faceNormal = normalize(cross(ddy(i.worldPos), ddx(i.worldPos)));
+    // 之后正常光照，得到硬边低多边形风格
+    float ndotl = max(0, dot(faceNormal, _WorldSpaceLightPos0.xyz));
+    return float4(albedo * ndotl * _LightColor0.rgb, 1);
+}</code></pre>
+
+        <ul>
+            <li><strong>重心坐标法</strong>（线框）：给每个三角形的三个顶点分别标 (1,0,0)/(0,1,0)/(0,0,1)，插值后任一分量接近 0 就在边附近。数据可以烘进 UV2/UV3（需要拆顶点，因为共享顶点无法携带三个不同值），或用 <code>nointerpolation</code> + 顶点 ID 技巧。片元里：</li>
+</ul>
+
+<pre><code class="language-hlsl">// i.bary 为插值后的重心坐标
+float3 d = fwidth(i.bary);                       // 屏幕空间变化率，保证线宽恒定
+float3 a = smoothstep(float3(0,0,0), d * _WireWidth, i.bary);
+float edge = 1 - min(min(a.x, a.y), a.z);        // 1 = 在边上
+float3 color = lerp(fillColor, wireColor, edge);</code></pre>
+
+        <div class="sidebar-note">
+            <strong>fwidth 是抗锯齿线框的灵魂</strong>：它给出重心坐标每像素的变化量，据此把线宽换算成"恰好 N 像素"，远处不糊、近处不粗。没有 fwidth 的线框在透视下宽窄不一。
+        </div>
+
+        <h2>曲面细分：让 GPU 生成顶点</h2>
+
+        <p>细分在顶点与片元之间插入两个可编程阶段（Hull/Domain，DX 命名）或固定细分器 + 控制阶段：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 960 210" role="img" aria-label="细分管线：顶点着色器输出控制点，Hull 阶段决定细分因子，固定细分器生成新顶点重心坐标，Domain 阶段对每个新顶点求值位移，再进光栅化">
+                <rect x="10" y="60" width="140" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="80" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">顶点着色器</text>
+                <text x="80" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">输出控制点</text>
+                <line x1="150" y1="95" x2="182" y2="95" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="182,90 190,95 182,100" fill="var(--primary)"/>
+                <rect x="190" y="60" width="150" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="265" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">Hull / 控制点</text>
+                <text x="265" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">决定细分因子</text>
+                <text x="265" y="158" text-anchor="middle" fill="var(--text-muted)" font-size="13">按距离/屏占比自适应</text>
+                <line x1="340" y1="95" x2="372" y2="95" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="372,90 380,95 372,100" fill="var(--primary)"/>
+                <rect x="380" y="60" width="150" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="455" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">固定细分器</text>
+                <text x="455" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">生成重心坐标</text>
+                <line x1="530" y1="95" x2="562" y2="95" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="562,90 570,95 562,100" fill="var(--primary)"/>
+                <rect x="570" y="60" width="150" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="645" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">Domain / 求值</text>
+                <text x="645" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">插值 + 高度位移</text>
+                <text x="645" y="158" text-anchor="middle" fill="var(--text-muted)" font-size="13">每个新顶点执行一次</text>
+                <line x1="720" y1="95" x2="752" y2="95" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="752,90 760,95 752,100" fill="var(--callout-tip-bar)"/>
+                <rect x="760" y="60" width="180" height="70" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="850" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">光栅化 → 片元</text>
+                <text x="850" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="12">与常规管线相同</text>
+                <text x="455" y="35" text-anchor="middle" fill="var(--text-muted)" font-size="13">一个三角形 → 最多 64× 细分 → 数百个新三角形</text>
+            </svg>
+            <figcaption>细分管线：Hull 定密度、细分器造顶点、Domain 定位移；顶点数在 GPU 上按需生成</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">#pragma target 4.6
+#pragma vertex tessVert
+#pragma hull hull
+#pragma domain domain
+#pragma fragment frag
+
+struct TessFactors { float edge[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };
+
+// 常量 Hull：按到相机距离决定细分密度
+TessFactors PatchConstant (InputPatch&lt;TessCtrl, 3&gt; patch) {
+    TessFactors f;
+    float3 center = (patch[0].worldPos + patch[1].worldPos + patch[2].worldPos) / 3;
+    float dist = distance(center, _WorldSpaceCameraPos);
+    float tess = clamp(_MaxTess * (1 - dist / _TessRange), 1, _MaxTess);
+    f.edge[0] = f.edge[1] = f.edge[2] = f.inside = tess;
+    return f;
+}
+
+[domain("tri")] [partitioning("fractional_odd")]
+[outputtopology("triangle_cw")] [patchconstantfunc("PatchConstant")] [outputcontrolpoints(3)]
+TessCtrl hull (InputPatch&lt;TessCtrl, 3&gt; patch, uint id : SV_OutputControlPointID) { return patch[id]; }
+
+[domain("tri")]
+v2f domain (TessFactors f, OutputPatch&lt;TessCtrl, 3&gt; patch, float3 bary : SV_DomainLocation) {
+    // 重心插值所有顶点属性
+    float3 pos = patch[0].pos * bary.x + patch[1].pos * bary.y + patch[2].pos * bary.z;
+    float3 normal = normalize(patch[0].n * bary.x + patch[1].n * bary.y + patch[2].n * bary.z);
+    float2 uv = patch[0].uv * bary.x + patch[1].uv * bary.y + patch[2].uv * bary.z;
+    // 高度位移：真轮廓凹凸（对比第 6 章视差映射的假凹凸）
+    float height = tex2Dlod(_HeightMap, float4(uv, 0, 0)).r;
+    pos += normal * (height - 0.5) * _Displacement;
+    // ... 变换到裁剪空间，输出 v2f
+}</code></pre>
+
+        <ul>
+            <li><strong>细分因子必须相邻面一致</strong>：共享边的两个三角形若细分密度不同，边上顶点不重合，出现裂缝。按<strong>边中点</strong>距离算 edge factor（而非面中心）是标准解法。</li>
+            <li><strong>位移后的法线</strong>：原法线不再正确。生产方案是采样高度图邻域差分重建，或预烘焙位移法线图。</li>
+            <li><strong>平台现实</strong>：Metal 无传统细分管线（可用 compute 模拟），移动端基本不可用。当代替代：网格着色器（Mesh Shader，桌面新硬件）、UE5 Nanite 式软件光栅、或干脆离线高模 + LOD。细分仍是桌面端雪地/泥地压痕、近景地形的可行方案。</li>
+        </ul>
+
+        <h2>三平面映射：不用 UV 贴图</h2>
+
+        <p>程序化生成的地形、没有展开的扫描模型，UV 无从谈起。三平面映射从世界坐标的三个轴向各投影一次，按法线朝向加权混合：</p>
+
+<pre><code class="language-hlsl">float3 TriplanarSample (sampler2D tex, float3 worldPos, float3 normal, float scale) {
+    float3 blend = pow(abs(normal), _BlendSharpness);   // 指数让过渡带更窄
+    blend /= (blend.x + blend.y + blend.z);
+    float3 x = tex2D(tex, worldPos.zy * scale).rgb;
+    float3 y = tex2D(tex, worldPos.xz * scale).rgb;
+    float3 z = tex2D(tex, worldPos.xy * scale).rgb;
+    return x * blend.x + y * blend.y + z * blend.z;
+}</code></pre>
+
+        <div class="callout callout-warning">
+            <strong>代价与破绽</strong>：采样 ×3（法线贴图也三平面则 ×9），只适合少量大面积材质；45° 斜面上三向混合会糊（过渡带固有缺陷）；物体移动时纹理"游动"（世界坐标投影），改用模型空间坐标可固定但失去无缝拼接。地形与岩石是最佳适用场景，角色皮肤不要用。
+        </div>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>平面着色有渐变</strong>：用了插值法线而不是导数面法线；或 ddx/ddy 顺序反了导致法线朝内。</li>
+            <li><strong>细分裂缝</strong>：edge factor 按面中心算了，改边中点；partitioning 模式两侧不一致。</li>
+            <li><strong>位移后光照平</strong>：没重建法线，高度变化没反映到光照。</li>
+            <li><strong>三平面接缝糊</strong>：加大 _BlendSharpness；仍糊说明该表面本就不适合三平面。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>三角形级信息的当代来源：导数（面法线）、重心坐标（线框）；几何着色器已过时</li>
+            <li>细分 = Hull 定密度 + 细分器造点 + Domain 位移；edge factor 按边算防裂缝</li>
+            <li>顶点位移给真轮廓，代价是法线重建与平台限制</li>
+            <li>三平面映射免 UV，代价三倍采样与斜面糊化，地形岩石专用</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/advanced-rendering/flat-and-wireframe-shading/" target="_blank">Flat &amp; Wireframe</a> · <a href="https://catlikecoding.com/unity/tutorials/advanced-rendering/tessellation/" target="_blank">Tessellation</a> · <a href="https://catlikecoding.com/unity/tutorials/advanced-rendering/surface-displacement/" target="_blank">Surface Displacement</a> · <a href="https://catlikecoding.com/unity/tutorials/advanced-rendering/triplanar-mapping/" target="_blank">Triplanar Mapping</a></li>
+                <li><a href="https://zhuanlan.zhihu.com/p/151807778" target="_blank">知乎中文翻译：进阶渲染 7 篇目录</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="11-烘焙光照与渲染性能.html">← 上一章：烘焙光照与渲染性能</a>
+            <a href="13-后处理效果.html">下一章：后处理效果 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

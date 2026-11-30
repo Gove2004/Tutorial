@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>课程总结 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">← 返回目录</a>
+        <a href="01-渲染管线与空间变换.html">回到第一章</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>课程总结</h1>
+        <p class="intro">18 章知识点浓缩，供快速复习。每条结论独立成立；卡住的条目点卡片标题回对应章节展开。</p>
+
+        <h2>知识地图</h2>
+        <p>四条主线：材质与光照（01–09）、管线机制（10–11）、自研与 URP（14–17）、综合实战（18）。箭头是真实依赖，不是章号顺序：</p>
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    C01[01 管线与空间变换] --> C02[02 Shader 基础]
+    C02 --> C03[03 纹理与合成]
+    C02 --> C04[04 光照基础]
+    C04 --> C05[05 多光源]
+    C03 --> C06[06 法线贴图]
+    C04 --> C06
+    C04 --> C07[07 阴影]
+    C06 --> C08[08 反射与 PBR]
+    C03 --> C09[09 透明渲染]
+    C05 --> C10[10 延迟与雾]
+    C07 --> C11[11 烘焙与性能]
+    C06 --> C12[12 高级几何]
+    C10 --> C13[13 后处理]
+    C02 --> C14[14 自定义 SRP]
+    C11 --> C14
+    C14 --> C15[15 SRP 光照阴影]
+    C07 --> C15
+    C15 --> C16[16 SRP 进阶]
+    C13 --> C16
+    C16 --> C17[17 URP 实战]
+    C06 --> C18[18 水面与流动]
+    C09 --> C18
+    C12 --> C18
+    C13 --> C18
+</pre>
+            <figcaption>依赖主线：Shader 骨架 → 光照材质 → 管线机制 → 自研 SRP → URP 工程化；18 章是四线汇合</figcaption>
+        </figure>
+
+        <h2>逐章要点</h2>
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-渲染管线与空间变换.html">01 - 渲染管线与空间变换</a></h3>
+                <ul>
+                    <li>可编程阶段只有顶点/片元；光栅化产片元，测试阶段决定谁留下</li>
+                    <li>MVP：M 到世界（光照参照系）、V 到观察、P 到裁剪；÷w 由 GPU 做</li>
+                    <li>点 w=1、方向 w=0；非统一缩放法线用逆转置（<code>mul(n, (float3x3)unity_WorldToObject)</code>）</li>
+                    <li>屏幕深度非线性，重建位置先 LinearEyeDepth</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：法线直接用 M 变换，模型一压扁光照就错。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-Shader基础.html">02 - Shader 基础</a></h3>
+                <ul>
+                    <li>ShaderLab 包装（Properties/SubShader/Pass/状态），HLSL 计算；属性两边同名声明</li>
+                    <li>语义接线：POSITION 进 → SV_POSITION 出 → SV_TARGET 颜色</li>
+                    <li>Tiling/Offset 靠 <code>_Tex_ST</code> + <code>TRANSFORM_TEX</code></li>
+                    <li>UV 当颜色输出是第一调试手段</li>
+                </ul>
+<pre><code class="language-hlsl">i.uv = TRANSFORM_TEX(v.texcoord, _MainTex); // uv * ST.xy + ST.zw</code></pre>
+                <div class="callout callout-danger"><strong>易错</strong>：洋红先查编译错，再查管线匹配（Built-in Shader 进 URP 必洋红）。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="03-纹理与材质合成.html">03 - 纹理与材质合成</a></h3>
+                <ul>
+                    <li>采样 = 过滤 + 寻址 + mip；数据贴图（法线/遮罩/噪声）必须关 sRGB</li>
+                    <li>细节纹理相乘要乘 <code>unity_ColorSpaceDouble</code>，中性灰才不变暗</li>
+                    <li>Splat：遮罩 RGBA 当四张贴图权重，加权后除以权重和</li>
+                    <li>移动端采样次数是硬成本：Array 纹理、mip 分支削减</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：遮罩图被 DXT 压缩串色 → 混合边界脏块；遮罩用高质量压缩。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="04-光照基础.html">04 - 光照基础</a></h3>
+                <ul>
+                    <li>漫反射 = albedo × 光色 × max(0, N·L)；插值后法线必须 normalize</li>
+                    <li>Blinn-Phong 用 H = normalize(L+V)，掠射角优于 Phong，衔接 PBR 的 NDF</li>
+                    <li>非金属高光不带材质色；diffuse+specular 要考虑能量守恒</li>
+                    <li>环境光兜底 ShadeSH9，背光面才不死黑</li>
+                </ul>
+<pre><code class="language-hlsl">float3 H = normalize(lightDir + viewDir);
+float3 spec = specColor * pow(max(0, dot(N, H)), power);</code></pre>
+                <div class="callout callout-danger"><strong>易错</strong>：N·L 不 clamp 出现负光照暗斑；高指数 pow 用 float 不用 half。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-多光源渲染.html">05 - 多光源渲染</a></h3>
+                <ul>
+                    <li>三种光源共用公式；<code>pos - worldPos * w</code> 统一方向光/位置光</li>
+                    <li>衰减要平滑归零（范围窗口），纯平方反比近处过曝且无法剔除</li>
+                    <li>ForwardAdd：每灯一遍几何，Blend One One + ZWrite Off + 不重复环境光</li>
+                    <li>前向 O(物体×灯)；Pixel Light Count 分级：逐像素/逐顶点/SH</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：Add Pass 忘 Blend One One → 只有最后一盏灯有效；漏 multi_compile_fwdadd → 聚光变点光。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="06-法线贴图与表面细节.html">06 - 法线贴图与表面细节</a></h3>
+                <ul>
+                    <li>TBN 切线空间让法线贴图可复用、随蒙皮变形；tangent.w 存镜像手性</li>
+                    <li>UnpackNormal 解码 DXT5nm；强度只缩 XY 再重建 Z</li>
+                    <li>细节法线 Whiteout 混合（XY 加、Z 乘），远处淡出</li>
+                    <li>视差偏移 UV 补遮挡感，轮廓仍是平的；掠射角要 POM</li>
+                </ul>
+<pre><code class="language-hlsl">float3 B = cross(N, T) * i.tangentWS.w;
+float3 wn = normalize(T * tn.x + B * tn.y + N * tn.z);</code></pre>
+                <div class="callout callout-danger"><strong>易错</strong>：丢 tangent.w → 镜像半边凹凸反向；整体缩放法线 → 强度调节无效。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="07-阴影.html">07 - 阴影</a></h3>
+                <ul>
+                    <li>Shadow Mapping：光源视角深度图 + 着色时深度比较</li>
+                    <li>粉刺加 bias（Normal Bias 优先），bias 过头变悬浮</li>
+                    <li>CSM 级联解决近处分辨率；PCF 多采样解决硬边</li>
+                    <li>镂空阴影投影 Pass 里 clip；半透明用抖动；透明队列默认不投影</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：AlphaTest 材质借 Fallback 投影 → 树叶投出方块影子，必须自写带 clip 的 ShadowCaster。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="08-反射与PBR材质.html">08 - 反射与 PBR 材质</a></h3>
+                <ul>
+                    <li>反射 = reflect(-V,N) 查 Cubemap；探针 mip 承担粗糙度模糊</li>
+                    <li>菲涅尔 Schlick：F₀ + (1−F₀)(1−cosθ)⁵；非金属 F₀≈0.04，金属取 albedo</li>
+                    <li>金属工作流：diffuse = albedo×(1−metallic)；roughness = 1−smoothness；GGX 用 roughness²</li>
+                    <li>AO 只衰减间接光；Emission 要 HDR+Bloom 才发光</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：金属发黑 = 场景没有反射探针/环境光，不是 Shader 错。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="09-透明渲染.html">09 - 透明渲染</a></h3>
+                <ul>
+                    <li>不透明前→后（Early-Z 性能），透明后→前（混合正确性）；2500 分界</li>
+                    <li>Blend = 片元×Src + 缓冲×Dst；加法混合免排序</li>
+                    <li>ZWrite Off 代价：排序依赖、深度系效果看不到透明物体</li>
+                    <li>凹面自遮挡：ColorMask 0 深度预写入 + ZTest LEqual 两 Pass</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：预乘 alpha 贴图用传统混合 → 粒子黑边，改 Blend One OneMinusSrcAlpha。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="10-延迟着色与雾效.html">10 - 延迟着色与雾效</a></h3>
+                <ul>
+                    <li>延迟 = Geometry Pass 存材质 + Light Pass 逐像素算光；O(物体 + 灯×覆盖像素)</li>
+                    <li>G-Buffer ≈16 字节/像素；透明、MSAA、特殊材质、移动带宽是四硬边界</li>
+                    <li>深度重建三步：UV+深度 → 逆投影除 w → 逆视图</li>
+                    <li>雾三曲线：线性/指数/指数平方；延迟管线雾在光照阶段统一算</li>
+                </ul>
+<pre><code class="language-hlsl">float4 vp = mul(unity_CameraInvProjection, float4(uv*2-1, depth, 1));
+float3 ws = mul(unity_CameraToWorld, vp / vp.w).xyz;</code></pre>
+                <div class="callout callout-danger"><strong>易错</strong>：重建忘除 w → 光照随相机漂移；天空盒不该吃雾。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="11-烘焙光照与渲染性能.html">11 - 烘焙光照与渲染性能</a></h3>
+                <ul>
+                    <li>静态吃 Lightmap（UV2 不可重叠），动态吃 Light Probes（L2 球谐插值）</li>
+                    <li>Mixed 决策：灯会变 → 实时；Shadowmask 平衡；Subtractive 移动端兜底</li>
+                    <li>LOD 按屏占比换档，cross-fade 消跳变（unity_LODFade）</li>
+                    <li>Instancing 解决同网格海量重复；MPB 打断 Instancing 与 SRP Batcher</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：动态物体烘焙后死黑 = 探针没布/没烘；per-object 颜色要走 instanced buffer 而非 MPB。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="12-高级几何与映射.html">12 - 高级几何与映射</a></h3>
+                <ul>
+                    <li>面法线用 ddx/ddy 叉积；线框用重心坐标 + fwidth 恒定线宽；几何着色器已过时</li>
+                    <li>细分：Hull 定密度 → 细分器造点 → Domain 位移；edge factor 按边中点算防裂缝</li>
+                    <li>顶点位移给真轮廓，法线要重建；Metal/移动端基本不可用</li>
+                    <li>三平面映射免 UV：三向投影按法线加权，代价 3× 采样、斜面糊</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：细分裂缝 = edge factor 按面中心算；位移后光照平 = 没重建法线。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="13-后处理效果.html">13 - 后处理效果</a></h3>
+                <ul>
+                    <li>骨架 = 全屏 Blit + _MainTex_TexelSize 偏移；平台 UV 翻转必处理</li>
+                    <li>Bloom：软阈值预过滤 → 降采样金字塔 → 升采样叠加；HDR 是前提；Karis 平均防闪</li>
+                    <li>DoF 按深度算 CoC；生产方案前景/背景分离防渗色</li>
+                    <li>FXAA 亮度找边+定向混合；顺序：Bloom → 色调映射 → 分级 → AA 最后</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：LDR 相机开 Bloom 没效果——太阳和白纸一样亮，提不出亮部。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="14-自定义SRP管线.html">14 - 自定义 SRP：管线骨架与绘制</a></h3>
+                <ul>
+                    <li>Asset（配置）→ Pipeline（每帧）→ CameraRenderer（每相机）；Context 录制、Submit 提交</li>
+                    <li>DrawRenderers 按 ShaderTagId + SortingSettings + FilteringSettings 挑 Pass</li>
+                    <li>SRP Batcher 缓存材质数据：UnityPerMaterial 全 Pass 一致 + UnityPerDraw 按组声明</li>
+                    <li>四批处理：SRP Batcher 降单 Draw 成本，Instancing 降数量，MPB 是共同天敌</li>
+                </ul>
+<pre><code class="language-hlsl">CBUFFER_START(UnityPerMaterial)
+    float4 _BaseColor;
+CBUFFER_END</code></pre>
+                <div class="callout callout-danger"><strong>易错</strong>：UnityPerDraw 缺 unity_LODFade 一个变量就判不兼容；Inspector 的原因文本是唯一真相。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="15-SRP光照与阴影.html">15 - SRP 光照与阴影</a></h3>
+                <ul>
+                    <li>光源从 CullingResults.visibleLights 提取，全局 cbuffer 上传，与材质 CBUFFER 分离</li>
+                    <li>阴影：Compute 矩阵 → DrawShadows 画图集 → 上传矩阵 → SAMPLER_CMP 比较采样</li>
+                    <li>纹素对齐消阴影游动；Normal Bias 在投影端；级联边界混合带</li>
+                    <li>烘焙三件套：Meta Pass、lightmap/探针上传、shadowmask 通道映射</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：普通采样器采阴影图返回深度不是比较结果——必须 TEXTURE2D_SHADOW + SAMPLER_CMP。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="16-SRP进阶特性.html">16 - SRP 进阶特性</a></h3>
+                <ul>
+                    <li>多光源单 Pass 循环数组 + 逐物体索引（默认 8 盏上限）；Forward+ 改按屏幕 tile 剔除</li>
+                    <li>点光阴影 6 面、聚光 1 面共用图集；点光按径向距离比较</li>
+                    <li>后处理显式 RT 链：格式一致、GetTemporary 用完即还、渲染缩放 UI 保全分辨率</li>
+                    <li>色彩分级烘 LUT，运行时一次采样；半纹素偏移必加</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：LUT 漏半纹素偏移 → 整体色偏+暗部色带；先用恒等 LUT 验证。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="17-URPShader实战.html">17 - URP Shader 实战</a></h3>
+                <ul>
+                    <li>LightMode 决定 Pass 命运：UniversalForward / ShadowCaster / DepthOnly / DepthNormals / Meta</li>
+                    <li>RenderPipeline tag 是 "UniversalPipeline"；UsePass 借 Lit 会破坏 SRP Batcher</li>
+                    <li>HLSLINCLUDE 共享 CBUFFER；TEXTURE2D/SAMPLER 分离，纹理不进 CBUFFER</li>
+                    <li>光照组装 SurfaceData + InputData 调 UniversalFragmentPBR；shader_feature 剥变体</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：缺 DepthOnly Pass → SSAO/软粒子等深度效果看不到该物体。</div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="18-水面与流动效果.html">18 - 水面与流动效果</a></h3>
+                <ul>
+                    <li>UV 扰动 = 梯度图偏移采样；双相位错半周期 + 三角波权重，重置藏在权重零点</li>
+                    <li>Gerstner：质点圆周运动，尖峰平谷；c=√(9.8/k)；总陡度 ≤1；法线 = cross(binormal, tangent)</li>
+                    <li>水体厚度 = LinearEyeDepth(场景深度) − 水面深度 → 泡沫/透明/折射</li>
+                    <li>折射 UV 深度回退防越界；URP 用 _CameraOpaqueTexture 不用 GrabPass</li>
+                </ul>
+                <div class="callout callout-danger"><strong>易错</strong>：三波各 0.5 陡度 → 总陡度 1.5 水面自交长刺；泡沫出现在深水 = 深度没线性化。</div>
+            </div>
+        </div>
+
+        <h2>核心概念速查</h2>
+        <table>
+            <thead><tr><th>概念</th><th>一句话结论</th><th>出处</th></tr></thead>
+            <tbody>
+                <tr><td>MVP</td><td>模型→世界→观察→裁剪；透视除法 GPU 做，深度非线性</td><td><a href="01-渲染管线与空间变换.html">01</a></td></tr>
+                <tr><td>法线逆转置</td><td>非统一缩放下法线变换矩阵 = M 的逆转置</td><td><a href="01-渲染管线与空间变换.html">01</a></td></tr>
+                <tr><td>Early-Z</td><td>不透明前→后绘制，被挡片元提前拒绝；clip 破坏它</td><td><a href="09-透明渲染.html">09</a></td></tr>
+                <tr><td>sRGB 贴图</td><td>颜色图开、数据图关；打包图整张按数据</td><td><a href="03-纹理与材质合成.html">03</a></td></tr>
+                <tr><td>半程向量</td><td>H = normalize(L+V)，Blinn-Phong 与 PBR NDF 的共同输入</td><td><a href="04-光照基础.html">04</a></td></tr>
+                <tr><td>切线空间</td><td>TBN 贴表面走，法线贴图可复用可变形；w 存手性</td><td><a href="06-法线贴图与表面细节.html">06</a></td></tr>
+                <tr><td>Shadow Bias</td><td>治粉刺；过量致悬浮；Normal Bias 优先</td><td><a href="07-阴影.html">07</a></td></tr>
+                <tr><td>菲涅尔</td><td>掠射角反射增强；F₀ 非金属 0.04、金属取 albedo</td><td><a href="08-反射与PBR材质.html">08</a></td></tr>
+                <tr><td>G-Buffer</td><td>材质属性的像素快照，光照与几何解耦，带宽是代价</td><td><a href="10-延迟着色与雾效.html">10</a></td></tr>
+                <tr><td>球谐光照</td><td>低频环境光压缩成 27 系数，一次求值；探针给动态物体</td><td><a href="11-烘焙光照与渲染性能.html">11</a></td></tr>
+                <tr><td>SRP Batcher</td><td>不减 Draw 数、减每 Draw 成本；CBUFFER 布局是铁律</td><td><a href="14-自定义SRP管线.html">14</a></td></tr>
+                <tr><td>Forward+</td><td>光源剔除粒度从物体换成屏幕 tile，大物体不再受限</td><td><a href="16-SRP进阶特性.html">16</a></td></tr>
+                <tr><td>Gerstner 波</td><td>圆周运动质点；陡度预算 Σs≤1；波速 √(g/k)</td><td><a href="18-水面与流动效果.html">18</a></td></tr>
+            </tbody>
+        </table>
+
+        <h2>常用 API / 宏速查</h2>
+        <table>
+            <thead><tr><th>用途</th><th>Built-in</th><th>URP / SRP</th></tr></thead>
+            <tbody>
+                <tr><td>顶点变换</td><td>UnityObjectToClipPos</td><td>TransformObjectToHClip / GetVertexPositionInputs</td></tr>
+                <tr><td>法线到世界</td><td>UnityObjectToWorldNormal</td><td>TransformObjectToWorldNormal</td></tr>
+                <tr><td>纹理采样</td><td>tex2D(_T, uv)</td><td>SAMPLE_TEXTURE2D(_T, sampler_T, uv)</td></tr>
+                <tr><td>阴影比较采样</td><td>SHADOW_ATTENUATION 宏</td><td>SAMPLE_TEXTURE2D_SHADOW + SAMPLER_CMP</td></tr>
+                <tr><td>深度线性化</td><td>LinearEyeDepth / Linear01Depth</td><td>同名（Core.hlsl）</td></tr>
+                <tr><td>主光数据</td><td>_WorldSpaceLightPos0 / _LightColor0</td><td>GetMainLight()</td></tr>
+                <tr><td>环境光</td><td>ShadeSH9</td><td>SampleSH(normalWS)</td></tr>
+                <tr><td>实例化</td><td>UNITY_INSTANCING_BUFFER / multi_compile_instancing</td><td>同体系 + UNITY_DOTS_INSTANCING（DOTS）</td></tr>
+                <tr><td>管线绘制</td><td>—（引擎内部）</td><td>context.Cull / DrawRenderers / DrawShadows / Submit</td></tr>
+                <tr><td>调试</td><td>Frame Debugger / RenderDoc</td><td>同左 + Rendering Debugger（URP 17+）</td></tr>
+            </tbody>
+        </table>
+
+        <h2>全课程陷阱清单</h2>
+        <table>
+            <thead><tr><th>症状</th><th>原因</th><th>解决</th></tr></thead>
+            <tbody>
+                <tr><td>模型压扁后光照错</td><td>法线用 M 直接变换</td><td>逆转置矩阵（<a href="01-渲染管线与空间变换.html">01</a>）</td></tr>
+                <tr><td>材质洋红</td><td>编译错 / 管线不匹配</td><td>先 Console 后 Tags（<a href="02-Shader基础.html">02</a>）</td></tr>
+                <tr><td>Tiling 改了没反应</td><td>缺 _Tex_ST + TRANSFORM_TEX</td><td>补声明与宏（<a href="02-Shader基础.html">02</a>）</td></tr>
+                <tr><td>细节纹理整体偏暗</td><td>没乘 unity_ColorSpaceDouble</td><td>Linear 空间补偿（<a href="03-纹理与材质合成.html">03</a>）</td></tr>
+                <tr><td>特定角度暗斑</td><td>N·L 未 clamp / 法线未归一化</td><td>max(0,·) + normalize（<a href="04-光照基础.html">04</a>）</td></tr>
+                <tr><td>只有最后一盏灯有效</td><td>ForwardAdd 缺 Blend One One</td><td>加法混合 + ZWrite Off（<a href="05-多光源渲染.html">05</a>）</td></tr>
+                <tr><td>灯越多物体越亮</td><td>Add Pass 重复加环境光</td><td>环境光只在 Base（<a href="05-多光源渲染.html">05</a>）</td></tr>
+                <tr><td>一半模型凹凸反向</td><td>丢 tangent.w 手性</td><td>cross(N,T)*w（<a href="06-法线贴图与表面细节.html">06</a>）</td></tr>
+                <tr><td>表面条纹自阴影</td><td>Shadow Map 分辨率 + 无 bias</td><td>Normal Bias 优先（<a href="07-阴影.html">07</a>）</td></tr>
+                <tr><td>阴影脱离物体悬浮</td><td>bias 过量</td><td>降到粉刺刚消失（<a href="07-阴影.html">07</a>）</td></tr>
+                <tr><td>金属全黑</td><td>无环境反射来源</td><td>反射探针/天空盒（<a href="08-反射与PBR材质.html">08</a>）</td></tr>
+                <tr><td>粒子黑边</td><td>预乘贴图用传统混合</td><td>Blend One OneMinusSrcAlpha（<a href="09-透明渲染.html">09</a>）</td></tr>
+                <tr><td>凹面透明内壁盖外壁</td><td>ZWrite Off 无自遮挡</td><td>深度预写入两 Pass（<a href="09-透明渲染.html">09</a>）</td></tr>
+                <tr><td>光照随相机漂移</td><td>深度重建忘除 w</td><td>vp /= vp.w（<a href="10-延迟着色与雾效.html">10</a>）</td></tr>
+                <tr><td>动态物体烘焙后死黑</td><td>探针缺失/未烘</td><td>布探针 + Bake（<a href="11-烘焙光照与渲染性能.html">11</a>）</td></tr>
+                <tr><td>用了 MPB 反而更卡</td><td>打断 Instancing/SRP Batcher</td><td>instanced buffer（<a href="11-烘焙光照与渲染性能.html">11</a>）</td></tr>
+                <tr><td>细分表面裂缝</td><td>edge factor 按面中心</td><td>按边中点距离（<a href="12-高级几何与映射.html">12</a>）</td></tr>
+                <tr><td>Bloom 无效果/闪烁</td><td>LDR 相机 / 缺 Karis 平均</td><td>开 HDR / 加权降采样（<a href="13-后处理效果.html">13</a>）</td></tr>
+                <tr><td>SRP Batcher 不兼容</td><td>CBUFFER 布局不一致/缺组</td><td>HLSLINCLUDE 共享（<a href="14-自定义SRP管线.html">14</a>）</td></tr>
+                <tr><td>阴影随相机游动</td><td>阴影图未纹素对齐</td><td>平移吸附纹素网格（<a href="15-SRP光照与阴影.html">15</a>）</td></tr>
+                <tr><td>阴影全黑或全亮</td><td>没用比较采样器</td><td>SAMPLER_CMP（<a href="15-SRP光照与阴影.html">15</a>）</td></tr>
+                <tr><td>调色后暗部色带</td><td>LUT 缺半纹素偏移</td><td>恒等 LUT 先验证（<a href="16-SRP进阶特性.html">16</a>）</td></tr>
+                <tr><td>深度效果看不到物体</td><td>缺 DepthOnly Pass</td><td>补 Pass（<a href="17-URPShader实战.html">17</a>）</td></tr>
+                <tr><td>水面长刺自交</td><td>总陡度 &gt; 1</td><td>Σsteepness ≤ 1（<a href="18-水面与流动效果.html">18</a>）</td></tr>
+                <tr><td>折射里出现岸上物体</td><td>扰动 UV 越界</td><td>深度回退检查（<a href="18-水面与流动效果.html">18</a>）</td></tr>
+            </tbody>
+        </table>
+
+        <h2>进阶路径</h2>
+        <ul>
+            <li><strong>RenderGraph 与 Unity 6</strong>：<a href="https://catlikecoding.com/unity/tutorials/custom-srp/" target="_blank">Custom SRP 项目版 2.0+</a>（Render Graph、Renderer Lists、Forward+、3D LUT）——本教程 14–16 章的直接续篇</li>
+            <li><strong>BRDF 深水区</strong>：<a href="https://google.github.io/filament/Filament.html" target="_blank">Filament 文档</a>（微表面推导）+ <a href="https://learnopengl.com/Guest-Articles/2022/Phys.-Based-Bloom" target="_blank">Physical Bloom</a></li>
+            <li><strong>Shader Graph 与手写并存</strong>：<a href="https://www.cyanilux.com/tutorials/" target="_blank">Cyan 系列</a>——Graph 做原型、手写做性能关键材质</li>
+            <li><strong>实战方向</strong>：把第 18 章四节效果拼成完整水面（URP 下重写）；给自己的 SRP 加 Forward+；用 RenderDoc 逐帧分析一款喜欢的游戏</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <strong>复习建议</strong>：先只看知识地图与速查表回忆细节，卡住的条目再点回章节。陷阱清单适合在调试卡壳时当"症状索引"倒查。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="01-渲染管线与空间变换.html">回到第一章 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

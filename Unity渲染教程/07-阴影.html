@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>阴影 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="06-法线贴图与表面细节.html">← 上一章</a>
+        <a href="08-反射与PBR材质.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>阴影</h1>
+
+        <p>阴影的本质是一个可见性问题：<strong>这个片元能被光源看到吗？</strong>Shadow Mapping 用"从光源拍一张深度图"来回答。本章走通平行光阴影的完整链路——投影 Pass、级联、采样、软阴影——并逐一解释阴影粉刺、悬浮、锯齿这三大顽疾的成因与对策。第 15 章会在自定义 SRP 里把这套机制亲手实现一遍。</p>
+
+        <h2>Shadow Mapping 的两遍结构</h2>
+
+        <figure class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+    participant CPU as CPU（管线）
+    participant SM as Shadow Map
+    participant FB as 帧缓冲
+    CPU->>SM: Pass 1 ShadowCaster：从光源视角渲染深度
+    Note over SM: 每个纹素 = 光源到最近遮挡物的距离
+    CPU->>FB: Pass 2 ForwardBase：正常渲染物体
+    FB->>SM: 片元变换到光源空间，采样比较深度
+    alt 片元深度 > 图中深度 + bias
+        SM-->>FB: 被遮挡 → 光照 × 阴影衰减
+    else 片元深度 ≤ 图中深度
+        SM-->>FB: 被照亮 → 完整光照
+    end
+</pre>
+            <figcaption>阴影两遍：先从光源存深度，再在着色时比较"我离光源的距离"与"最近遮挡物的距离"</figcaption>
+        </figure>
+
+        <h3>ShadowCaster Pass</h3>
+
+        <p>投影只需要深度，不需要颜色。Built-in 管线下最简单的做法是 <code>Fallback "Diffuse"</code> 借用内置投影 Pass；自己写则用：</p>
+
+<pre><code class="language-hlsl">Pass {
+    Tags { "LightMode" = "ShadowCaster" }
+    HLSLPROGRAM
+    #pragma vertex shadowVert
+    #pragma fragment shadowFrag
+    #pragma multi_compile_shadowcaster
+    #include "UnityCG.cginc"
+
+    struct v2f { V2F_SHADOW_CASTER; };
+    v2f shadowVert (appdata_base v) {
+        v2f o;
+        TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
+        return o;
+    }
+    float4 shadowFrag (v2f i) : SV_TARGET {
+        SHADOW_CASTER_FRAGMENT(i)
+    }
+    ENDHLSL
+}</code></pre>
+
+        <p>这套宏封装了平台差异：支持深度纹理的平台只写深度（片元输出空），不支持的平台把深度编码进 RGBA。<strong>Alpha Test 材质必须自己写投影 Pass 并 clip</strong>，否则树叶投出的是整块方形的影子。</p>
+
+        <h3>采样与比较</h3>
+
+<pre><code class="language-hlsl">// ForwardBase Pass 中
+#pragma multi_compile_fwdbase          // 编译阴影相关变体
+#include "AutoLight.cginc"
+
+struct v2f {
+    // ...
+    SHADOW_COORDS(4)                    // 声明阴影坐标插值器
+};
+v2f vert (appdata_full v) {
+    // ...
+    TRANSFER_SHADOW(o)                  // 算光源空间投影坐标
+    return o;
+}
+float4 frag (v2f i) : SV_TARGET {
+    float shadow = SHADOW_ATTENUATION(i);   // 1 = 全亮，0 = 全暗
+    float3 lighting = diffuseSpecular * _LightColor0.rgb * shadow + ambient;
+    return float4(lighting, 1);
+}</code></pre>
+
+        <div class="sidebar-note">
+            <strong>屏幕空间阴影</strong>：Unity 桌面端默认最后一道级联用屏幕空间阴影——先取相机深度重建世界坐标，再投到光源空间比较，省掉远处物体的 ShadowCaster 绘制。这解释了为什么 Frame Debugger 里远处物体没有投影 Draw Call 却仍有阴影。
+        </div>
+
+        <h2>三大顽疾</h2>
+
+        <h3>1. 阴影粉刺（Shadow Acne）</h3>
+
+        <p>Shadow Map 分辨率有限，一个纹素覆盖一片斜面。斜面自身的深度在纹素内连续变化，而图里只有一个值——半个纹素判"被自己挡住"，出现条纹状自阴影。对策是<strong>深度偏移（bias）</strong>：比较时给片元深度减一点余量。Unity 在投影阶段沿法线偏移顶点（Normal Bias）+ 深度方向偏移（Depth Bias），Light 组件上可调。</p>
+
+        <div class="callout callout-danger">
+            <strong>bias 的代价是悬浮（Peter Panning）</strong>：偏移过大，物体脚底的阴影脱离物体，像飘在地上。调参原则：Normal Bias 优先（沿法线收缩投影体，对接触面影响小），Depth Bias 少量兜底；两者都从最小值往上调到粉刺刚好消失。
+        </div>
+
+        <h3>2. 锯齿与分辨率不足</h3>
+
+        <p>一张 4K Shadow Map 铺满整个视锥，近处每个阴影像素仍占几个屏幕像素。<strong>级联阴影（CSM）</strong>把视锥按距离切成 2/4 段，每段独享一张图——近处密、远处疏：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 800 260" role="img" aria-label="级联阴影示意：视锥从相机向外切成四段，每段一张阴影图，近处级联覆盖范围小精度高，远处覆盖大精度低">
+                <polygon points="60,130 740,40 740,220" fill="none" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="6 4"/>
+                <circle cx="60" cy="130" r="6" fill="var(--text-strong)"/>
+                <text x="52" y="160" text-anchor="middle" fill="var(--text-muted)" font-size="13">相机</text>
+                <line x1="180" y1="114" x2="180" y2="146" stroke="var(--primary)" stroke-width="2"/>
+                <line x1="340" y1="93" x2="340" y2="167" stroke="var(--primary)" stroke-width="2"/>
+                <line x1="540" y1="67" x2="540" y2="193" stroke="var(--primary)" stroke-width="2"/>
+                <rect x="70" y="185" width="100" height="40" rx="6" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="120" y="210" text-anchor="middle" fill="var(--text-strong)" font-size="13">级联 1</text>
+                <rect x="190" y="185" width="140" height="40" rx="6" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="260" y="210" text-anchor="middle" fill="var(--text-strong)" font-size="13">级联 2</text>
+                <rect x="350" y="185" width="180" height="40" rx="6" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="440" y="210" text-anchor="middle" fill="var(--text-strong)" font-size="13">级联 3</text>
+                <rect x="550" y="185" width="190" height="40" rx="6" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="645" y="210" text-anchor="middle" fill="var(--text-strong)" font-size="13">级联 4</text>
+                <text x="120" y="245" text-anchor="middle" fill="var(--text-muted)" font-size="12">同分辨率</text>
+                <text x="260" y="245" text-anchor="middle" fill="var(--text-muted)" font-size="12">同分辨率</text>
+                <text x="440" y="245" text-anchor="middle" fill="var(--text-muted)" font-size="12">同分辨率</text>
+                <text x="645" y="245" text-anchor="middle" fill="var(--text-muted)" font-size="12">同分辨率</text>
+                <text x="400" y="30" text-anchor="middle" fill="var(--text-muted)" font-size="14">每张图覆盖的世界范围逐级变大 → 纹素密度逐级变稀</text>
+            </svg>
+            <figcaption>CSM：把分辨率花在刀刃上，近处阴影锐利、远处够用；级联边界用混合带淡化切换</figcaption>
+        </figure>
+
+        <h3>3. 硬边</h3>
+
+        <p>真实阴影有半影（光源有面积）。工程近似是 <strong>PCF</strong>：对 Shadow Map 做多次偏移采样取平均，把 0/1 判定变成软过渡。Unity 的 Soft Shadows 就是 PCF（质量档位决定 taps 数）。更进一步的 PCSS 按遮挡物距离动态调核大小（接触处硬、远处软），属于自定义实现范畴。</p>
+
+        <h2>半透明阴影</h2>
+
+        <p>Alpha Test 材质在投影 Pass 里 <code>clip(alpha - _Cutoff)</code> 即可投出镂空阴影。真正的半透明（玻璃）阴影需要<strong>抖动（dithering）</strong>：按透明度用屏幕空间抖动图案决定 clip 与否，配合 PCF 平均出近似半透明的阴影：</p>
+
+<pre><code class="language-hlsl">// 投影 Pass 内，半透明抖动
+float2 screenUV = i.screenPos.xy / i.screenPos.w;
+float dither = tex2D(_DitherMaskLOD, float3(screenUV * 0.25, alpha * 0.9375)).a;
+clip(dither - 0.01);</code></pre>
+
+        <div class="callout callout-warning">
+            <strong>透明队列不自动投影</strong>：Queue=Transparent 的物体默认不进 ShadowCaster。要么改成 AlphaTest 队列 + 抖动，要么显式保留 ShadowCaster Pass。彩色玻璃的"染色阴影"标准管线不支持，需要自定义（把颜色写进一张阴影颜色图再乘上去）。
+        </div>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>完全没阴影</strong>：查灯 Shadow Type、物体 Cast/Receive Shadows、Shader 有没有 SHADOW_COORDS/ATTENUATION 链路、multi_compile_fwdbase 是否声明。</li>
+            <li><strong>条纹自阴影</strong>：加 Normal Bias；曲面/低模尤其明显。</li>
+            <li><strong>阴影随相机移动抖动</strong>：Shadow Map 未做纹素对齐（stable fit），自定义管线要自己实现（第 15 章）。</li>
+            <li><strong>Scene 视图有阴影 Game 没有</strong>：Quality Settings 阴影距离/级联数按质量档独立配置。</li>
+            <li><strong>Frame Debugger</strong> 看 ShadowMap 绘制段，确认投影体真的画进去了。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>Shadow Mapping = 光源视角深度图 + 着色时深度比较；投影 Pass 只管深度</li>
+            <li>粉刺靠 bias，bias 过头变悬浮；Normal Bias 优先</li>
+            <li>CSM 解决近处分辨率，PCF 解决硬边，两者正交可叠加</li>
+            <li>镂空阴影要 clip，半透明阴影靠抖动，透明队列默认不投影</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-7/" target="_blank">Catlike Coding: Rendering 7 - Shadows</a></li>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-12/" target="_blank">Catlike Coding: Rendering 12 - Semitransparent Shadows</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="06-法线贴图与表面细节.html">← 上一章：法线贴图与表面细节</a>
+            <a href="08-反射与PBR材质.html">下一章：反射与 PBR 材质 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

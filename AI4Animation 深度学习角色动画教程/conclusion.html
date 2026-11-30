@@ -1,0 +1,925 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>课程总结 - AI4Animation 与 AI4AnimationPy 运动控制教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div class="page-toolbar">
+        <a href="index.html" style="margin-right: 0.85em;">返回目录</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
+    <main>
+        <h1>课程总结</h1>
+        <p class="intro">
+            十七张复习卡 + 一张知识地图 + 一张符号表 + 一份陷阱清单。每条结论都能脱离章节独立成立；
+            要展开时点卡片标题回对应章节。本页只链接章节 HTML，不复述源码行号。
+        </p>
+
+        <div class="callout callout-info">
+            <strong>这门课最终留下的四条判断标准</strong>
+            <ul>
+                <li>能不能一句话说出某个张量的形状和它住在哪一层：<code>[F, J, 4, 4]</code> 是数据，<code>[B, feature_dim]</code> 是网络输入，<code>[*, BoneCount, 9]</code> 是 FK 层的参数</li>
+                <li>能不能区分「本地确证」与「论文说法」：NDO 的吸引动力学、五个 <code>Model_*.py</code>、<code>angle()</code> 损失、<code>AssetPipeline/</code> 都不在仓库里</li>
+                <li>能不能定位失败发生在哪一层：环境、数据与特征、训练、运行时——四层里第二层贡献了最多的「loss 降但不像」</li>
+                <li>能不能说出代价：Unity 侧只跑静态 ONNX 权重，可微性在导出那一刻就没了；Python 侧可微，但不能跨语言分发</li>
+            </ul>
+        </div>
+
+        <h2>一、全课程知识地图</h2>
+        <p>
+            四部分递进：地基给出「数据长什么样、矩阵怎么乘」，方法谱系给出「相位与选择怎么进网络」，
+            第三部分把方法变成能跑的实验，第四部分把它变成一个能控的角色。箭头读作「后一章直接消费前一章的某个东西」。
+        </p>
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    subgraph P1["第一部分 地基"]
+        a01["01 两份代码库与整体地图"]
+        a02["02 Motion 世界矩阵 F x J x 4 x 4"]
+        a03["03 数学层 四元数序 x y z w 与样条"]
+        a04["04 Scene.Transforms 三条并行数组"]
+        a05["05 ComputeFK 与 FABRIK"]
+    end
+    subgraph P2["第二部分 方法谱系"]
+        a06["06 PFNN 相位 phi 与 nslices 切片"]
+        a07["07 Gating 与 ExpertWeights 层混合"]
+        a08["08 NSM 一条特征向量五段切片"]
+        a09["09 LMP 局部相位与吸引动力学"]
+        a10["10 PeriodicAutoencoder 单位圆 z"]
+        a11["11 CodebookLayer channels x classes"]
+    end
+    subgraph P3["第三部分 数据与训练工程"]
+        a12["12 FeedTensor 与 ReadTensor 协议"]
+        a13["13 AdamWR 与 CyclicLRWithRestarts"]
+        a14["14 ForwardKinematics 可微损失层"]
+    end
+    subgraph P4["第四部分 落地"]
+        a15["15 SentisNetwork 与 MotionController"]
+        a16["16 convert 到 Network.pt 全流程"]
+        a17["17 Profiler 与四层分诊"]
+    end
+    a01 -->|Frames 数组的两种宿主| a02
+    a02 -->|批量矩阵的形状约定| a03
+    a02 -->|世界矩阵交给谁持有| a04
+    a03 -->|列即轴与角度制| a05
+    a04 -->|SyncToScene 的落地接口| a05
+    a05 -->|局部旋转加根位移需要周期输入| a06
+    a02 -->|通道从这里派生| a12
+    a06 -->|按相位插值的权重就是专家| a07
+    a07 -->|门控切片加混合专家在后| a08
+    a08 -->|场景特征与时程分层| a09
+    a06 -->|量出来的相位太贵| a10
+    a09 -->|相位升格为可微状态| a10
+    a10 -->|连续圆认不出原帧| a11
+    a05 -->|FK 进计算图| a14
+    a12 -->|统计量属于模型状态| a13
+    a13 -->|learn 的调用协议| a14
+    a11 -->|运行时检索与打分| a15
+    a12 -->|Feed 顺序就是通道顺序| a15
+    a14 -->|骨长与接触一致性守卫| a15
+    a13 -->|训练配置起步值| a16
+    a15 -->|控制信号整形与裁切| a16
+    a16 -->|失败模式跨步骤出现| a17
+</pre>
+            <figcaption>17 个节点、4 个子图。虚线位置没有画跨部分的稀疏依赖，它们记在下面的卡片里。</figcaption>
+        </figure>
+
+        <div class="sidebar-note">
+            读图的正确方式：同一章可能有两个上游（<code>14</code> 同时吃 <code>05</code> 的 FK 递推和 <code>13</code> 的优化器协议），
+            也有一章被三处消费（<code>02</code> 的世界矩阵被 03、04、12 各自取用）。找不到依赖时，先回 <code>02</code> 和 <code>12</code>。
+        </div>
+
+        <h3>四部分各自的收束结论</h3>
+        <table>
+            <thead>
+                <tr><th>部分</th><th>收束结论</th><th>过关判据</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>第一部分 地基（01–05）</td>
+                    <td>数据是一个 <code>[F, J, 4, 4]</code> 数组加一棵树；变换是四种表示、一套约定（度、列即轴、批量维在 <code>...</code>）；场景是三条并行数组；FK 是唯一、可微、能进训练的那一半，IK 只是运行时的近似。</td>
+                    <td>不看代码写出取帧表达式 <code>clip(round(t * Framerate), 0, F - 1)</code>，并说清 <code>DeltaXZ</code> 中间那格是什么。</td>
+                </tr>
+                <tr>
+                    <td>第二部分 方法谱系（06–11）</td>
+                    <td>六代方法都在回答同一个问题：时间与选择怎么进网络。路线是「量出来的相位 → 学出来的相位圆 → 有限张离散表」，每一步都在上一 representation 的度量缺陷上动刀。</td>
+                    <td>对每一代说出三件事：潜表示是什么、控制接口是什么、代价是什么。</td>
+                </tr>
+                <tr>
+                    <td>第三部分 数据与训练工程（12–14）</td>
+                    <td>特征不落盘，所以协议错没有任何东西会阻止你；尺度属于模型状态的一部分；几何性不来自损失函数，来自被比较的张量是不是 FK 的输出。</td>
+                    <td>列出「改一个特征要动的四处」与「能当损失 / 只能当特征」的判据清单。</td>
+                </tr>
+                <tr>
+                    <td>第四部分 落地（15–17）</td>
+                    <td>控制器是方法谱系的收口，决定哪些计算必须逐帧；实战的失败几乎全是跨步骤的；排错靠定层、靠与原始文件对量，不靠断言。</td>
+                    <td>说出一帧 16.7 毫秒预算里的六件事，以及控制信号进网络前的三道裁切。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>二、逐章复习卡片</h2>
+        <div class="chapter-list">
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-两份代码库与整体地图.html">01 - 两份代码库与整体地图</a></h3>
+                <ul>
+                    <li>两份仓库是同一条流水线的两种宿主：Unity / C# 研究线提供论文原始实现、训练权重与动画师工具；Python 可执行线提供可导入、可训练、可运行的 NumPy / PyTorch 实现。会一门不等于会另一门。</li>
+                    <li>研究线按年代切目录：<code>SIGGRAPH_2017</code> / <code>SIGGRAPH_2018</code> / <code>SIGGRAPH_Asia_2019</code> / <code>SIGGRAPH_2020</code> / <code>SIGGRAPH_2022</code> / <code>SIGGRAPH_2024</code>；2019 那代目录名带 <code>Asia</code>，不是 <code>SIGGRAPH_2019</code>。</li>
+                    <li><code>AI4Animation(...)</code> 的构造函数就是主循环：<code>STANDALONE</code> 起窗口跑循环，<code>HEADLESS</code> 是一段没有退出条件的 <code>while True</code>，<code>MANUAL</code> 分支是 <code>pass</code>——只有手写 <code>Update(dt)</code> 才推进时间。</li>
+                    <li>模式没显式指定时由 <code>HasDisplay()</code> 判：Windows 恒真、macOS 走 Quartz、Linux 看 <code>DISPLAY</code>；远程会话会静默退回 <code>HEADLESS</code>，要确认就打 <code>IsStandalone()</code>。</li>
+                    <li><code>setup.py</code> 把 <code>python_requires</code> 钉在 3.12.12；raylib 决定能不能开窗、torch 决定能不能训练、pygltflib 决定能不能读 GLB，<code>convert</code> 是注册进去的控制台入口。</li>
+                    <li>许可是 CC BY-NC 4.0，但部分文件头写着 Confidential and proprietary；每个 demo 要 <code>cd</code> 进自己的目录，只有用 <code>__file__</code> 拼路径的那部分与 CWD 无关。</li>
+                </ul>
+<pre><code class="language-python"># 文件：AI4AnimationPy/README.md（第 105-110 行）
+from ai4animation import Motion
+motion = Motion.LoadFromGLB("character.glb")
+motion = Motion.LoadFromBVH("character.bvh", scale=0.01)
+motion.SaveToNPZ("character")
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：无显示器或远程会话里程序「不弹窗、也不退出、日志刷不完」。不是 raylib 装坏了——是 <code>HasDisplay()</code> 为假导致 <code>DetermineRunMode()</code> 返回 <code>HEADLESS</code>，而那段循环没有退出条件。批处理请显式写 <code>mode=AI4Animation.Mode.MANUAL</code>。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-运动数据与世界矩阵.html">02 - 运动数据与世界矩阵</a></h3>
+                <ul>
+                    <li>运动数据 = <code>Frames</code> 数组 <code>[F, J, 4, 4]</code>（世界空间仿射矩阵）+ <code>Framerate</code> + <code>Hierarchy</code>，三者在 <code>Motion.__init__</code> 一次赋完；<code>TotalTime == (F - 1) / fps</code>，差那个 1 是边界 bug 的常见来源。</li>
+                    <li>选世界矩阵而不是关节角，是因为位置、速度、角速度、接触全都能从它派生；反推回旋转要走 <code>Rotation.Normalize</code>（内部 <code>Look(GetAxisZ, GetAxisY)</code> 重正交化），骨长靠父骨距离校验。</li>
+                    <li>层级只有 <code>BoneNames</code> 与 <code>ParentNames</code> 两个字段，根在表里是 <code>None</code>（Unity 侧是 <code>-1</code>），解析失败会静默返回 <code>None</code>；<code>GetBoneIndices</code> 的顺序就是 <code>Definitions.py</code> 的列表顺序。</li>
+                    <li>落盘是 npz 的 positions <code>[F, J, 3]</code> 加 quaternions <code>[F, J, 4]</code>，float32、序 <code>(x, y, z, w)</code>；加载时层级靠 <code>bone_names</code> + <code>parent_names</code> 重建，<code>parent_indices</code> 是派生量。唯一的 object 字段是含 <code>None</code> 的 <code>parent_names</code>，所以 <code>allow_pickle=True</code> 是格式决定的，不是配置选择。</li>
+                    <li>取帧是 <code>clip(round(t * Framerate), 0, F - 1)</code>；循环播放自己取 <code>Time.TotalTime % Motion.TotalTime</code>，<code>np.round</code> 是银行家舍入，时间戳会被降成 float32。</li>
+                    <li>速度差分一套三份：中间帧后减前，首尾定义不同，末帧速度恒为 0；接触 = 速度模长小于阈值，阈值随骨长与帧率缩放，所以每个通道都得和帧率一起看。</li>
+                    <li>三种导入格式的能力差得很实在：GLB 只取 <code>animations[0]</code> 与 <code>skins[0]</code>；BVH 靠文本正则 + 欧拉顺序 + 厘米；FBX 能不用就不用。</li>
+                </ul>
+<pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 13-17 行）
+def __init__(self, name, hierarchy, frames, framerate, operation=None):
+    self.Name = name
+    self.Hierarchy = hierarchy
+    self.Frames = frames  # [num_frames, num_joints, 4, 4]
+    self.Framerate = framerate
+</code></pre>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：BVH 忘传 <code>--scale</code> 时，<code>BatchConverter</code> 的 <code>--scale</code> 只声明了 <code>type=float</code>、没有 <code>default</code>，不传就是 <code>None</code>，一路乘进 <code>BVHImporter</code> 才炸；help 文本里那句默认值不可信。判据：加载后立刻打骨长前几根，大腿应该是零点几米量级，出来 80 就是把厘米当米用了。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="03-数学层变换四元数与样条.html">03 - 数学层：变换、四元数与样条</a></h3>
+                <ul>
+                    <li>四层表示各有取舍：内部一律 3×3 旋转与 4×4 仿射，四元数只用于存储与交换，序是 <code>(x, y, z, w)</code>、实部在末位（<code>Quaternion.ToMatrix</code> 的注释就是出处）。</li>
+                    <li>批量维永远在 <code>...</code> 里：<code>Tensor.Shapify</code> 用 Unsqueeze + Repeat 把单个对象铺成一批；<code>Transform.Identity(0)</code> 得到 <code>[0, 4, 4]</code>，是合法的空场景起点而不是错误。</li>
+                    <li>角度一律是度。<code>Rotation.RotationX/Y/Z</code>、两个 <code>Euler</code>、<code>Quaternion.AngleAxis</code> 到内部才转弧度；把弧度当度传会少转约 57.3 倍，而且曲线看起来像在收敛。</li>
+                    <li>乘法方向：<code>TransformationTo(x, space) = space⁻¹ ∘ x</code>（剥出 space），<code>TransformationFrom = space ∘ x</code>（装进 space）。反了不报错，只会让 IK 目标跟着手臂一起跑。</li>
+                    <li>列即轴：col 0/1/2 = 右/上/前，前向取 +Z 对齐 glTF；特征里每骨 6 个数就是上轴与前轴，读回时用 <code>Rotation.Look(axisZ, axisY)</code> 重建，up 与前向平行时退化。</li>
+                    <li><code>DeltaXZ</code> 的三元组是 (Δx, 偏航角, Δz)，中间那格是角度不是高度，用完就被抹 0；运行时控制器大量用它，错了损失曲线看不出来。</li>
+                    <li>样条：位置走 uniform Catmull-Rom（控制点在曲线上、首尾复制 ghost point、<code>num_sections = N - 1</code>），旋转走「轴插值 + Look」而不是 slerp，转角接近 180° 或控制点稀疏时会塌。</li>
+                </ul>
+<pre><code class="language-python"># 文件：ai4animation/Math/Transform.py（第 216-225 行）
+def TransformationFrom(tensor, space):
+    return Multiply(space, tensor)                # 把 tensor 装进 space 之下
+def TransformationTo(tensor, space):
+    return Multiply(Inverse(space), tensor)       # 从 tensor 里剥出 space
+def TransformationFromTo(tensor, fromSpace, toSpace):
+    return TransformationFrom(TransformationTo(tensor, fromSpace), toSpace)
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：数学层默认后端是 NumPy、默认设备是 <code>cuda:0</code>，两个默认值不同步是设计；<code>GetBackend</code> 遇到未知类型静默回退、<code>RandomUniform</code> 的 PyTorch 分支返回 <code>None</code>。症状是「数值算得对，但梯度不存在」，第 14 章会为此单独付一次教训。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="04-场景与运行时实体组件与绘制.html">04 - 场景与运行时：实体、组件与绘制</a></h3>
+                <ul>
+                    <li><code>AI4Animation.__init__</code> 是准启动阶段：建场景、挑 <code>STANDALONE</code> / <code>HEADLESS</code> 分支、组装回调循环；只有 <code>MANUAL</code> 分支留 <code>pass</code>，把开环的权利交给调用方。</li>
+                    <li>回调顺序是合约不是建议：Update 先 GUI 后 Program 再 Scene，Draw 先 Scene 后 Program。状态只写在 Update，绘图只写在 Draw。</li>
+                    <li>Scene 是三条并行数组 <code>Entities</code> / <code>Transforms</code> / <code>Scales</code>，不是对象图；用 <code>Transform.Identity(0)</code> 起步，下标即身份，增删顺序与父子顺序无关，层级靠 <code>GetHierarchy()</code> 表达。</li>
+                    <li>实体的 <code>SetPosition</code> / <code>SetRotation</code> / <code>SetTransform</code> 是 delta 广播，不是递归刷新；子树的世界矩阵要下一次 FK 才算得出。<code>SetScale</code> 因为 scale 是独立数组，要特殊处理。</li>
+                    <li>Actor 是「局部姿态的持有者」：内部一份局部矩阵数组，通过 <code>SyncToScene</code> 写进 <code>Scene.Transforms</code>；渲染读的永远是世界矩阵，直接改那几行会被下一次 FK 覆盖。</li>
+                    <li>组件生命周期与 Unity 只差三步：没有 <code>Awake</code>、没有延迟到下一帧的 <code>Start</code>、没有 <code>OnValidate</code>，也没有 <code>LateUpdate</code>。GUI 是立即模式，只有 <code>Slider</code> / <code>Button</code> / <code>TextField</code> / <code>Dropdown</code>，没有 Checkbox 和 TextBox。</li>
+                    <li>绘制只在 <code>Standalone</code> 不为空时发生，且 <code>Scene.Draw()</code> 与 <code>Program.Draw()</code> 被成对的 <code>SetDepthRendering</code> 开关包住。</li>
+                </ul>
+<pre><code class="language-python"># 文件：ai4animation/AI4Animation.py（第 100-106 行，节选）
+def __UPDATE__(self):
+    self.Program.Update()
+    self.Scene.Update()
+    if self.Profiler is not None:
+        self.Profiler.Check()
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：<code>AddComponent</code> 加同类型第二个组件是静默拒绝并返回 <code>None</code>，<code>FindChild</code> 找不到时打一行警告再返回 <code>None</code>；把自定义图元画在深度渲染开关区间之外，遮挡测试状态和预期不一致，深度关系就乱了。两处都是「失败点在自己代码里」的静默返回。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-前向与逆向运动学.html">05 - 前向与逆向运动学</a></h3>
+                <ul>
+                    <li>分工钉死：FK 是几何，IK 是工程。FK 解唯一、可微、能进训练；IK 多解、可达性会变、只能近似，只配在运行时逐帧花预算。</li>
+                    <li>三条链：<code>Hierarchy</code> 只管父子（<code>GetParentIndices</code> 让根返回自己，<code>GetChainIndices</code> 给出链区间）；<code>Skeleton.Transforms</code> 是工作姿态，<code>ZeroTransforms</code> 是静止局部；<code>Motion.Frames</code> 才是逐帧世界结果。</li>
+                    <li><code>ComputeFK</code> = 未变化递归 + 批量广播，每层一次矩阵乘法、批量维在 <code>axis=-3</code>，NumPy 与 PyTorch 同一份代码；根变换真实决定世界坐标会不会跟着角色走。</li>
+                    <li>FABRIK 一个对象只解一个目标（签名里 <code>position</code> 是一个向量，没有目标数组也没有权重数组）；内部把目标搬进链根局部空间，两趟交替直到末端平方距离小于 <code>threshold * threshold</code>，循环里一次矩阵运算都没有，唯一昂贵的 <code>_assign</code> 写回在循环外执行一次。</li>
+                    <li>本仓库的 FABRIK 是原论文的简化版：没有可达性预投影。目标够不着时不会崩，但白花迭代；要投影请在调用方（如 <code>LegIK</code>）做。运行时那份实际只用 1 趟，默认 <code>max_iterations=10</code> 是给 demo 的。</li>
+                    <li>pole constraint 是绕链轴转一个带符号的角（Rodrigues 式），只作用于 <code>BoneIndices[1:-1]</code>；链上没有中间关节时 pole 自动失效。</li>
+                    <li>FK 的第二身份是几何一致性守卫：<code>RestoreBoneLengths</code> 只改位置不动旋转，<code>RestoreBoneAlignments</code> 只改旋转不动位置，两者共用同一次 <code>ComputeFK</code>——这也是第 14 章可微损失的同一层。</li>
+                </ul>
+<pre><code class="language-python"># 文件：ai4animation/IK/FABRIK.py（Solve 与两趟交替，节选）
+def Solve(self, position, rotation=None, max_iterations=10, threshold=0.001,
+          pole_target=None, pole_weight=1.0):
+    for _iteration in range(max_iterations):
+        self._backward_pass(target)
+        self._forward_pass()
+        # distance_sq 小于 threshold 的平方就 break
+    self._assign(rotation)      # 循环外唯一一次把位置写回全骨架
+</code></pre>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：FK demo 里两处 <code>.copy()</code> 省不得。若工作数组直接引用绑定姿态（<code>local_transforms = self.BindLocalTransforms</code> 而不 <code>.copy()</code>），滑杆改的就是 rest pose 本身，骨长与绑定一起被污染，而且不会报错。同理 <code>SetTransforms(pose)</code> 传的是全骨架世界矩阵时不要给 <code>FK=True</code>。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="06-PFNN相位函数神经网络.html">06 - PFNN：相位函数神经网络</a></h3>
+                <ul>
+                    <li>PFNN 解决的是一对多歧义，不是容量不足：同一控制信号下有多个合法姿态，MSE 给的是条件均值，表现为双腿交叉与漂浮；加宽加深网络无效。</li>
+                    <li>解法是把周期相位 φ 交给网络：<code>f(x) = W_d(φ) · W_1(φ) · x</code>，每层权重由 K 个控制点插值而来——本质是一族按相位插值的局部专家。</li>
+                    <li>仓库实现用的不是论文的余弦基，而是 <code>nslices = 4</code> 的 Catmull-Rom 三次插值（<code>PFNNParameter.cubic</code>），下标取模保证周期闭合，基函数在 φ 上无限可微。</li>
+                    <li>相位列在归一化之外（<code>main.py</code> 把最后一列抽出来、归一化其余列、最后原样拼回）；φ 的定义域是 <code>[0, 1)</code>，不是弧度也不是角度。</li>
+                    <li>导出被摊平：三层 512 宽、K=4，3 层 × 50 切片 × (W + b) = 300 个 <code>.bin</code>，再加 4 个统计量，<code>trained_Adam/</code> 实测 304 个文件；<code>trained_Original/</code> 多一份 <code>network.npz</code>。</li>
+                    <li>输出是局部关节旋转 + 根位移，必须再过 FK 才回到 <code>[F, J, 4, 4]</code>。相位在这一代是「人从数据里量出来的」（<code>PhaseModule.cs</code> 用速度定周期、含镜像副本）——这条假设太贵，才有 LMP → DeepPhase → 码本。</li>
+                    <li>Python 重写版没有独立 PFNN 模型；相位活在 <code>Library/Manifolds.py</code>、<code>Models/PeriodicAutoencoder.py</code> 与周期输入通道里。运行时只剩「查切片 + 三次矩阵乘」，控制信号整形属于 <code>Controller.cs</code>。</li>
+                </ul>
+<pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/PFNNParameter.py（第 69-74 行）
+def cubic(y0, y1, y2, y3, mu):
+    return (
+        (-0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3) * mu * mu * mu +
+        ( y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3) * mu * mu +
+        (-0.5 * y0 + 0.5 * y2) * mu +
+        (y1))
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：均值坍缩被当成「网络不够大」，于是加宽——白干。另一条更隐蔽：权重与 <code>Xmean/Xstd/Ymean/Ystd</code> 是同一次训练的产物，混用 <code>trained_Original</code> 的权重加 <code>trained_Adam</code> 的统计量，输出会乱飞；因为 φ 那一列本来就不归一化，你会先怀疑相位错了。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="07-MANN门控网络与专家混合.html">07 - MANN：门控网络与专家混合</a></h3>
+                <ul>
+                    <li>一句话：把「该用哪种运动」从人工条件变成可学习的软选择，条件是门控网络输出的凸组合系数。</li>
+                    <li><code>SIGGRAPH_2018/TensorFlow/MANN/</code> 只有一个 <code>MANN/</code> 目录，没有旧稿说的 <code>MANN-2018</code> / <code>MANN-2019</code> / <code>Model_Task.py</code>；构造函数保留 <code>num_styles</code> 但建图时一处都没用它，这份实现走纯门控路线。</li>
+                    <li>门控只看 4 个标量：<code>index_gating = [10, 15, 19, 23]</code>；门控网络宽度 32、主网络宽度 512。能确证的维度只有门控那一维，总输入维度取决于你喂的 <code>Input.txt</code>，本地没有那份数据，「gait 40 维 / root 31 维」的表无从抄。</li>
+                    <li>专家按层组织成三组 <code>ExpertWeights</code>，形状 <code>(E, out, in)</code>；<code>get_NNweight</code> 用 tile + <code>reduce_sum(axis=0)</code> 得到 batch × out × in，即每个样本一套权重。</li>
+                    <li>在层权重上混合而不是在输出上混合，换来三样：过渡发生在特征空间、时序连续、E 套权重只跑一次前向。</li>
+                    <li>偏置 <code>beta</code> 初始化为全零、<code>alpha</code> 按 <code>sqrt(6 / prod)</code> 均匀初始化——训练初期各专家差异只来自 alpha，门控不会一上来被偏置差异带偏。</li>
+                    <li>softmax 沿 <code>dim=0</code> 是张量布局决定的（expert × batch，与常规 batch × feature 相反）；改错不报错但会毁掉整个模型。</li>
+                    <li>Python 侧四足 demo 没有门控，姿态切换是硬编码；<code>Blocks.py</code> 里也没有 expert / gated 结构，最接近的是 <code>FiLMLinearBlock</code>。这条线在 PyTorch 侧断掉了。</li>
+                </ul>
+<pre><code class="language-python"># 文件：SIGGRAPH_2018/TensorFlow/MANN/Gating.py（第 77-82 行）
+def getInput(data, index_joint):
+    gating_input = data[..., index_joint[0]:index_joint[0]+1]
+    index_joint.remove(index_joint[0])
+    for i in index_joint:
+        gating_input = tf.concat([gating_input, data[..., i:i+1]], axis=-1)
+    return gating_input
+</code></pre>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：C# 运行时 <code>Controller.cs</code> 的 <code>GetStyle()</code> 不做互斥。one-hot 条件被外推到没见过的组合（同时激活 trot 与 sit）时，网络会输出数据集里根本不存在的姿态、四肢扭曲。修法在运行时：把 one-hot 归一化或强制互斥；训练时补非法组合的负样本。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="08-NSM神经状态机与场景交互.html">08 - NSM：神经状态机与场景交互</a></h3>
+                <ul>
+                    <li>问题来源：交互改变了角色与环境的关系。前面的方法只在环境里活一小段，接触锚点不刷新就穿模——NSM 把「环境」这一维加进条件。</li>
+                    <li>代码的真实形状是<strong>一条共享特征向量 + 五段切片</strong>，不是五个网络串联。可核对的分量：pose 419 / goal 156 / environment 2034 / interaction 2048 / gating 650，合计约 5307 维，环境与交互占 77% 以上。</li>
+                    <li>分层按时间尺度（<code>Te</code> / <code>Tmult</code> 决定各时程看多远）。旧稿说的 <code>Model_World.py</code> / <code>Model_Local.py</code> / <code>Model_Middle.py</code> / <code>Model_Long.py</code> / <code>Model_Transition.py</code> 五个文件在本仓库一个都不存在；可执行的是 <code>Main/main.py</code>、<code>Lib_NSM/Main_EMPNN.py</code>、<code>Lib_Expert/ComponentNN.py</code> 等。</li>
+                    <li>结构主路径：512→512 / 128→128 / 512→512 / 512→512，concat 后约 1664 维喂给 10 个专家；门控只看 650 维的 gating 切片，softmax 出混合权重。给路由的容量小是刻意的设计。</li>
+                    <li>场景通过几何采样进网络：采样点的生成方式决定特征的信息密度；占据图类通道（height/depth/cylinder/cuboid/sphere/distance）在 Python 侧暂无等价物。</li>
+                    <li>训练只有一条平方损失，没有接触项。切换时刻不是某个网络的输出，而是门控权重变化 + 特征里接触锚点共同承载。</li>
+                    <li>C# 运行时协议：<code>ResetPivot → Feed → Predict → ResetPivot → Read → Postprocess</code>——它负责「重新对齐」，不负责「校验对齐」。</li>
+                    <li>Python 重写版没有 NSM 等价实现；<code>AI/Models/</code> 是并列的单模型，没有共享特征向量的多时程结构。</li>
+                </ul>
+<pre><code class="language-python"># 文件：SIGGRAPH_Asia_2019/TensorFlow/NSM/Lib_NSM/Main_EMPNN.py（第 104-106 行）
+# Loss
+self.loss = tf.reduce_mean(tf.square(self.nn_Y - comp_final.output))
+self.optimizer = AdamOptimizer(learning_rate=self.nn_lr_c, wdc=self.nn_wd_c).minimize(self.loss)
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：按旧教程去 <code>import</code> 那五个 <code>Model_*.py</code> 只会拿到 ModuleNotFoundError。这不是环境问题，别重装依赖——是路径本身就是旧稿虚构的。同理 <code>AssetPipeline/</code> 目录也不存在。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="09-局部运动相位与神经动力.html">09 - 局部运动相位与神经动力学</a></h3>
+                <ul>
+                    <li>问题出在「谁积分谁」：PFNN 让控制信号积分出相位，误差直接进时间轴；LMP 把相位升格为可以自己滚动、被外部吸引、可优化、能按身体部位拆开的时间轴，姿态变成消费端。</li>
+                    <li>局部相位在 2022 侧是真分层：<code>PhaseModule.cs</code> 每个 Functions 通过一个相位，永远折回 <code>[0, 1)</code>；2020 的实现按组件切分（<code>main.py</code> 的组件划分），每个局部相位轴各带一个「这条轴有多可信」的强度标量，末端归零。</li>
+                    <li>姿态估计不是「数据库 Top-K 帧的加权平均」，而是 K=8 份<strong>专家参数</strong>的凸组合（<code>ExpertWeights.py</code>）——因为末层是线性的，加权参数与加权输出等价。检索库加权平均的旧说法在本仓库代码里找不到。</li>
+                    <li>2022 的分工：GNN 管路由、PAE 管相位表示。<code>ExpertLinear.forward</code> 直接混合输出（注释原文 Output-Blended MoE Layer），路由权重 W 与网络一起导进 ONNX。</li>
+                    <li>相位序列是拟合出来的，不是查表出来的；「吸引」比「直接把 phase 写成控制量的函数」稳，因为允许滞后、超调与阻尼。</li>
+                    <li>NDO 在本地仓库没有实现：<code>NeuralDynamicsOptimizer.cs</code> 不存在，论文里那套吸引只是权重重定位的示意；<code>Math/Physics.py</code> 里也没有任何弹簧阻尼函数（只有一个 <code>CheckVisibility</code>）。要落地得自己按吸引项写。</li>
+                    <li>GAN 增强确实存在，但它在潜变量上只是加可复现的高斯噪声；增强样本会进检索库并吸走最近邻，这是真实污染路径。</li>
+                    <li>相位必须和接触一起读：把相位摆在单位圆上做混合、平均与差；单看相位永远看不出脚滑。Python 版把这些都重写过——LMP 的专家混合与 GAN 增强没有等价实现，只有 <code>PeriodicAutoencoder.py</code> 继承了 2022 的相位表示。</li>
+                </ul>
+<pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/GNN/Network.py（第 71-86 行，节选）
+class ExpertLinear(torch.nn.Module):    # 注释原文：Output-Blended MoE Layer
+    def forward(self, x, weights):
+        y = torch.zeros((x.shape[0], self.output_dim), device=x.device, requires_grad=True)
+        for i in range(self.experts):
+            y = y + weights[:, i].unsqueeze(1) * (x.matmul(self.W[i, :, :]) + self.b[i, :, :])
+        return y
+</code></pre>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：<code>ai4animation/AI/Models/PeriodicAutoencoder.py</code> 里第 11 行的类名是 <code>Model</code>，不是 <code>PeriodicAutoencoder</code>；照旧稿写法去 import 会直接失败。另一条：NDO 的吸引刚度调大，相位「硬跟」控制目标，起步与转向的动感第一时间就没了——自然减速来自阻尼项，不是来自惩罚。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="10-DeepPhase周期自编码器.html">10 - DeepPhase：周期潜空间</a></h3>
+                <ul>
+                    <li>标量 φ ∈ [0, 1) 的问题不是精度而是度量：真值 0.98、预测 0.02 的 MSE 是 0.9216，比真正的半步错误（0.2304）还大四倍。</li>
+                    <li>解法是把表示换成 <code>z = (cos 2πφ, −sin 2πφ)</code>，让 1 圈与 0 圈成为同一个点——这是拓扑约束，不是特征工程技巧。</li>
+                    <li>两侧仓库的损失都只有 <code>torch.nn.MSELoss()</code>（研究线 <code>PAE/Network.py</code> 两处、重写版 <code>AI/Library/Losses.py</code> 全文 5 行）。周期一致性由结构造出来：重建式 <code>a * sin(2π(f·t + p)) + b</code> 对 p → p + 1 完全不变，所以「差整数圈」在数值上根本不存在，无需惩罚。代码里没有 <code>angle()</code>，也没有 1 − cos 角度损失。</li>
+                    <li>「单位 z 上的 ½ MSE」与 1 − cos Δθ 是同一个目标；选它而不是 |Δθ|，是因为它在 0 处梯度线性归零、不会在收敛点弹跳。</li>
+                    <li>半径必须被约束：<code>F.normalize(..., eps=1e-8)</code> 管方向、sigmoid 管幅度，两者分开。一旦允许 ‖z‖ ≠ 1，「距离小」就不再等于「角度对」——同一个 90° 误差，未归一化时损失 2e-4，归一化后损失 1.0，相差数千倍。</li>
+                    <li>研究线用 rfft 的功率质心解析地估频率与幅度（丢 DC）；重写版改成 softplus / sigmoid 两个回归头，并显式打印窗口的 Nyquist 上限——超过它就混叠。</li>
+                    <li>调度是 AdamW + 按 batch 更新的余弦热重启（<code>CyclicLRWithRestarts</code>）。周期潜空间需要循环学习率，否则相位通道停在初始化附近的一小段弧上。</li>
+                    <li><code>PeriodicAutoencoder.py</code> 没有 <code>Sample()</code>；采样工具箱在 <code>AI/Library/Manifolds.py</code>，而且它和 PAE 内部各有一份归一化实现，eps 分别是 1e-6 与 1e-8。</li>
+                    <li>检索期只要候选点在单位圆上，欧氏最近邻自动周期正确；在标量 φ 上算必须先折到 [−0.5, 0.5)。</li>
+                </ul>
+<pre><code class="language-python"># 文件：ai4animation/AI/Models/PeriodicAutoencoder.py（节选，:30-49）
+# Nyquist limit for the sampled window ... frequencies above this alias.
+max_frequency = (sequence_length - 1) / (2.0 * sequence_window)
+print(f"Maximum resolvable frequency: {max_frequency} Hz")
+self.PhaseEncoder = LinearBlock(hidden_dim, phase_channels * 2, hidden_dim, dropout, activation)
+self.FrequencyEncoder = LinearBlock(hidden_dim, phase_channels, hidden_dim, dropout, activation)
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：把 <code>PhaseEncoder</code> 输出 reshape 成 <code>(B, C, 2)</code> 直接画出来，正常应是一圈近似单位点；如果全塌在原点附近，说明网络用「输出接近零向量」这条捷径绕过了全部相位监督——损失掉得飞快，相位是噪声。另一条：sin/cos 与 atan2 的符号约定两侧不同（研究线正号、重写版带负号），不一致时角色会倒着走，或者相位随时间递减。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="11-码本匹配与离散潜空间.html">11 - 码本匹配与离散潜空间</a></h3>
+                <ul>
+                    <li>码本匹配把「生成动作」重写成「在有限张表上检索 + 说明播到几成」，直接回应第 10 章那个圆的两个缺陷：表达不了一次性事件、无法逐帧精确复现原帧。</li>
+                    <li>码本不是向量字典，而是 <code>channels × classes</code> 的并联分类头：Unity 默认 <code>CodebookChannels = 128</code>、<code>CodebookDim = 8</code>；重写版是 <code>CodebookLayer(channels, classes)</code>，<code>Size = channels * classes</code>。每通道独立 softmax，因而可逐通道加噪与混合。</li>
+                    <li>重写版结构是 <code>Model(prior, sampler)</code>：<code>Prior</code> 用特征定义码本语义，<code>Sampler</code> 学习检索，<code>Model.learn</code> 把 Prior 的 logits 当 Sampler 的标签，另有 <code>detach_gradients</code> 决定码本布局是否随之漂移。</li>
+                    <li><code>Projector + Denoiser</code> 两步是本代独有：训练时按 U 把真码与模型自己的错误码线性混合当污染输入，推理时迭代 <code>iterations</code> 次逐步去噪，中间结果通过 <code>results</code> 暴露给运行时打分。</li>
+                    <li>离散采样不可微由 Gumbel-softmax 绕开，两侧做法不同：研究线是 one-hot 前向 + 直通梯度 <code>(y_hard - y).detach() + y</code>、温度写死 1.0、随机度由 <code>scale</code> / <code>knn</code> 逐样本控制；重写版 <code>CodebookLayer</code> 走 <code>Manifolds.Gumbel</code> 且 <code>hard</code> 从未打开，前向是软概率。</li>
+                    <li><code>CxM.py</code> 在 Python 侧是完整独立的模型文件（<code>Model</code> / <code>Prior</code> / <code>Sampler</code> / <code>VanillaPrior</code> / <code>MotionPrior</code> / <code>VanillaSampler</code>），差别在依赖注入与自带 PCA 诊断；研究线里没有 CxM 文件，其算法取舍要以代码为准而不是名字。</li>
+                    <li>时序自回归靠 <code>SequentialPrior</code> 的 SpaceTime 编码 + FiLM 时间调制；历史窗口长度不在模型里而在数据管线里。<code>timing()</code> 用 <code>linspace(0, 1, SequenceLength)</code>，与 <code>TimeStatistics</code> 的预热方式同源。</li>
+                    <li>Unity 运行时一帧里：三张 Sentis 网络、手写的特征 feed 顺序、可选的噪声尺度输入批量出 KNN 条候选、二次曲线混合、按 IKBlend 加足手修正——Python 版里没有这些名字，跨端只能靠特征张量对齐。</li>
+                </ul>
+<pre><code class="language-csharp">// 文件：SIGGRAPH_2024/Unity/Assets/Projects/CodebookMatching/MotionController/MotionController.cs（:21-22）
+public int CodebookChannels = 128;   // 通道数 C
+public int CodebookDim = 8;          // 每通道类别数 K，总格子数 C * K
+</code></pre>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：训练走 <code>hard=False</code> 的软概率、上线时手工换成 argmax 硬码字，解码器看到的是分布外输入。典型症状是训练 loss 漂亮收敛、运行时一换码字就抖、糊、脚穿地。被注释掉的 Coverage Loss / Sharpness Loss 说明作者试过显式惩罚码字坍缩，最终默认关闭只留 MSE——不要把它当存在的损失去找。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="12-特征工程与数据管线.html">12 - 特征工程与数据管线</a></h3>
+                <ul>
+                    <li>特征是任务的属性，不是数据的属性：同一份 <code>Motion</code> 在 PFNN / MANN / 码本匹配下需要完全不同的通道集合。</li>
+                    <li>导入侧（<code>Import/*.py</code>，入口是 <code>convert</code>）把 FBX / BVH / GLB 统一收敛成 <code>[F, J, 4, 4]</code> 世界矩阵资产，此后没人再碰原始格式；资产扩展名 <code>.npz</code> 是被无条件补上的，<code>Dataset</code> 按目录收集文件。</li>
+                    <li>模块基类极薄：只持 <code>motion</code> 与可视化开关；通道布局由调用方（demo）决定——这是 C# 侧用纯虚 <code>Slice</code> 强制的东西。</li>
+                    <li>协议的心脏是 <code>FeedTensor</code> / <code>ReadTensor</code> 那对单调前进的 Pivot：写序 = 读序、宽度也要相等。校验越界只 print，所以错位是静默生效的。</li>
+                    <li>「同一份 Motion / 同帧率 / 同骨架」这个三同说法在代码里没有对应实体，真实约束分散在采样器与 demo 里。更值得记的版本是：<strong>特征不落盘</strong>，所以协议错了不会有任何文件来阻止你。</li>
+                    <li>统计量最好是网络子模块（<code>Statistics</code> 是 <code>nn.Module</code>，被 <code>SequentialMLP</code> 内嵌）；挂在 demo 上的统计量不进 checkpoint，尺度就会随数据集漂移。</li>
+                    <li>一个 batch = 按长度加权抽一条动作 → 在该动作时间戳里抽 BatchSize 个 → 线程预取 → 特征函数现算；窗口与镜像随机化在特征函数里，不在采样器里。</li>
+                    <li>Unity 的 13 个模块与 8 个事件变换里，占据图（height/depth/cylinder/cuboid/sphere/distance map）、style、phase 与「特征导出」在 Python 侧暂无等价物。</li>
+                </ul>
+<pre><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:180-186（节选）
+outputs.FeedVector3(Transform.GetPosition(futureRoot), x=True, y=False, z=True)
+outputs.FeedVector3(Transform.GetAxisZ(futureRoot), x=True, y=False, z=True)
+outputs.Feed(Transform.GetPosition(futureMotion))
+outputs.Feed(Rotation.GetAxisZ(futureMotion))
+outputs.Feed(Rotation.GetAxisY(futureMotion))
+return (inputs.GetTensor(), outputs.GetTensor())
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：Python 侧的特征只在内存里，训练端 <code>GetTrainingFeatures</code> 与推理端 <code>GetEditorFeatures</code> / <code>ReadTensor</code> 是三份手写代码。加一列时很容易只改一份，症状是「训练收敛、验证损失也降、控制器一接上就乱」。查法：把 Feed / Read 调用按行号列清单，三处对比，顺序一致但宽度不一致也照样致命。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="13-训练循环与优化器.html">13 - 训练循环与优化器</a></h3>
+                <ul>
+                    <li>训练入口在 demo 的 <code>Training()</code> 生成器里（<code>Demos/AI/SequencePrediction/Program.py</code>），一个 batch 对应一帧渲染，<code>yield</code> 是训练与可视化的唯一同步点。</li>
+                    <li><code>learn(x, y, epoch == 1)</code> 的第三个参数是 <code>update_statistics</code>：第一个 epoch 钉死 z-score 统计量，之后只读。这份写法在四个 demo 里各有一份，改一处要同步三处。</li>
+                    <li><code>CosineAnnealingOptimizer.Update</code> 一次做完 zero_grad / backward / step / batch_step，并按 batch_count 攒出一个 epoch 级的 <code>step()</code>；<code>AdamWR/</code> 是含 <code>AdamW.py</code>、<code>CyclicScheduler.py</code>、<code>__init__.py</code>、README、LICENSE 的包，<code>CyclicScheduler</code> 是 <code>CyclicLRWithRestarts</code> 的别名。</li>
+                    <li>调度器同时循环 lr 和 weight decay；重启只放大周期（<code>t_mult</code>）、不降峰值。重启时刻没有任何检查点保留或回滚逻辑，只打印一行 Restart 日志——旧稿更强的说法已降级为定性说明。</li>
+                    <li>解耦的 weight decay 让衰减强度与 lr 成正比、与梯度尺度无关；研究线 2024 的那行 <code>p.data.mul_(1 - weight_decay)</code> 写法最干净。</li>
+                    <li><code>AI/Library/Losses.py</code> 只有 MSE。多路损失是各模型 <code>learn()</code> 返回的字典，经 <code>sum(loss.values())</code> 等权合并——尺度失衡与键名覆盖是两个主要静默失败点（多个模型都把自己的项叫 MSE Loss，字典取并集时后者吃掉前者）。</li>
+                    <li>检查点存的是整个 model 对象、或按 epoch 与通道数拼名的 <code>.pt</code>；优化器动量与调度器周期都不在其中，续训时曲线形状会被重置。</li>
+                    <li>监控靠 <code>Plotting.LossHistory(..., yScale="log")</code> 的键名曲线；但脚滑、相位脱节、根轨迹漂移、对称性塌陷这四件事只能逐帧用眼睛验收。</li>
+                </ul>
+<pre><code class="language-python"># 文件：SIGGRAPH_2022/PyTorch/PAE/Network.py（节选，:132-135）
+optimizer = adamw.AdamW(network.parameters(), lr=learning_rate, weight_decay=weight_decay)
+scheduler = cyclic_scheduler.CyclicLRWithRestarts(optimizer=optimizer, batch_size=batch_size,
+    epoch_size=sample_count, restart_period=restart_period, t_mult=restart_mult,
+    policy="cosine", verbose=True)
+loss_function = torch.nn.MSELoss()
+</code></pre>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：<code>parameters()</code> 只传一个可训练参数流，没有按 weight / bias / norm 分组，于是 weight decay 打在 bias 上——输出层 bias 被持续向 0 收缩，姿态整体往中立位塌陷，而曲线看起来仍在下降。先打 <code>len(Optimizer.param_groups)</code> 确认是 1 还是 2/3。另一条：<code>epoch_size</code> 与采样器实际批数不对齐时，会在某个 epoch 抛 StopIteration 并提示 scheduler 与训练循环的批数必须相同。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="14-可微前向运动学与几何损失.html">14 - 可微前向运动学与几何损失</a></h3>
+                <ul>
+                    <li>旋转空间的 MSE 不等于空间里的误差：末端放大 δx ≈ δθ · d，按示例骨架长度，髋部 1° 的代价约为趾根的 19 倍。只定义在旋转空间的损失，允许网络用「髋部随便差 1°、趾根精确到 0.01°」把 MSE 压很低，而画面里脚在打滑。</li>
+                    <li>仓库里唯一端到端可微的 FK 是重建 demo 里的 <code>ForwardKinematics(torch.nn.Module)</code>：输入 <code>[*, 9*Bone]</code>（3 offset + 6 旋转参数），Gram-Schmidt 造正交矩阵，<code>Transform.TR</code> 打包，<code>Skeleton.ComputeFK(local_transforms, root=root)</code> 复合，输出 position + axisZ + axisY 的 9×Bone 特征。</li>
+                    <li>FK 的复合本体在 <code>Animation/Skeleton.py</code>：DFS + 记忆化 + 环检测，乘法是 <code>Transform.TransformationFrom(local, parent) = parent @ local</code>。</li>
+                    <li>「损失库」全文 5 行、只有 <code>MSE = nn.MSELoss()</code>。几何性不来自损失函数，来自被比较的张量是不是 FK 的输出。</li>
+                    <li>判据：能当损失的必须全程 torch 可微。接触是 <code>velocities &lt; thresholds</code> 的布尔比较，只能当特征；从 npy 读进来的数组不是可微量；重心、地面高度、穿透深度在 Python 侧没有对应模块，目前只能当 C# 导出的特征。</li>
+                    <li>双后端分派在 <code>Math/Tensor.py</code>（不是 <code>Math/Utility.py</code>，那个文件不存在）：默认 NumPy、未知类型静默按 NumPy、跨后端经 <code>detach().cpu().numpy()</code>。同一份 FK 代码「算得对但不可微」是完全可能的状态。</li>
+                    <li>数值奇异性有真实防御代码：<code>normalize(..., eps=1e-6)</code>、<code>Manifolds.py</code> 的 <code>clamp_min(eps) + torch.where</code>、<code>Quaternion.py</code> 的点积夹紧与避开 <code>sign(0)</code> 的 <code>FromMatrix</code>；但 q / −q 的符号规范化在仓库里没有，自建四元数头要自己补。</li>
+                    <li>可微 FK 打开的新能力是多步几何损失与镜像一致性损失（<code>GetMirror</code> 只做元素取负，天然可微）；代价是 k 倍前向与梯度方差，实践上先单步预训练、再用小 k 微调。README 里那行「Backprop through inference：Unity 不通过」的全部含义就是：C# 管线里几何量在训练之前就算完并落盘，Python 管线里它每个 forward 重算一次。</li>
+                </ul>
+<pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（节选，第 49-56 行）
+class ForwardKinematics(torch.nn.Module):
+    def __init__(self, skeleton):
+        super().__init__()
+        self.Skeleton = skeleton
+        self.BoneCount = skeleton.Hierarchy.BoneCount
+    def forward(self, values):
+        local_parameters = values.reshape(*values.shape[:-1], self.BoneCount, 9)
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：在 NumPy 分支跑训练——损失一路降、姿态一动不动、全程没有报错，梯度在 <code>detach().cpu().numpy()</code> 那一刻已经断了。另一条同样致命：少乘一次父变换（局部 / 全局混淆），损失照样收敛，但骨骼是断开的；查法是看 FK 层输出张量的 <code>requires_grad</code>，再用已知姿态对一次末端位置。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="15-实时角色控制器.html">15 - 实时角色控制器</a></h3>
+                <ul>
+                    <li>一帧预算 16.7 毫秒里的六件事：读输入、组特征、前向 / 检索、混合、FK / IK 修正、提交渲染。控制器决定哪些必须逐帧、哪些可以降频、哪些可以预先烘好（特征模块、guidance 模板）。</li>
+                    <li>六代控制器的真实行数 232 / 232 / 368 / 394 / 41 / 861，画出两次搬家：2022 瘦到 41 行是因为逻辑进了模块与抽象基类，2024 涨回 861 行是因为检索与混合只有运行时才知道。</li>
+                    <li>2022 那 41 行的价值在 <code>Time.fixedDeltaTime = 1f / Framerate</code>：控制频率与渲染帧率解耦，是实时角色动画的默认前提。</li>
+                    <li>控制信号进网络要过三道裁切：死区 <code>INPUT_DEADZONE = 0.25</code>、非负 <code>max(speed, 0.0)</code>、姿态期间归零；每一道都把输入推出训练分布。PID 取 <code>kd = 0.0</code> 是为帧率抖动买单的显式选择。</li>
+                    <li>Unity 侧推理只能用 ONNX 静态权重（实测 3 个 <code>.onnx</code>、0 个 <code>.nn</code>，字段是 <code>SentisNetwork</code> 类型），代价是丢可微性；Python 直接 <code>torch.load</code>，代价是不可跨语言分发。</li>
+                    <li><code>Demos/Actor/Program.py</code> 不是控制器 demo：40 行里只有 <code>SetRotation</code> 与 <code>SyncFromScene</code>，演示「骨骼是场景的投影」这条最小契约。真正的控制器在 <code>Demos/Locomotion/Biped/Program.py</code>（610 行）与 <code>Quadruped/Program.py</code>（874 行）。</li>
+                    <li>Python 侧物理不参与控制回路：<code>Core/Physics.py</code> 33 行、demo 内引用 0 次。脚踩地靠 <code>LegIK.Solve(...)</code> 与 <code>GetRootLock()</code>，不靠碰撞。</li>
+                </ul>
+<pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py（Predict 节选）
+inputs.FeedVector3(futureRootVelocities, x=True, y=False, z=True)     # :285-286
+inputs.Feed(self.GuidanceControl.Positions)                           # :288
+outputs = self.Model(inputs.GetTensor().reshape(1, -1),
+                     iterations=self.NetworkIterations).reshape(SEQUENCE_LENGTH, -1)
+outputs = ReadTensor("Y", Tensor.ToNumPy(outputs))                    # :294
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：预测窗口与渲染时间口径必须一起对齐。推理端只换 <code>Network.pt</code> 时，<code>SEQUENCE_FPS</code> 与训练时的 <code>FRAMERATE</code> 不一致就会让速度类通道整体差一个倍数——表现为慢动作滑行。两套拼写的权重文件（<code>PostProcessor.pt</code> / <code>Postprocessor.pt</code>）在 Biped 与 Quadruped 两个目录里同时存在，是跨平台定时炸弹。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">实战</span>
+                <h3><a href="16-实战从动捕数据到可控角色.html">16 - 实战：从动捕数据到可控角色</a></h3>
+                <ul>
+                    <li>这条路上最贵的不是训练，而是数据与特征的定义：Step 4 的错误会带着正常的 loss 一路走到 Step 6，才以「脚在打滑」的形式现形。单看某一层，永远对不上号。</li>
+                    <li>先 BVH 后其它格式，因为 <code>LoadFromBVH</code> 的 <code>scale</code> 真的生效，GLB / FBX 那两处标着 not yet supported。</li>
+                    <li>第一轮只处理 3 段动作（<code>Dataset(..., max_files=3)</code>），把整晚的全库验证留到协议确认之后。转换很快，但特征定义的错误在 3 段和 300 段上一模一样——小样本一轮几分钟，全库一轮是一晚上。</li>
+                    <li>Step 3 的三个 demo 是判断帧率、比例、朝向的唯一低成本手段：<code>Motion.Debug()</code> 先给数字，眼睛再确认；骨长量级错了，后面全错。</li>
+                    <li>特征 = 模块列表按顺序拼接，<code>GuidanceModule</code> 依赖 <code>RootModule</code> 先存在，镜像放在最后。</li>
+                    <li>训练配置从 <code>SequencePrediction/Program.py</code> 的默认值起步，先把 epoch 砍到 20-30，挂机前先看趋势。</li>
+                    <li>接入控制时只换 <code>Network.pt</code>，时间口径必须对齐，其它常量不动。</li>
+                    <li>验收是「现象 → 指定那一步的数据 → 一个可算的量」三段式：原地跑查足部速度均值、根轨迹漂移查方向跑 10 秒的垂直偏差、左右不对称查 MirrorModule 的轴与修正角。</li>
+                </ul>
+<pre><code class="language-bash"># 都在仓库根 E:/Projects/Study/AI4AnimationPy 下执行
+py -3.12 -c "import sys; print(sys.version)"        # setup.py 要求 3.12.12 及以上
+py -3.12 -m pip --version                           # 确认 pip 服务的是哪个解释器
+py -3.12 -m pip install .                           # setup.py 列了精确版本
+py -3.12 -c "import ai4animation; print(ai4animation.__file__)"
+which convert
+</code></pre>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：一开始就转全库。它把「3 段数据的一轮验证」变成「几百段的整晚验证」，于是你不敢重跑 Step 4，特征里的错被冻结到项目结束。返工成本排行榜上，帧率不匹配与相对路径 / 大小写是并列前二——后者在 Windows 与 WSL 混用时才现形。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">排错</span>
+                <h3><a href="17-排错手册与性能剖析.html">17 - 排错手册与性能剖析</a></h3>
+                <ul>
+                    <li>这套系统最常见的失败不在网络：数据导出协议、通道顺序、时间基准这三件事贡献了大部分「loss 降但不像」。</li>
+                    <li>分诊顺序是 定层 → 找行 → 回链 → 才改代码。跳过定层直接改，是这门课里最贵的时间浪费。</li>
+                    <li>四层堆栈：第 0 层环境与渲染（Python 版本、numpy ABI、raylib 无显示、shell、大小写路径）；第 1 层数据与特征（BVH 比例与轴序、帧率与 <code>Time.Frequency</code>、npz 顺序错位、四元数未归一化）；第 2 层训练；第 3 层运行时与渲染。</li>
+                    <li>第 1 层的 bug 全部满足「形状正确、数值有限」，断言能过的它都能过。可替代做法只有两种：与原始文件对比人眼可验的量（骨长、脚高度、帧号），或与另一条线对比（Unity 导出 vs 重写版读取）。</li>
+                    <li><code>Time.GetFrame()</code> 是 <code>TotalTime</code> 的派生量、不是帧计数器；叠加 <code>if dt &gt; 0.0</code> 的守卫会少推进一帧，导出与播放都受影响。</li>
+                    <li>剖析器只有一个节流间隔 <code>print_interval = 1.0</code> 与 <code>top_n = 100</code>，调用点仅一处，因此它看不到绘制耗时；与 <code>with profiler:</code> 的用法互斥。</li>
+                    <li>研究线代码是 TF1 / <code>tf.compat.v1</code> 世代；文档本身也要被复核——旧稿里剖析器「双阈值」与 Log / Summary 两个成员，在当前文件里读不到，已降级为「文档过期」的例子。</li>
+                </ul>
+<pre><code class="language-python"># 本教程编写，不是仓库文件：用于批量导出，绕开 HEADLESS 的 while True
+from ai4animation.AI4Animation import AI4Animation
+from ai4animation import Time
+ai = AI4Animation(Program(...), mode=AI4Animation.Mode.MANUAL)
+for i in range(300):                  # 自己控制帧数，才有退出条件
+    ai.Update(1.0 / Time.Frequency)   # 用 Frequency 反推 dt，别硬编码 0.033
+    print(Time.TotalTime, Time.GetFrame())
+</code></pre>
+                <div class="callout callout-warning">
+                    <strong>易错</strong>：用 <code>with profiler:</code> 包住热点，结果一句统计都不打印。<code>Check()</code> 的守卫里读了 <code>context_mode</code>，于是它一路 return。两条路不能混用——手动 <code>Start</code> / <code>End</code> 加周期性 <code>Check()</code>，或者用 <code>with</code>，二选一。排错骨架里先拿随机数组跑一遍「读取 → 特征 → 网络 → FK → 绘制」：随机数据不崩，问题就在数据内容；随机数据也崩，与网络无关，去查形状约定与 FeedTensor / ReadTensor 顺序。
+                </div>
+            </div>
+
+        </div>
+
+        <h3>跨章对照：同一个概念在两处落地</h3>
+        <p>
+            这门课最难的不是任何一个算法，而是「同一个词在两份仓库里不是同一个东西」。下表按概念对齐，
+            第三列写空或写「无等价物」的地方，就是跨线复用时最容易被静默坑掉的地方。
+        </p>
+        <table>
+            <thead>
+                <tr><th>概念</th><th>研究线（Unity / C#、TF 1.x、2022 PyTorch 分支）</th><th>Python 可执行线</th><th>章节</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>一段动作</td><td><code>MotionAsset</code> + <code>Frame[]</code>（<code>Frame.Index</code> 从 1 开始），带 MirrorAxis / Symmetry 等编辑期字段，根用 <code>-1</code></td><td><code>Motion.Frames</code> ndarray 加 <code>Hierarchy</code> 两个名字列表，根用 <code>None</code></td><td><a href="02-运动数据与世界矩阵.html">02</a></td></tr>
+                <tr><td>多段动作</td><td>一个资产里多段动画</td><td>只取 <code>animations[0]</code>，正确表达是「多个 npz 文件」</td><td><a href="02-运动数据与世界矩阵.html">02</a></td></tr>
+                <tr><td>批量维</td><td>逐帧循环，形状写在类型里</td><td><code>...</code> 与 <code>axis=-3</code> 广播，靠 <code>Tensor.Shapify</code> 铺批</td><td><a href="03-数学层变换四元数与样条.html">03</a></td></tr>
+                <tr><td>相位</td><td><code>PhaseModule.cs</code> 从速度量出周期，镜像靠换对称函数指针</td><td><code>PeriodicAutoencoder</code> 学出单位圆上的 z</td><td><a href="06-PFNN相位函数神经网络.html">06</a> <a href="10-DeepPhase周期自编码器.html">10</a></td></tr>
+                <tr><td>模式选择</td><td>MANN 门控 softmax 沿 expert 维调层权重</td><td>无门控；四足 demo 硬编码切换，最接近的结构是 <code>FiLMLinearBlock</code></td><td><a href="07-MANN门控网络与专家混合.html">07</a></td></tr>
+                <tr><td>场景交互</td><td>NSM 五段特征切片 + 占据图模块（height / depth / cylinder / cuboid / sphere / distance）</td><td>无等价物；<code>GuidanceModule</code> 只保留「长时程走窄路」这条设计</td><td><a href="08-NSM神经状态机与场景交互.html">08</a> <a href="12-特征工程与数据管线.html">12</a></td></tr>
+                <tr><td>姿态来源</td><td>2020 专家参数凸组合 + GAN 增强样本进检索库</td><td>无等价实现；只有 PAE 的相位表示被继承</td><td><a href="09-局部运动相位与神经动力.html">09</a></td></tr>
+                <tr><td>离散潜空间</td><td>研究线没有独立 CxM 文件，取舍以 <code>CodebookMatching/Network.py</code> 为准</td><td><code>CxM.py</code> 是完整模型，含依赖注入与自带 PCA 诊断</td><td><a href="11-码本匹配与离散潜空间.html">11</a></td></tr>
+                <tr><td>特征协议</td><td>13 个 <code>Module</code> 的纯虚 <code>Slice</code> 决定顺序，<code>MotionExporter</code> 落盘</td><td><code>FeedTensor</code> / <code>ReadTensor</code> 的单调 Pivot，只在内存里现算</td><td><a href="12-特征工程与数据管线.html">12</a></td></tr>
+                <tr><td>损失</td><td><code>tf.reduce_mean(tf.square(...))</code>；2022 两处 <code>torch.nn.MSELoss()</code></td><td><code>AI/Library/Losses.py</code> 全文 5 行，只有 MSE</td><td><a href="13-训练循环与优化器.html">13</a> <a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td>几何一致性</td><td>训练前算完并落盘，梯度回不来（Backprop through inference 为否）</td><td>FK 作为计算图里的一层，每个 forward 重算</td><td><a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td>推理权重</td><td><code>SentisNetwork</code> 加载 <code>.onnx</code>（实测 3 个 <code>.onnx</code>、0 个 <code>.nn</code>）</td><td><code>torch.load</code> 直接吃 <code>Network.pt</code>，不能跨语言分发</td><td><a href="11-码本匹配与离散潜空间.html">11</a> <a href="15-实时角色控制器.html">15</a></td></tr>
+                <tr><td>脚踩地</td><td>IKBlend 与足手修正在运行时逐帧做</td><td>物理不参与控制回路，靠 <code>LegIK.Solve</code> 与 <code>GetRootLock()</code></td><td><a href="05-前向与逆向运动学.html">05</a> <a href="15-实时角色控制器.html">15</a></td></tr>
+                <tr><td>时间基准</td><td><code>Time.fixedDeltaTime = 1f / Framerate</code>，控制与渲染解耦</td><td><code>Time.Frequency</code> / <code>TotalTime</code>；<code>GetFrame()</code> 是派生量不是计数器</td><td><a href="15-实时角色控制器.html">15</a> <a href="17-排错手册与性能剖析.html">17</a></td></tr>
+                <tr><td>运行模式</td><td>编辑器播放，无头与否不成问题</td><td><code>HasDisplay()</code> 决定 <code>STANDALONE</code> / <code>HEADLESS</code>，<code>MANUAL</code> 分支是 <code>pass</code></td><td><a href="01-两份代码库与整体地图.html">01</a> <a href="04-场景与运行时实体组件与绘制.html">04</a></td></tr>
+            </tbody>
+        </table>
+
+        <h2>三、概念与 API 速查表</h2>
+        <p>
+            左列是你要做的事，中列是两份代码库里真实出现的符号，右列回链到讲解它的章节。
+            名字大小写按代码里的写法，不要改——这门课的一半事故就发生在大小写上。
+        </p>
+        <table>
+            <thead>
+                <tr><th>要做什么</th><th>真实符号</th><th>在哪章</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>拿到一段动作的全部数据</td><td><code>Motion.Frames</code> 形状 <code>[F, J, 4, 4]</code>、<code>Motion.Framerate</code>、<code>Motion.TotalTime</code></td><td><a href="02-运动数据与世界矩阵.html">02</a></td></tr>
+                <tr><td>把动捕文件变成资产</td><td><code>Motion.LoadFromGLB</code> / <code>LoadFromBVH(path, scale=0.01)</code> / <code>LoadFromFBX</code> / <code>SaveToNPZ</code>，命令行 <code>convert</code></td><td><a href="01-两份代码库与整体地图.html">01</a> <a href="16-实战从动捕数据到可控角色.html">16</a></td></tr>
+                <tr><td>按时间取一帧</td><td><code>clip(round(t * Framerate), 0, F - 1)</code>，循环口径 <code>Time.TotalTime % Motion.TotalTime</code></td><td><a href="02-运动数据与世界矩阵.html">02</a></td></tr>
+                <tr><td>读某根骨的位置 / 旋转</td><td><code>Transform.GetPosition</code>、<code>Transform.GetRotation</code>、<code>Rotation.GetAxisY</code> / <code>GetAxisZ</code></td><td><a href="03-数学层变换四元数与样条.html">03</a></td></tr>
+                <tr><td>换参考空间</td><td><code>Transform.TransformationTo</code> / <code>TransformationFrom</code> / <code>TransformationFromTo</code></td><td><a href="03-数学层变换四元数与样条.html">03</a> <a href="05-前向与逆向运动学.html">05</a></td></tr>
+                <tr><td>四元数与矩阵互转</td><td><code>Quaternion.ToMatrix</code>（序 x, y, z, w）、<code>Quaternion.FromMatrix</code>、<code>Quaternion.Euler</code> / <code>Rotation.Euler</code></td><td><a href="03-数学层变换四元数与样条.html">03</a></td></tr>
+                <tr><td>从两根轴重建旋转</td><td><code>Rotation.Look(axisZ, axisY)</code>、<code>Rotation.Normalize</code></td><td><a href="02-运动数据与世界矩阵.html">02</a> <a href="03-数学层变换四元数与样条.html">03</a></td></tr>
+                <tr><td>打包成 4×4 / 铺成一批</td><td><code>Transform.T</code>、<code>Transform.TR</code>、<code>Transform.Identity(shape)</code>、<code>Tensor.Shapify</code></td><td><a href="03-数学层变换四元数与样条.html">03</a></td></tr>
+                <tr><td>把离散关键点变成可采样曲线</td><td><code>Spline.GetPointsOnSplineTransform(transforms, resolution)</code></td><td><a href="03-数学层变换四元数与样条.html">03</a> <a href="09-局部运动相位与神经动力.html">09</a></td></tr>
+                <tr><td>水平位移加转向的三元组</td><td><code>DeltaXZ</code>（Δx, 偏航角, Δz）</td><td><a href="03-数学层变换四元数与样条.html">03</a></td></tr>
+                <tr><td>持有场景实体与世界矩阵</td><td><code>Scene.Entities</code> / <code>Scene.Transforms</code> / <code>Scene.Scales</code>、<code>Entity.SetTransform</code></td><td><a href="04-场景与运行时实体组件与绘制.html">04</a></td></tr>
+                <tr><td>把局部姿态推到场景里</td><td><code>Actor.SyncToScene</code> / <code>SyncFromScene</code>、<code>Entity.SetTransform(fk=True)</code></td><td><a href="04-场景与运行时实体组件与绘制.html">04</a> <a href="15-实时角色控制器.html">15</a></td></tr>
+                <tr><td>决定程序怎么跑</td><td><code>AI4Animation.HasDisplay()</code> / <code>DetermineRunMode()</code> / <code>IsStandalone()</code>、<code>AI4Animation.Mode.MANUAL</code></td><td><a href="01-两份代码库与整体地图.html">01</a> <a href="17-排错手册与性能剖析.html">17</a></td></tr>
+                <tr><td>局部 → 世界</td><td><code>Skeleton.ComputeFK(local_transforms, root=root)</code>、<code>Skeleton.ZeroTransforms</code></td><td><a href="05-前向与逆向运动学.html">05</a> <a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td>拿骨架层级 / 链区间</td><td><code>Hierarchy.GetParentIndices</code> / <code>GetChainIndices</code>、<code>Skeleton.GetBoneIndices</code></td><td><a href="02-运动数据与世界矩阵.html">02</a> <a href="05-前向与逆向运动学.html">05</a></td></tr>
+                <tr><td>解一条链的 IK</td><td><code>Skeleton.CreateIK(source, target)</code> → <code>FABRIK.Solve(position, rotation, max_iterations, threshold, pole_target, pole_weight)</code></td><td><a href="05-前向与逆向运动学.html">05</a></td></tr>
+                <tr><td>把脚钉在地上 / 锁根</td><td><code>LegIK.Solve(...)</code>、<code>GetRootLock()</code></td><td><a href="05-前向与逆向运动学.html">05</a> <a href="15-实时角色控制器.html">15</a></td></tr>
+                <tr><td>修正骨长 / 对齐而不破坏另一种</td><td><code>Skeleton.RestoreBoneLengths</code>（只改位置）、<code>RestoreBoneAlignments</code>（只改旋转）</td><td><a href="05-前向与逆向运动学.html">05</a></td></tr>
+                <tr><td>按相位取一整套权重</td><td><code>PFNNParameter.cubic</code>、<code>nslices = 4</code>、<code>ControlPoints.get_NNweight</code></td><td><a href="06-PFNN相位函数神经网络.html">06</a></td></tr>
+                <tr><td>学一个软选择</td><td><code>Gating.getInput</code>、<code>index_gating</code>、<code>ExpertWeights</code> 形状 <code>(E, out, in)</code>、<code>num_styles</code></td><td><a href="07-MANN门控网络与专家混合.html">07</a></td></tr>
+                <tr><td>输出混合的专家层（2022）</td><td><code>ExpertLinear.forward(x, weights)</code></td><td><a href="09-局部运动相位与神经动力.html">09</a></td></tr>
+                <tr><td>读 NSM 的特征分量与混合输出</td><td><code>Lib_NSM/Main_EMPNN.py</code> 的 <code>comp_final.output</code> / <code>self.nn_Y</code>、时程参数 <code>Te</code> 与 <code>Tmult</code></td><td><a href="08-NSM神经状态机与场景交互.html">08</a></td></tr>
+                <tr><td>把相位算成周期量</td><td><code>PhaseModule.GetPhase(function, timestamp, mirrored)</code>、<code>DeepPhaseModule.cs</code></td><td><a href="09-局部运动相位与神经动力.html">09</a></td></tr>
+                <tr><td>周期潜空间的正变换</td><td><code>PeriodicAutoencoder.transform(phase, frequency, amplitude)</code>（类名是 <code>Model</code>）</td><td><a href="09-局部运动相位与神经动力.html">09</a> <a href="10-DeepPhase周期自编码器.html">10</a></td></tr>
+                <tr><td>约束 z 的半径</td><td><code>F.normalize(..., eps=1e-8)</code> 管方向、<code>sigmoid</code> 管幅度</td><td><a href="10-DeepPhase周期自编码器.html">10</a></td></tr>
+                <tr><td>流形上的采样与距离</td><td><code>AI/Library/Manifolds.py</code>、<code>Manifolds.Gumbel(z, self.Classes)</code></td><td><a href="10-DeepPhase周期自编码器.html">10</a> <a href="11-码本匹配与离散潜空间.html">11</a></td></tr>
+                <tr><td>定义一张码本表</td><td><code>CodebookLayer(channels, classes)</code>、<code>Size = channels * classes</code>；Unity 侧 <code>CodebookChannels</code> / <code>CodebookDim</code></td><td><a href="11-码本匹配与离散潜空间.html">11</a></td></tr>
+                <tr><td>检索 + 去噪两步</td><td><code>CodebookMatching.Model(prior, sampler)</code>、<code>Sampler.Projector</code> / <code>Sampler.Denoiser</code>、<code>detach_gradients</code></td><td><a href="11-码本匹配与离散潜空间.html">11</a></td></tr>
+                <tr><td>把时间当条件的序列版</td><td><code>CxM.py</code> 的 <code>SequentialPrior</code> / <code>MotionPrior</code> / <code>VanillaSampler</code>、SpaceTime 编码 + FiLM 调制</td><td><a href="11-码本匹配与离散潜空间.html">11</a></td></tr>
+                <tr><td>写一个特征通道</td><td><code>FeedTensor("X", shape)</code> → <code>Feed</code> / <code>FeedVector3(..., x=True, y=False, z=True)</code> → <code>GetTensor()</code></td><td><a href="12-特征工程与数据管线.html">12</a> <a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td>读回网络输出</td><td><code>ReadTensor("Y", yPred)</code>，内部用 <code>DetermineShape</code> 拼批量维再 reshape</td><td><a href="12-特征工程与数据管线.html">12</a></td></tr>
+                <tr><td>拼一个 batch</td><td><code>DataSampler(framerate=..., batch_size=..., function=self.GetTrainingFeatures)</code>、<code>Dataset(dir, ..., max_files=3)</code></td><td><a href="12-特征工程与数据管线.html">12</a> <a href="16-实战从动捕数据到可控角色.html">16</a></td></tr>
+                <tr><td>做尺度归一化</td><td><code>Statistics</code>（<code>nn.Module</code>）、<code>RunningStatistics(self.input_dim())</code>、<code>Normalize</code> / <code>Denormalize</code></td><td><a href="12-特征工程与数据管线.html">12</a> <a href="13-训练循环与优化器.html">13</a></td></tr>
+                <tr><td>按左右翻一遍数据</td><td><code>MirrorModule</code>、<code>Transform.GetMirror</code>、<code>Tensor.RandomBool()</code> 驱动的 <code>mirrored</code> 参数</td><td><a href="12-特征工程与数据管线.html">12</a> <a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td>写一条损失</td><td><code>AI/Library/Losses.py</code> 只有 <code>MSE = nn.MSELoss()</code>；多路损失合并靠 <code>sum(loss.values())</code> 与字典取并集</td><td><a href="13-训练循环与优化器.html">13</a> <a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td>配一个会重启的调度</td><td><code>adamw.AdamW</code> + <code>cyclic_scheduler.CyclicLRWithRestarts(..., restart_period, t_mult, policy="cosine")</code>、<code>CosineAnnealingOptimizer.Update</code></td><td><a href="13-训练循环与优化器.html">13</a> <a href="10-DeepPhase周期自编码器.html">10</a></td></tr>
+                <tr><td>看训练曲线</td><td><code>Plotting.LossHistory(..., yScale="log")</code></td><td><a href="13-训练循环与优化器.html">13</a></td></tr>
+                <tr><td>把 FK 变成损失层</td><td><code>Demos/AI/Reconstruction/Program.py</code> 的 <code>ForwardKinematics(torch.nn.Module)</code>，输入 <code>[*, BoneCount, 9]</code></td><td><a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td>取接触与接地标签</td><td><code>ContactModule.GetContacts(timestamps, mirrored)</code> / <code>GetGrounded(...)</code>——阈值比较，只能当特征</td><td><a href="14-可微前向运动学与几何损失.html">14</a> <a href="09-局部运动相位与神经动力.html">09</a></td></tr>
+                <tr><td>做未来目标条件</td><td><code>GuidanceModule</code>（依赖 <code>RootModule</code> 先存在）</td><td><a href="12-特征工程与数据管线.html">12</a> <a href="16-实战从动捕数据到可控角色.html">16</a></td></tr>
+                <tr><td>在 Unity 里加载网络</td><td><code>SentisNetwork</code> 字段（如 <code>LowerBodyNetwork</code>），权重是 <code>.onnx</code></td><td><a href="11-码本匹配与离散潜空间.html">11</a> <a href="15-实时角色控制器.html">15</a></td></tr>
+                <tr><td>运行时喂 / 读一批</td><td>C# 侧 <code>ResetPivot → Feed → Predict → ResetPivot → Read → Postprocess</code></td><td><a href="08-NSM神经状态机与场景交互.html">08</a></td></tr>
+                <tr><td>对齐时间基准</td><td><code>Time.Frequency</code> / <code>Time.DeltaTime</code> / <code>Time.TotalTime</code> / <code>Time.GetFrame()</code>；Unity 侧 <code>Time.fixedDeltaTime = 1f / Framerate</code></td><td><a href="04-场景与运行时实体组件与绘制.html">04</a> <a href="17-排错手册与性能剖析.html">17</a></td></tr>
+                <tr><td>给热点计时</td><td><code>Profiler</code>：<code>print_interval=1.0</code>、<code>top_n=100</code>、成员只有 <code>Start</code> / <code>End</code> / <code>Check</code> / <code>_print_stats</code> / <code>IsEnabled</code></td><td><a href="17-排错手册与性能剖析.html">17</a></td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <strong>找不到名字时</strong>：这些符号在本课里被明确判为<strong>不存在</strong>，别再去找——<code>NeuralDynamicsOptimizer.cs</code>、<code>SIGGRAPH_2022/PyTorch/Phase/</code>、<code>AssetPipeline/</code>、五个 <code>Model_*.py</code>、<code>Math/Utility.py</code>、<code>angle()</code> 或 1 − cos 角度损失、<code>MANN-2018</code> / <code>MANN-2019</code> / <code>Model_Task.py</code>、Unity 的 <code>.nn</code> 权重。它们对应的现实替代分别写在第 09、10、07、13、15 章的卡片里。
+        </div>
+
+        <h2>四、全课程陷阱清单</h2>
+        <p>症状按学习者视角写：你看到什么，而不是术语叫什么。</p>
+        <table class="comparison">
+            <thead>
+                <tr><th>症状</th><th>真实原因</th><th>解决</th><th>出自</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="bad">脚在打滑，人在飘，但损失一直在降</td>
+                    <td>损失只定义在旋转空间，FK 不在计算图里；网络用「髋部差 1°、趾根精确」压 MSE</td>
+                    <td>把 <code>ForwardKinematics</code> 当损失层，比较足部世界位置；或小角度近似的场景外先做单步预训练</td>
+                    <td><a href="14-可微前向运动学与几何损失.html">14</a> <a href="05-前向与逆向运动学.html">05</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">走几步手臂就变长，骨骼像被拉橡皮筋</td>
+                    <td>IK 或修正直接改旋转矩阵、绕过了骨长基准；或 <code>_assign</code> 时被写进了不该写的分量</td>
+                    <td>位置类修正只改平移块并接 <code>RestoreBoneLengths</code>；方向类修正接 <code>RestoreBoneAlignments</code></td>
+                    <td><a href="05-前向与逆向运动学.html">05</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">相位通道不收敛，z 只覆盖圆上一小段弧</td>
+                    <td>周期潜空间配上单调衰减的学习率，梯度打不开绕圆一周所需的步长</td>
+                    <td>AdamW + <code>CyclicLRWithRestarts</code>（重启只放大周期、不降峰值）；把重启时刻标到 LossHistory 图上核对</td>
+                    <td><a href="10-DeepPhase周期自编码器.html">10</a> <a href="13-训练循环与优化器.html">13</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">z 塌成接近原点的点，损失掉得飞快</td>
+                    <td>半径没被约束，网络用「输出接近零向量」绕过全部相位监督；未归一化时同一个 90° 角度错误几乎免费</td>
+                    <td>方向交给 <code>F.normalize</code>、幅度交给 sigmoid；把 <code>(B, C, 2)</code> 画出来确认落在单位圆上</td>
+                    <td><a href="10-DeepPhase周期自编码器.html">10</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">找一个叫 <code>angle()</code> 或 1 − cos 的角度损失，翻遍仓库找不到</td>
+                    <td>两侧仓库的损失只有 <code>torch.nn.MSELoss()</code>；周期一致性由 <code>sin</code> 与 cos/sin 流形构造出来，不需要惩罚项</td>
+                    <td>接受 MSE 配单位圆表示；只有要直接监督标量 p（与外部动捕相位对齐）时才自己补角度项</td>
+                    <td><a href="10-DeepPhase周期自编码器.html">10</a> <a href="14-可微前向运动学与几何损失.html">14</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">门控某个专家系数恒为 1、其余恒为 0；或者所有风格糊成一层、四肢扭曲出数据集里没有的姿态</td>
+                    <td>这份实现没有任何门控正则，损失只有 MSE，谁先抢到样本谁就锁死；另一头是 <code>GetStyle()</code> 的 one-hot 不做互斥，条件被外推到非法组合</td>
+                    <td>门控输入只用连续特征、加噪声或打乱数据、降低 <code>keep_prob_ini</code>；运行时把 one-hot 归一化或强制互斥，训练时补非法组合的负样本</td>
+                    <td><a href="07-MANN门控网络与专家混合.html">07</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">姿态预测正常，但根轨迹滑步、原地打转，或者狗像在慢动作滑行</td>
+                    <td>速度类通道建立在这一帧距的差分上，采样器按 <code>Framerate</code> 重采样、推理端按 <code>SEQUENCE_FPS</code> 组输入，两侧帧率不同就是差一个倍数；接触阈值又随骨长与帧率缩放</td>
+                    <td>同一份动作分别按训练帧率与推理帧率算一帧根位移模长，比值应等于帧率比；时间口径统一到「秒」并写进特征文档，再重算统计量</td>
+                    <td><a href="12-特征工程与数据管线.html">12</a> <a href="15-实时角色控制器.html">15</a> <a href="16-实战从动捕数据到可控角色.html">16</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">训练收敛、验证损失也降，控制器一接上就乱；或某个向量长度少一维、后续所有通道整体错位</td>
+                    <td>训练端 <code>GetTrainingFeatures</code> 与推理端 <code>GetEditorFeatures</code> / <code>ReadTensor</code> 是三份手写代码，加一列很容易只改一份；<code>FeedVector3</code>（丢 Y）与 <code>Feed</code>（三维全喂）混用会改宽度。Pivot 的越界校验只 print，特征又不落盘，没有任何文件会阻止你</td>
+                    <td>把 Feed / Read 调用按行号列清单三处对比；改特征的影响半径只有一处 Feed 顺序、一处 Read 顺序、两个维度常数</td>
+                    <td><a href="12-特征工程与数据管线.html">12</a> <a href="11-码本匹配与离散潜空间.html">11</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">Unity 导出的特征在 Python 里读出来「转置了一下」，骨头顺序或时间轴反了</td>
+                    <td>两侧对展平顺序与 <code>(B, F, ...)</code> 层序的隐含假设不同；C# 侧数组写入顺序由导出器自己决定</td>
+                    <td>导一条 2 帧 2 骨的动作，把 flatten 后的一维数组打出来人工比对；不要靠更多帧去猜</td>
+                    <td><a href="12-特征工程与数据管线.html">12</a> <a href="11-码本匹配与离散潜空间.html">11</a> <a href="17-排错手册与性能剖析.html">17</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">换角色或手动拷文件后输出乱飞，先怀疑相位错</td>
+                    <td>权重与 <code>Xmean</code> / <code>Xstd</code> / <code>Ymean</code> / <code>Ystd</code> 是同一次训练的产物；混用两个目录就把输入推到网络没见过的尺度上，而 φ 那一列本来就不归一化</td>
+                    <td>权重与统计量同批走；统计量最好是网络子模块，随 <code>state_dict</code> 一起进 checkpoint</td>
+                    <td><a href="06-PFNN相位函数神经网络.html">06</a> <a href="12-特征工程与数据管线.html">12</a> <a href="13-训练循环与优化器.html">13</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">每走完一个周期在 φ=0 处固定频率「啪」一下抖；或脚步与相位差半拍、高抬腿，输入输出看起来都合理</td>
+                    <td>前者是控制点下标取模漏了一处，φ 环绕处权重不闭合；后者是相位来自人工标注的周期边界，边界偏几帧就是「在正确的 φ 上用错误的权重」，数据被裁剪变速拼接后没重新标注</td>
+                    <td>把 φ 从 0.98 线性推到 1.02，看相邻帧差是否与中段同量级；边界问题先从数据重量，或换到相位由网络学出来的第 10 章表示，诊断从接触与足部速度取</td>
+                    <td><a href="06-PFNN相位函数神经网络.html">06</a> <a href="09-局部运动相位与神经动力.html">09</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">按旧教程 import 拿不到东西：<code>ModuleNotFoundError</code> / <code>FileNotFoundError</code></td>
+                    <td>旧稿虚构的路径与类名：<code>NeuralDynamicsOptimizer.cs</code>、<code>SIGGRAPH_2022/PyTorch/Phase/</code>、<code>AssetPipeline/</code>、五个 <code>Model_*.py</code>、<code>Math/Utility.py</code>；<code>PeriodicAutoencoder.py</code> 里的类名其实是 <code>Model</code></td>
+                    <td>以本章确证文件为准（<code>PhaseModule.cs</code>、<code>DeepPhaseModule.cs</code>、<code>GNN/Network.py</code>、<code>PAE/PAE.py</code>、<code>Main_EMPNN.py</code>）；别把路径问题当环境问题重装依赖</td>
+                    <td><a href="08-NSM神经状态机与场景交互.html">08</a> <a href="09-局部运动相位与神经动力.html">09</a> <a href="14-可微前向运动学与几何损失.html">14</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">训练 loss 漂亮，运行时一换码字就抖、糊、脚穿地</td>
+                    <td>训练用 <code>hard=False</code> 的软概率、上线手工换成 argmax 硬码字，解码器拿到分布外输入；反过来也一样</td>
+                    <td>跨端混用前把量化方式显式对齐；打分只读 <code>results</code> 暴露的中间量</td>
+                    <td><a href="11-码本匹配与离散潜空间.html">11</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">续训时曲线形状被重置，前面像白训</td>
+                    <td>检查点存的是整个 model 对象（或按 epoch 与通道数拼名的 <code>.pt</code>），优化器动量与调度器周期都不在其中</td>
+                    <td>把 optimizer 与 scheduler 状态一起存档，或接受从中断 epoch 重新预热并在图上标注重启点</td>
+                    <td><a href="13-训练循环与优化器.html">13</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">姿态整体往中立位塌陷，损失曲线仍在下降</td>
+                    <td>weight decay 打在 bias 与归一化参数上：参数只走一个 <code>parameters()</code> 流，调度器按 param_groups 取衰减，单组等于全网络同一强度</td>
+                    <td>构造 weight / bias 两个 param_group（bias 的 <code>weight_decay=0</code>）；先打 <code>len(Optimizer.param_groups)</code> 确认</td>
+                    <td><a href="13-训练循环与优化器.html">13</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">损失项明明加了，图例里少一条，指标变差却不报错</td>
+                    <td>多个子模型都把自己的项叫同一个键（<code>"MSE Loss"</code>），字典取并集时后者覆盖前者</td>
+                    <td>给每项加前缀如 <code>"Prior/MSE Loss"</code>；在 Update 前打印 <code>list(loss.keys())</code> 与 <code>len(loss)</code></td>
+                    <td><a href="13-训练循环与优化器.html">13</a></td>
+                </tr>
+                <tr>
+                    <td class="bad">换到 Linux / WSL 或进容器后报缺文件，Windows 上一切正常</td>
+                    <td>同一层目录里同时存在 <code>PostProcessor.pt</code> 与 <code>Postprocessor.pt</code>，两套拼写各自被不同 demo 引用</td>
+                    <td>把资源重命名到与代码一致（别反过来让代码猜）；CI 里跑一遍 Linux，<code>ls Demos/Locomotion/*/ | sort</code> 逐个确认</td>
+                    <td><a href="07-MANN门控网络与专家混合.html">07</a> <a href="15-实时角色控制器.html">15</a> <a href="17-排错手册与性能剖析.html">17</a></td>
+                </tr>
+                <tr>
+                    <td class="bad"><code>HEADLESS</code> 下批处理永不退出、日志刷不完；<code>MANUAL</code> 下时间完全不推进；用 <code>with profiler:</code> 包住热点却一句统计都不打印</td>
+                    <td><code>HEADLESS</code> 那段 <code>while True</code> 没有退出条件，<code>MANUAL</code> 分支是 <code>pass</code>（推进权在调用方）；而 <code>Check()</code> 的守卫读了 <code>context_mode</code>，在 with 语境下直接 return——剖析器的两条用法互斥</td>
+                    <td>用 <code>mode=MANUAL</code> 自己写 <code>Update(1.0 / Time.Frequency)</code> 循环给出帧数；计时改手动 <code>Start</code> / <code>End</code> 加周期性 <code>Check()</code>，并记住只有 <code>print_interval=1.0</code> 与 <code>top_n=100</code> 两个参数，它看不到绘制耗时</td>
+                    <td><a href="01-两份代码库与整体地图.html">01</a> <a href="17-排错手册与性能剖析.html">17</a></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>五、进阶路径</h2>
+        <p>四条路线，按你要交付的东西选。每条给章节顺序和一个可自检的判据——判据没过就别往下走，这门课的错误基本都是跨步骤才现形的。</p>
+
+        <table>
+            <thead>
+                <tr><th>你要交付的东西</th><th>从哪章开始</th><th>第一个会卡住你的点</th><th>卡住时的第一动作</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>一份能对着论文读的代码地图</td>
+                    <td><a href="06-PFNN相位函数神经网络.html">06</a>（方法谱系的第一环）</td>
+                    <td>分不清「论文说法」与「本地确证」，按旧稿路径去 import</td>
+                    <td>先回到第四节的第 12 行（虚构路径）与第 5 行（角度损失），把不存在的项目划掉再往下读</td>
+                </tr>
+                <tr>
+                    <td>一个能玩的角色原型</td>
+                    <td><a href="04-场景与运行时实体组件与绘制.html">04</a> → <a href="15-实时角色控制器.html">15</a></td>
+                    <td>窗口不弹、程序不退出，或改一次 <code>Mode</code> 就全变</td>
+                    <td>按第 01 层判据打 <code>HasDisplay()</code> 与 <code>IsStandalone()</code>，批处理一律显式写 <code>mode</code></td>
+                </tr>
+                <tr>
+                    <td>把自己的一批动捕接进来</td>
+                    <td><a href="02-运动数据与世界矩阵.html">02</a> → <a href="16-实战从动捕数据到可控角色.html">16</a></td>
+                    <td>比例、轴序、帧率三项里任意一项错，后面全错且不报错</td>
+                    <td>先转 3 段、打骨长量级、跑 <code>Motion.Debug()</code>，眼睛过了再谈训练</td>
+                </tr>
+                <tr>
+                    <td>可分发的构建与线上表现</td>
+                    <td><a href="12-特征工程与数据管线.html">12</a> → <a href="17-排错手册与性能剖析.html">17</a></td>
+                    <td>导出与读取的展平顺序、文件名大小写、统计量不在 checkpoint 里</td>
+                    <td>做一份「Unity 导出张量 vs Python 同帧特征」的逐元素对比，并把三项写进 CI</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="steps">
+            <div class="step">
+                <div class="step-number">1</div>
+                <div class="step-content">
+                    <h4>目标 A：研究复现（读论文对代码）</h4>
+                    <p>
+                        顺序：<a href="01-两份代码库与整体地图.html">01</a> →
+                        <a href="02-运动数据与世界矩阵.html">02</a> →
+                        <a href="03-数学层变换四元数与样条.html">03</a> →
+                        <a href="05-前向与逆向运动学.html">05</a> →
+                        <a href="06-PFNN相位函数神经网络.html">06</a> →
+                        <a href="07-MANN门控网络与专家混合.html">07</a> →
+                        <a href="08-NSM神经状态机与场景交互.html">08</a> →
+                        <a href="09-局部运动相位与神经动力.html">09</a> →
+                        <a href="10-DeepPhase周期自编码器.html">10</a> →
+                        <a href="11-码本匹配与离散潜空间.html">11</a>。
+                    </p>
+                    <p><strong>判据</strong>：能跑通 <code>SIGGRAPH_2017/TensorFlow/PFNN/</code> 的训练并解释 304 个权重文件的来历；能对每一代列出「本地确证 / 论文说法 / 旧稿错误」三栏表；能说出 <code>nslices = 4</code> 与论文余弦基、层权重混合与输出混合、Gumbel 直通与 <code>hard=False</code> 这三组差别的取舍。</p>
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">2</div>
+                <div class="step-content">
+                    <h4>目标 B：做 playable 原型</h4>
+                    <p>
+                        顺序：<a href="01-两份代码库与整体地图.html">01</a> →
+                        <a href="04-场景与运行时实体组件与绘制.html">04</a> →
+                        <a href="02-运动数据与世界矩阵.html">02</a> →
+                        <a href="05-前向与逆向运动学.html">05</a> →
+                        <a href="12-特征工程与数据管线.html">12</a> →
+                        <a href="15-实时角色控制器.html">15</a> →
+                        <a href="16-实战从动捕数据到可控角色.html">16</a>。
+                    </p>
+                    <p><strong>判据</strong>：<code>Demos/Locomotion/Biped</code> 能跑；给定方向输入走 10 秒不滑步、松手能收敛回静止；能说清「哪些计算必须在 16.7 毫秒内、哪些可以降频、哪些可以预先烘好」；知道 Python 侧脚踩地靠 <code>LegIK.Solve</code> 与 <code>GetRootLock()</code>，不是靠物理。</p>
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">3</div>
+                <div class="step-content">
+                    <h4>目标 C：接自家动画数据</h4>
+                    <p>
+                        顺序：<a href="02-运动数据与世界矩阵.html">02</a> →
+                        <a href="03-数学层变换四元数与样条.html">03</a> →
+                        <a href="12-特征工程与数据管线.html">12</a> →
+                        <a href="13-训练循环与优化器.html">13</a> →
+                        <a href="14-可微前向运动学与几何损失.html">14</a> →
+                        <a href="16-实战从动捕数据到可控角色.html">16</a> →
+                        <a href="17-排错手册与性能剖析.html">17</a>。
+                    </p>
+                    <p><strong>判据</strong>：BVH 到 npz 的一轮（<code>Dataset(..., max_files=3)</code>）跑通；打出的骨长量级与原始文件对得上；骨架命名成对（镜像才不会静默错）；特征通道清单能逐行贴到推理端代码旁边；知道 <code>convert bvh</code> 的 <code>--scale</code> 是必填项。</p>
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">4</div>
+                <div class="step-content">
+                    <h4>目标 D：上生产 / 跨语言分发</h4>
+                    <p>
+                        顺序：<a href="11-码本匹配与离散潜空间.html">11</a> →
+                        <a href="14-可微前向运动学与几何损失.html">14</a> →
+                        <a href="15-实时角色控制器.html">15</a> →
+                        <a href="13-训练循环与优化器.html">13</a> →
+                        <a href="12-特征工程与数据管线.html">12</a> →
+                        <a href="17-排错手册与性能剖析.html">17</a>。
+                    </p>
+                    <p><strong>判据</strong>：接受 Unity 侧只有静态 <code>.onnx</code>（<code>SentisNetwork</code>）、可微性留在离线训练；导出前后用同一批帧做特征逐元素回归测试；文件名大小写、npz 键名、帧率与 <code>Time.Frequency</code> 这三项进了 CI；留档用 <code>LossHistory</code> 与 <code>Profiler</code>，并且知道剖析器看不到绘制耗时。</p>
+                </div>
+            </div>
+        </div>
+
+        <details>
+            <summary>继续读下去：六代 SIGGRAPH 线与两篇算法原文</summary>
+            <div class="details-content">
+                <ul>
+                    <li>M. Holden, T. Komura, J. Saito，<em>Phase-Functioned Neural Networks for Character Control</em>，SIGGRAPH 2017 —— 对应本地 <code>SIGGRAPH_2017/</code>，第 06 章。</li>
+                    <li><em>Motion Matching by Linear Manifold Projection</em>，SIGGRAPH Asia 2018 —— PFNN 的同期后续，第 09 章的局部相位线索由此而来。</li>
+                    <li>MANN（Mixture of Adaptive Neural Networks），SIGGRAPH 2018 —— 对应 <code>SIGGRAPH_2018/TensorFlow/MANN/</code>，门控与层权重混合，第 07 章。</li>
+                    <li><em>Neural State Machine</em>（NSM），SIGGRAPH Asia 2019 —— 对应 <code>SIGGRAPH_Asia_2019/</code>，场景几何进特征，第 08 章。</li>
+                    <li>Zhao et al.，<em>Local Motion Phases for Learning Multi-Character Character Controllers</em>，SIGGRAPH 2020 —— 局部相位与 MoE 姿态估计，第 09 章。</li>
+                    <li>Neural Dynamics Optimizer（NDO），同一支线的另一条思路 —— 相位作为带惯性与吸引的动力学状态；<strong>本地仓库只有 <code>PhaseModule.cs</code> / <code>DeepPhaseModule.cs</code> 这类参数提取，NDO 的实现不在仓库里</strong>，第 09 章。</li>
+                    <li><em>DeepPhase: Periodic Autoencoders for Learning Motion Phase Manifolds</em>，SIGGRAPH Asia 2022 —— 对应 <code>SIGGRAPH_2022/PyTorch/PAE/</code> 与 <code>GNN/</code>，第 10 章，也是 Python 重写版真正继承下来的血脉。</li>
+                    <li>Codebook Matching，SIGGRAPH 2024 —— 对应 <code>SIGGRAPH_2024/</code>，离散潜空间与运行时检索，第 11 章。</li>
+                    <li>Tolani, Varghese &amp; Badler，<em>Reach: An IK algorithm for long movement chains</em>，IJRR 2011 —— FABRIK 原论文；本仓库 <code>IK/FABRIK.py</code> 是它的单目标、无可达性预投影的简化版，第 05 章。</li>
+                    <li>Shepperd, L. K.，<em>Converting a Rotation Matrix into a Quaternion and into Euler Angles</em>，1978，NASA JPL —— <code>Quaternion.FromMatrix</code> 文档字符串点名的方法，第 03 章。</li>
+                    <li>Catmull–Rom 样条的教科书推导与 glTF 规范（四元数序与 +Z 前向的来源）—— 第 03 章。</li>
+                </ul>
+                <p>再往下走的两件事：一是把第 14 章的可微几何损失扩成多步（序列）损失，代价是 k 倍前向与梯度方差；二是把第 11 章的检索打分与第 05 章的接触修正放进同一个 16.7 毫秒预算里做实验——这两处是本课程没有替你做完的部分。</p>
+            </div>
+        </details>
+
+        <div class="definition">
+            <h4>复习的正确顺序</h4>
+            <p>
+                先只看第一节的地图与第三节的符号表，凭回忆给每个节点补一句「它消费上游的什么」；
+                卡住的条目点回对应章节。然后拿第四节的症状列当自测题：能在两秒内说出原因那一栏的，算过。
+                最后按第五节选定路线，只走那条路上的卡片。
+            </p>
+        </div>
+
+        <div class="callout callout-tip">
+            <strong>复习建议</strong>：这门课的失败模式九成不在网络结构，而在数据导出协议、通道顺序与时间基准。
+            回章节时优先重读该章的陷阱小节，而不是正文推导——推导你已经会了，陷阱才是下次会让你熬夜的东西。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <p>
+            <a href="index.html">← 返回目录</a> 　·　
+            <a href="01-两份代码库与整体地图.html">回到第一章 01 两份代码库与整体地图 →</a>
+        </p>
+        <p>本页只链接章节 HTML，不复述源码路径与行号；每条结论都可点回对应章节核对。</p>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

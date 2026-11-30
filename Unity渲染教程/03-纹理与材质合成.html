@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>纹理与材质合成 - Unity 渲染教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-Shader基础.html">← 上一章</a>
+        <a href="04-光照基础.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>纹理与材质合成</h1>
+
+        <p>单张贴图只能表达"整块表面长一样"。真实材质是多种表面的混合：草地里的泥土、岩石上的积雪、金属上的锈迹。本章讲纹理采样的底层规则，然后用两种合成手段——细节纹理与 Splat 混合——做出一个地形材质。这些手段是所有复杂材质（第 8 章 PBR）的基础。</p>
+
+        <h2>采样到底发生了什么</h2>
+
+        <p><code>tex2D(tex, uv)</code> 不是"取一个像素"，而是一套过滤流程：UV 映射到纹素坐标 → 按过滤模式取邻近纹素 → 按 Wrap 模式处理越界 → 按 mipmap 级别选图。每个环节都有可感知的视觉后果：</p>
+
+        <table>
+            <thead><tr><th>设置</th><th>选项</th><th>视觉后果与适用场景</th></tr></thead>
+            <tbody>
+                <tr><td rowspan="3">Filter Mode</td><td>Point</td><td>硬像素边缘。像素风游戏、查找表（LUT）、遮罩图必须用它</td></tr>
+                <tr><td>Bilinear</td><td>相邻 4 纹素加权，放大时糊。默认选择</td></tr>
+                <tr><td>Trilinear</td><td>再加 mip 层间插值，消除远处 mip 切换的分界线</td></tr>
+                <tr><td rowspan="2">Wrap Mode</td><td>Repeat</td><td>平铺。Tiling 材质默认</td></tr>
+                <tr><td>Clamp</td><td>边缘拉伸。噪声图做流动效果时防止接缝（第 18 章）</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <strong>Mipmap 的本质是预滤波</strong>：远处一个像素覆盖几十个纹素，实时算平均太贵，于是离线把每 4 个纹素平均成 1 个，逐级缩小存成链。代价是约 33% 额外内存。UI 与全屏效果贴图永远不开 mip；场景贴图永远开——不开 mip 的远处高频纹理会闪烁（摩尔纹），而且纹理缓存命中率暴跌，反而更慢。
+        </div>
+
+        <h3>颜色空间：sRGB 的坑</h3>
+
+        <p>项目用 Linear 色彩空间时（现代项目应该都用），存"颜色"的贴图（Albedo）标记 sRGB，采样时 GPU 自动转到线性空间参与光照计算；存"数据"的贴图（法线、遮罩、金属度、噪声）<strong>必须取消 sRGB 勾选</strong>，否则数值被伽马曲线扭曲——法线方向偏转、遮罩阈值漂移，而且症状 subtle，很难一眼定位。</p>
+
+        <div class="callout callout-danger">
+            <strong>陷阱</strong>：把多张数据图打包进一张贴图的 RGBA 通道时（第 8 章的 Metallic-Smoothness 打包），整张图都必须按数据处理（关 sRGB）。一半通道是颜色一半是数据的打包方案在 Linear 空间下是错的。
+        </div>
+
+        <h2>细节纹理：近看有细节，远看不重复</h2>
+
+        <p>大表面平铺同一张贴图，远处看重复感明显。解法是主纹理低 Tiling 定大色调，细节纹理高 Tiling 补近距离质感，两者相乘。关键在<strong>乘以 2</strong>：细节图中性灰是 0.5，直接相乘会把整体压暗一半；×2 后中性区不变、亮区提亮、暗区压暗：</p>
+
+<pre><code class="language-hlsl">Properties {
+    _Tint ("Tint", Color) = (1, 1, 1, 1)
+    _MainTex ("Main", 2D) = "white" {}
+    _DetailTex ("Detail", 2D) = "gray" {}
+}
+// ...
+sampler2D _MainTex, _DetailTex;
+float4 _MainTex_ST, _DetailTex_ST;
+
+v2f vert (appdata_full v) {
+    v2f i;
+    i.position = UnityObjectToClipPos(v.vertex);
+    i.uv.xy = TRANSFORM_TEX(v.texcoord, _MainTex);
+    i.uv.zw = TRANSFORM_TEX(v.texcoord, _DetailTex); // 两套 UV 打包进一个 float4
+    return i;
+}
+float4 frag (v2f i) : SV_TARGET {
+    float4 main = tex2D(_MainTex, i.uv.xy);
+    float4 detail = tex2D(_DetailTex, i.uv.zw);
+    return main * detail * unity_ColorSpaceDouble * _Tint;
+}</code></pre>
+
+        <p><code>unity_ColorSpaceDouble</code> 是 Unity 提供的空间适配常量：Linear 空间下约为 4.7（补偿 sRGB 转线性后 0.5 变成约 0.21），Gamma 空间下是 2。手写 <code>* 2</code> 在 Linear 项目里细节会整体偏暗——这是老教程代码直接照抄时的常见色差来源。</p>
+
+        <h2>Splat 混合：一张遮罩图控制四种表面</h2>
+
+        <p>地形材质的标准做法：一张 RGBA 遮罩图的四个通道分别控制四张表面贴图的权重。先看清数据怎么流动：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 860 330" role="img" aria-label="Splat 混合数据流：遮罩图 RGBA 四通道各作为一张表面贴图的权重，加权求和后归一化输出最终反照率">
+                <rect x="20" y="110" width="150" height="110" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="95" y="145" text-anchor="middle" fill="var(--text-strong)" font-size="15">Splat 遮罩图</text>
+                <text x="95" y="170" text-anchor="middle" fill="var(--text-muted)" font-size="13">R:草地 G:泥土</text>
+                <text x="95" y="192" text-anchor="middle" fill="var(--text-muted)" font-size="13">B:岩石 A:积雪</text>
+                <g stroke="var(--primary)" stroke-width="2">
+                    <line x1="170" y1="130" x2="292" y2="55"/>
+                    <line x1="170" y1="150" x2="292" y2="125"/>
+                    <line x1="170" y1="180" x2="292" y2="195"/>
+                    <line x1="170" y1="200" x2="292" y2="265"/>
+                </g>
+                <polygon points="290,49 300,52 292,61" fill="var(--primary)"/>
+                <polygon points="292,120 300,124 292,130" fill="var(--primary)"/>
+                <polygon points="292,190 300,196 290,200" fill="var(--primary)"/>
+                <polygon points="292,259 300,268 288,269" fill="var(--primary)"/>
+                <rect x="300" y="30" width="180" height="46" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="390" y="59" text-anchor="middle" fill="var(--text-strong)" font-size="14">草地贴图 × R</text>
+                <rect x="300" y="100" width="180" height="46" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="390" y="129" text-anchor="middle" fill="var(--text-strong)" font-size="14">泥土贴图 × G</text>
+                <rect x="300" y="170" width="180" height="46" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="390" y="199" text-anchor="middle" fill="var(--text-strong)" font-size="14">岩石贴图 × B</text>
+                <rect x="300" y="240" width="180" height="46" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="390" y="269" text-anchor="middle" fill="var(--text-strong)" font-size="14">积雪贴图 × A</text>
+                <g stroke="var(--callout-tip-bar)" stroke-width="2">
+                    <line x1="480" y1="53" x2="592" y2="140"/>
+                    <line x1="480" y1="123" x2="592" y2="155"/>
+                    <line x1="480" y1="193" x2="592" y2="172"/>
+                    <line x1="480" y1="263" x2="592" y2="188"/>
+                </g>
+                <polygon points="590,134 600,144 588,146" fill="var(--callout-tip-bar)"/>
+                <rect x="600" y="120" width="230" height="90" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="715" y="152" text-anchor="middle" fill="var(--text-strong)" font-size="15">加权求和 ÷ 权重总和</text>
+                <text x="715" y="176" text-anchor="middle" fill="var(--text-muted)" font-size="13">归一化防止叠加变亮</text>
+                <text x="715" y="197" text-anchor="middle" fill="var(--text-muted)" font-size="13">输出 Albedo</text>
+                <text x="390" y="315" text-anchor="middle" fill="var(--text-muted)" font-size="13">5 次采样：1 遮罩 + 4 表面（移动端需权衡）</text>
+            </svg>
+            <figcaption>Splat 混合：遮罩通道即权重，加权平均后输出；成本随表面种类线性增长</figcaption>
+        </figure>
+
+<pre><code class="language-hlsl">Shader "Custom/TextureSplatting" {
+    Properties {
+        _MainTex ("Splat Map (RGBA)", 2D) = "white" {}
+        [NoScaleOffset] _Tex1 ("Grass", 2D) = "white" {}
+        [NoScaleOffset] _Tex2 ("Dirt", 2D) = "white" {}
+        [NoScaleOffset] _Tex3 ("Rock", 2D) = "white" {}
+        [NoScaleOffset] _Tex4 ("Snow", 2D) = "white" {}
+    }
+    SubShader {
+        Pass {
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            sampler2D _Tex1, _Tex2, _Tex3, _Tex4;
+
+            struct v2f {
+                float4 position : SV_POSITION;
+                float4 uv : TEXCOORD0;        // xy: splat UV
+                float4 uv12 : TEXCOORD1;      // zw 复用给表面 1/2 的 Tiling
+                float4 uv34 : TEXCOORD2;
+            };
+            v2f vert (appdata_full v) {
+                v2f i;
+                i.position = UnityObjectToClipPos(v.vertex);
+                i.uv.xy = TRANSFORM_TEX(v.texcoord, _MainTex);
+                i.uv12 = v.texcoord.xxyy * float4(4, 8, 4, 8); // 示例 Tiling
+                i.uv34 = v.texcoord.xxyy * float4(6, 6, 10, 10);
+                return i;
+            }
+            float4 frag (v2f i) : SV_TARGET {
+                float4 splat = tex2D(_MainTex, i.uv.xy);
+                float4 c =
+                    tex2D(_Tex1, i.uv12.xy) * splat.r +
+                    tex2D(_Tex2, i.uv12.zw) * splat.g +
+                    tex2D(_Tex3, i.uv34.xy) * splat.b +
+                    tex2D(_Tex4, i.uv34.zw) * splat.a;
+                float total = splat.r + splat.g + splat.b + splat.a;
+                return c / max(total, 0.001);  // 归一化，防除零
+            }
+            ENDHLSL
+        }
+    }
+}</code></pre>
+
+        <ul>
+            <li><code>[NoScaleOffset]</code> 特性隐藏材质面板的 Tiling/Offset——不需要就明确关掉，避免美术误调。</li>
+            <li>遮罩图导入设置：关 sRGB、压缩质量调高（BC7 或 RGBA32）。遮罩通道被 DXT 压缩串色后，混合边界会出现脏色块。</li>
+            <li>Unity 地形系统就是这个思路的工业化版本：每 4 层一张 splat，超过 4 层加 Pass 或加 alphamap。</li>
+        </ul>
+
+        <details>
+            <summary>点击展开：性能账——采样次数与带宽</summary>
+            <div class="details-content">
+                <p>上面的 Shader 每片元 5 次采样。1080p 全屏地形 ≈ 200 万像素 × 5 = 1000 万次采样/帧，还没算 overdraw。移动端的常用削减手段：①表面贴图合并成 Texture2DArray，一次采样带索引；②远处 mip 高级别时细节贴图权重归零，用分支跳过采样（mip 级别在片元间一致时分支代价低）；③限制同屏可见的表面种类。桌面端 5 次采样通常不是瓶颈，先测再优化。</p>
+            </div>
+        </details>
+
+        <h2>调试思路</h2>
+        <ul>
+            <li><strong>混合边界有脏色</strong>：查遮罩图压缩格式与 sRGB 设置，改用未压缩对比。</li>
+            <li><strong>整体偏暗/偏亮</strong>：细节纹理没乘 <code>unity_ColorSpaceDouble</code>，或 splat 权重没归一化。</li>
+            <li><strong>单通道可视化</strong>：怀疑哪张图就 <code>return float4(splat.rrr, 1)</code> 逐通道输出，比盯最终颜色猜快得多。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>采样 = 过滤 + 寻址 + mip 选择；数据贴图必须关 sRGB</li>
+            <li>细节纹理相乘要乘空间适配常量，中性灰才不改变亮度</li>
+            <li>Splat 混合：遮罩通道当权重，加权后归一化</li>
+            <li>采样次数是移动端硬成本，Array 纹理与 mip 分支是常用削减手段</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://catlikecoding.com/unity/tutorials/rendering/part-3/" target="_blank">Catlike Coding: Rendering 3 - Combining Textures</a></li>
+                <li><a href="https://docs.unity3d.com/Manual/texture-type-default.html" target="_blank">Unity 纹理导入设置官方文档</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="02-Shader基础.html">← 上一章：Shader 基础</a>
+            <a href="04-光照基础.html">下一章：光照基础 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-hlsl.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

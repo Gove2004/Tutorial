@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>03 数据与输入输出：一条 12 帧的滑动窗口 - MANN 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-why-mann.html">← 上一章</a>
+        <a href="04-architecture.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>03 数据与输入输出：一条 12 帧的滑动窗口</h1>
+
+        <p>第 4 节（数据准备）和第 5 节（输入输出格式）是整篇论文最“工程”的部分，也是最容易在读原文时被略过的部分。但后面网络为什么长成那样、实验指标怎样计算，全都建立在这套数据约定上。本章把动捕数据、坐标归一化和输入输出向量逐项拆开，最后和 PFNN 的格式做一页对照。</p>
+
+        <h2>数据集：30 分钟非结构化狗动捕</h2>
+
+        <p>论文使用的数据来自 Bandai-Namco Studios 提供的狗动捕，几个关键事实：</p>
+        <ul>
+            <li>约 <strong>30 分钟</strong>非结构化动捕，涵盖 walk、pace、trot、canter 四种步态，以及 sit、stand、idle、lie、jump 等动作；</li>
+            <li>动捕只在一个<strong>平坦地面</strong>的场地采集；</li>
+            <li>骨架为 <strong>27 根骨骼、81 个自由度</strong>（Fig. 4）；</li>
+            <li>通过<strong>镜像</strong>把数据量翻倍；</li>
+            <li>动作类别按人工方式标注为 6 类，用于训练时的动作变量与运行时的高层控制。</li>
+        </ul>
+
+        <p>训练集（原始 + 镜像）的类别构成见表 1。可以直接看出数据极度不均衡——locomotion 与 idle 占了近 78%，jump 只有 0.68%：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-table1" style="height:380px">
+                <p class="chart-fallback">各类别帧数：idle 96862（36.42%）、locomotion 109722（41.25%）、jump 1816（0.68%）、sit 29876（11.23%）、lie 23828（8.96%）、stand 3890（1.46%），合计 265994 帧。</p>
+            </div>
+            <script type="application/json" id="spec-table1">
+            {
+                "tooltip": { "trigger": "axis" },
+                "grid": { "left": 72, "right": 28, "top": 34, "bottom": 42 },
+                "xAxis": { "type": "category", "data": ["idle", "locomotion", "jump", "sit", "lie", "stand"], "axisLabel": { "interval": 0 } },
+                "yAxis": { "type": "value", "name": "帧数" },
+                "series": [
+                    {
+                        "name": "帧数", "type": "bar", "barMaxWidth": 56,
+                        "itemStyle": { "borderRadius": [4, 4, 0, 0] },
+                        "label": { "show": true, "position": "top" },
+                        "data": [96862, 109722, 1816, 29876, 23828, 3890]
+                    }
+                ]
+            }
+            </script>
+            <figcaption>Table 1 数据构成：locomotion 与 idle 占近 78%，jump 仅 0.68%——这解释了为什么论文要单独讨论稀疏数据下的表现</figcaption>
+        </figure>
+
+        <p>关于帧率：论文没有在正文单独写“fps”，但表 1 中“总帧数 ÷ 总秒数”约为 60 帧/秒（例如 idle 96862 ÷ 1614.37 ≈ 60.0），可以推知动捕与采样按 60 fps 记录。</p>
+
+        <h2>动作类别、步态与速度分布</h2>
+
+        <p>论文把数据分成 6 个动作类别（Table 1）：<code>idle</code>、<code>locomotion</code>、<code>jump</code>、<code>sit</code>、<code>lie</code>、<code>stand</code>。这些类别同时充当网络输入里的动作 one-hot 变量，运行时用户按热键切换它们。</p>
+
+        <p>而 <code>locomotion</code> 内部又按步态细分为 walk、pace、trot、canter 四种模式。分类流程是：先按<strong>速度曲线</strong>粗略归类，再人工细分到具体步态——论文明确说这一步不需要提供给网络的标签，只是为了统计数据集构成。Fig. 5 的速度分布显示四种步态的速度带依次升高且部分重叠：</p>
+
+        <table>
+            <thead>
+                <tr><th>步态</th><th>运行时设定速度（第 8 节）</th><th>数据特点与训练处理</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>walk</td><td>0.5 m/s</td><td>数据量最充足，速度分布集中在低速区</td></tr>
+                <tr><td>pace</td><td>1.1 m/s</td><td>数据量次之，分布与 walk 有部分重叠</td></tr>
+                <tr><td>trot</td><td>1.9 m/s</td><td>周期数据很少；训练时复制 11 次以防被 sit/lie 淹没</td></tr>
+                <tr><td>canter</td><td>3.3 m/s</td><td>周期数据很少、速度最高；训练时同样复制 11 次</td></tr>
+            </tbody>
+        </table>
+
+        <div class="sidebar-note">
+            <strong>和 PFNN 的差别</strong>：PFNN 用相位把一个周期摊平后逐相位采样；MANN 的步态和相位都不进标签。速度不是显式输入的标签，而是从轨迹特征里体现，并用“期望速度”作为控制量传给门控网络。
+        </div>
+
+        <h2>坐标归一化：所有特征相对根轨迹变换</h2>
+
+        <p>运动捕捉数据里，角色在世界坐标系中的绝对位置和朝向每帧都在变。如果直接把这些绝对量喂给网络，模型就得同时学“怎么走路”和“在世界的哪个角落走路”，不划算。论文采用和 PFNN 相同的做法：</p>
+
+        <div class="definition">
+            <h4>根变换（root transformation）</h4>
+            <p>把角色投影到地面（2D 水平面），朝向对齐角色的前向方向，得到当前帧的坐标系。这个坐标系称为根变换，也同时是当前帧的<strong>轨迹变换</strong>。所有轨迹位置、朝向、速度以及关节变换，都表示为<strong>相对当前帧根变换</strong>的量。</p>
+        </div>
+
+        <p>这样处理的结果是：无论角色在世界里往哪走、朝哪看，输入向量描述的都是“过去一秒和未来一秒相对我现在怎么动”。期望速度也可以直接从数据里算出来——<strong>未来轨迹长度</strong>就是当前状态想要的速率，不需要额外标注。</p>
+
+        <h2>12 帧滑动窗口与输入向量 x</h2>
+
+        <p>对每一帧 <code>i</code>，论文以当前帧为基准，在<strong>过去与未来各 1 秒</strong>的时间窗内均匀采样另外 11 帧，连同当前帧共 <strong>12 个采样帧</strong>。从这 12 帧中提取轨迹、动作和关节特征，拼成输入向量：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 520" role="img" aria-label="MANN 输入输出向量结构：输入 x 包含轨迹位置、朝向、速度各 24 维，期望速度 12 维，动作 one-hot，以及上一帧 81 维关节旋转与 81 维关节速度；经三层运动预测网络输出下一帧轨迹特征、当前帧关节状态和根节点平移与转向速度">
+                <text x="30" y="32" fill="var(--primary)" font-size="15" font-weight="bold">输入 x（第 i 帧，共 12 个采样帧）</text>
+
+                <!-- 轨迹特征组 -->
+                <rect x="30" y="50" width="300" height="140" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="180" y="74" text-anchor="middle" fill="var(--text-strong)" font-size="14">轨迹特征（各 12 帧 × 2D）</text>
+                <text x="50" y="104" fill="var(--text)" font-size="13">tᵖ 轨迹位置　24 维</text>
+                <text x="50" y="126" fill="var(--text)" font-size="13">tᵈ 前向朝向　24 维</text>
+                <text x="50" y="148" fill="var(--text)" font-size="13">tᵛ 轨迹速度　24 维</text>
+                <text x="50" y="170" fill="var(--text)" font-size="13">tᵃ 期望速度　12 维</text>
+
+                <!-- 动作组 -->
+                <rect x="350" y="50" width="170" height="140" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="435" y="74" text-anchor="middle" fill="var(--text-strong)" font-size="14">动作 a</text>
+                <text x="435" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="13">沿轨迹 12 帧</text>
+                <text x="435" y="130" text-anchor="middle" fill="var(--text-muted)" font-size="13">动作类型</text>
+                <text x="435" y="152" text-anchor="middle" fill="var(--text-muted)" font-size="13">one-hot</text>
+
+                <!-- 关节组 -->
+                <rect x="540" y="50" width="330" height="140" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="705" y="74" text-anchor="middle" fill="var(--text-strong)" font-size="14">关节状态（上一帧 i-1）</text>
+                <text x="560" y="108" fill="var(--text)" font-size="13">jʳ 相对关节旋转　81 维</text>
+                <text x="560" y="130" fill="var(--text)" font-size="13">jᵛ 关节速度　　　81 维</text>
+                <text x="560" y="160" fill="var(--text-muted)" font-size="13">27 骨骼 × 旋转/速度</text>
+
+                <!-- 汇聚箭头 -->
+                <path d="M 180 190 L 180 212 L 420 212" fill="none" stroke="var(--primary)" stroke-width="2"/>
+                <path d="M 435 190 L 435 212" fill="none" stroke="var(--primary)" stroke-width="2"/>
+                <path d="M 705 190 L 705 212 L 450 212" fill="none" stroke="var(--primary)" stroke-width="2"/>
+                <line x1="435" y1="212" x2="435" y2="238" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="430,238 435,246 440,238" fill="var(--primary)"/>
+
+                <!-- 网络 -->
+                <rect x="285" y="246" width="300" height="64" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2.5"/>
+                <text x="435" y="274" text-anchor="middle" fill="var(--text-strong)" font-size="15">运动预测网络 Θ(x; α)</text>
+                <text x="435" y="296" text-anchor="middle" fill="var(--text-muted)" font-size="13">3 层 MLP · 512 隐藏单元 · ELU</text>
+
+                <!-- 输出箭头 -->
+                <line x1="435" y1="310" x2="435" y2="344" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="430,344 435,352 440,344" fill="var(--callout-tip-bar)"/>
+                <text x="30" y="376" fill="var(--callout-tip-bar)" font-size="15" font-weight="bold">输出 y（第 i 帧）</text>
+
+                <!-- 输出组 1 -->
+                <rect x="30" y="394" width="300" height="100" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="180" y="418" text-anchor="middle" fill="var(--text-strong)" font-size="14">下一帧轨迹（24+24+24）</text>
+                <text x="50" y="446" fill="var(--text)" font-size="13">tᵖ 位置 · tᵈ 朝向 · tᵛ 速度</text>
+                <text x="50" y="470" fill="var(--text-muted)" font-size="13">预测第 i+1 帧的相对轨迹</text>
+
+                <!-- 输出组 2 -->
+                <rect x="350" y="394" width="230" height="100" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="465" y="418" text-anchor="middle" fill="var(--text-strong)" font-size="14">当前帧关节</text>
+                <text x="370" y="446" fill="var(--text)" font-size="13">jʳ 81 维 · jᵛ 81 维</text>
+                <text x="370" y="470" fill="var(--text-muted)" font-size="13">位置/旋转/速度</text>
+
+                <!-- 输出组 3 -->
+                <rect x="600" y="394" width="270" height="100" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="735" y="418" text-anchor="middle" fill="var(--text-strong)" font-size="14">根节点增量（各 1 维）</text>
+                <text x="620" y="446" fill="var(--text)" font-size="13">tˣ tᶻ 平移速度 · tᵃ 角速度</text>
+                <text x="620" y="470" fill="var(--text-muted)" font-size="13">把上一帧变换到当前帧</text>
+            </svg>
+            <figcaption>输入是“12 帧历史+未来轨迹 + 动作 + 上一帧关节”，输出是“下一帧轨迹 + 当前帧关节 + 根节点增量”；注意输出里没有脚部接触与相位增量</figcaption>
+        </figure>
+
+        <p>按论文的记法：</p>
+
+        <div class="definition">
+            <h4>输入向量 <code>x<sub>i</sub></code></h4>
+            <p><code>x<sub>i</sub> = [ t<sub>i</sub><sup>p</sup>, t<sub>i</sub><sup>d</sup>, t<sub>i</sub><sup>v</sup>, t<sub>i</sub><sup>a</sup>, a<sub>i</sub>, j<sub>i-1</sub><sup>r</sup>, j<sub>i-1</sub><sup>v</sup> ]</code></p>
+            <ul>
+                <li><code>t<sub>i</sub><sup>p</sup> ∈ R<sup>24</sup></code>：12 个采样帧在 2D 水平面上的预测轨迹位置（相对当前帧）；</li>
+                <li><code>t<sub>i</sub><sup>d</sup> ∈ R<sup>24</sup></code>：12 个采样帧的轨迹前向朝向；</li>
+                <li><code>t<sub>i</sub><sup>v</sup> ∈ R<sup>24</sup></code>：12 个采样帧的轨迹速度；</li>
+                <li><code>t<sub>i</sub><sup>a</sup> ∈ R<sup>12</sup></code>：12 个采样帧的期望速度标量；</li>
+                <li><code>a<sub>i</sub></code>：沿轨迹 12 个采样帧的动作类型 one-hot；</li>
+                <li><code>j<sub>i-1</sub><sup>r</sup> ∈ R<sup>81</sup></code>、<code>j<sub>i-1</sub><sup>v</sup> ∈ R<sup>81</sup></code>：上一帧的相对关节旋转与关节速度。</li>
+            </ul>
+        </div>
+
+        <p>这里的 24 来自 <code>12 帧 × 2 个维度</code>；81 来自 27 个关节每关节 3 个分量。输入里同时有“过去的轨迹”和“未来的轨迹”——未来的部分是用户期望的行走路径，属于控制信号；过去的部分是角色实际走过的路径。</p>
+
+        <div class="definition">
+            <h4>输出向量 <code>y<sub>i</sub></code></h4>
+            <p><code>y<sub>i</sub> = [ t<sub>i+1</sub><sup>p</sup>, t<sub>i+1</sub><sup>d</sup>, t<sub>i+1</sub><sup>v</sup>, j<sub>i</sub><sup>r</sup>, j<sub>i</sub><sup>v</sup>, t<sub>i</sub><sup>x</sup>, t<sub>i</sub><sup>z</sup>, t<sub>i</sub><sup>a</sup> ]</code></p>
+            <ul>
+                <li><code>t<sub>i+1</sub><sup>p</sup>、t<sub>i+1</sub><sup>d</sup>、t<sub>i+1</sub><sup>v</sup></code>：预测的下一帧相对轨迹位置、方向、速度（各 24 维）；</li>
+                <li><code>j<sub>i</sub><sup>r</sup> ∈ R<sup>81</sup></code>、<code>j<sub>i</sub><sup>v</sup> ∈ R<sup>81</sup></code>：当前帧的相对关节旋转与速度；</li>
+                <li><code>t<sub>i</sub><sup>x</sup>、t<sub>i</sub><sup>z</sup></code>：根节点相对上一帧的 x、z 平移速度，用来把局部变换推进到当前帧；</li>
+                <li><code>t<sub>i</sub><sup>a</sup></code>：根节点在 2D 水平面上的角速度。</li>
+            </ul>
+        </div>
+
+        <h2>和 PFNN 输入输出相比的三处改动</h2>
+
+        <p>论文第 5 节明确说“和 PFNN 的数据准备类似”，差别在这三处，每一处都能在后面的实验里找到对应收益：</p>
+
+        <table>
+            <thead>
+                <tr><th>改动</th><th>PFNN 的做法</th><th>MANN 的做法</th><th>目的</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>脚部接触与相位增量</td>
+                    <td>输入/输出里包含脚部接触信息、相位增量，用来推进相位</td>
+                    <td><strong>完全不输出</strong>脚部接触与相位增量</td>
+                    <td>没有相位这个概念，脚部信息也不用人工标注</td>
+                </tr>
+                <tr>
+                    <td>轨迹速度</td>
+                    <td>无</td>
+                    <td>输出里加入 <code>t<sub>i+1</sub><sup>v</sup></code>、<code>t<sub>i</sub><sup>x</sup></code>、<code>t<sub>i</sub><sup>z</sup></code>、<code>t<sub>i</sub><sup>a</sup></code></td>
+                    <td>更好的可控性：网络自己预测根节点怎么走，用户改速度时响应更快</td>
+                </tr>
+                <tr>
+                    <td>关节旋转进入输入</td>
+                    <td>关节旋转只在输出层</td>
+                    <td>上一帧的 <code>j<sub>i-1</sub><sup>r</sup></code> 也作为输入</td>
+                    <td>论文观察到：在四足数据上立刻生成更锐利的运动</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h3>为什么旋转用“前向/上方向量”而不是四元数</h3>
+
+        <p>论文在关节旋转的表示上做了一个工程细节：用<strong>相对前向向量和上方向量</strong>来表示旋转，而不是直接回归四元数。原因是神经网络在训练中对四元数做插值时会出现问题（单位四元数约束、双倍覆盖 q 与 −q 表示同一旋转等）。数据准备时从动捕的原始四元数转换出这组向量，运行时再把网络输出转换回四元数驱动角色。</p>
+
+        <div class="callout callout-tip">
+            <strong>读原文提示</strong>：第 5 节文字很密，但你可以只盯住两个式子——输入 <code>x<sub>i</sub></code> 和输出 <code>y<sub>i</sub></code> 的方括号展开。把每一项和 Fig. 3 左右两侧的方块图对上，第 5 节就算读懂了。
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>数据是约 30 分钟非结构化狗动捕，27 骨骼 81 自由度，涵盖四种步态与 idle/sit/stand/lie/jump，镜像翻倍后 locomotion 与 idle 占近 78%。</li>
+            <li>trot 与 canter 周期数据很少，训练时各复制 11 次。</li>
+            <li>所有特征相对当前帧根轨迹变换表示；期望速度直接由未来轨迹长度得到。</li>
+            <li>输入是 12 个采样帧的轨迹特征 + 动作 one-hot + 上一帧关节旋转/速度；输出是下一帧轨迹 + 当前帧关节 + 根节点平移与转向速度。</li>
+            <li>相比 PFNN：不输出脚部接触与相位增量，加入轨迹速度提高可控性，关节旋转额外作为输入让动作更锐利。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li>论文第 4 节（Data Preparation）与 Table 1、Fig. 4、Fig. 5</li>
+                <li>论文第 5 节（Input and Output Formats）——建议对照 Fig. 3 一起读</li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="02-why-mann.html">← 上一章：为什么 PFNN 不能直接搬到四足</a>
+            <a href="04-architecture.html">下一章：门控网络与专家权重混合 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

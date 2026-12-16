@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>01 导读：MANN 在 AI4Animation 里的位置 - MANN 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-why-mann.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>01 导读：MANN 在 AI4Animation 里的位置</h1>
+
+        <p>这篇论文发表于 SIGGRAPH 2018，是爱丁堡大学角色动画组在 PFNN（SIGGRAPH 2017）之后紧接着推进的工作。你刚读完 PFNN 并跑过代码，正好站在理解 MANN 的最佳起点上：两者的输入输出格式、训练方式、网络层数都很接近，真正的分歧集中在一个问题上——<strong>网络权重该由什么来决定</strong>。</p>
+
+        <h2>全文一句话</h2>
+
+        <div class="definition">
+            <h4>核心贡献</h4>
+            <p>提出<strong>模式自适应神经网络（Mode-Adaptive Neural Network, MANN）</strong>：用一个小型门控网络根据当前运动状态预测一组混合系数，实时混合 K 组专家权重，再交给主网络做运动预测。整个过程端到端训练，<strong>不需要相位标签，也不需要步态标签</strong>，就能从非结构化的四足动捕数据里学出 walk、pace、trot、canter、坐、躺、站、跳等动作以及它们之间的连续切换。</p>
+        </div>
+
+        <p>论文原文在引言末尾列出的贡献有三条：</p>
+        <ul>
+            <li>提出一套系统的数据驱动四足角色控制构建方法，能生成接近动捕质量、包含多种运动模式和模式切换的动画；</li>
+            <li>提出一种新的端到端网络架构，能从非结构化的四足动捕数据中学习专家权重，无需人工提供相位标签与步态标签；</li>
+            <li>与当时的既有方法（前馈网络、PFNN）做了较完整的对比评估。</li>
+        </ul>
+
+        <h2>从 PFNN 到 MANN：技术演进线</h2>
+
+        <p>把 AI4Animation 这条线上最初的四篇论文摆在一起，能看清 MANN 处在什么位置——它第一次把“相位”从人工先验变成了可学习的混合系数：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 800 250" role="img" aria-label="AI4Animation 四篇关键论文的时间线：2017 年 PFNN、2018 年 MANN、2019 年 Neural State Machine、2020 年 Local Motion Phases">
+                <line x1="40" y1="120" x2="752" y2="120" stroke="var(--text-muted)" stroke-width="2"/>
+                <polygon points="752,115 760,120 752,125" fill="var(--text-muted)"/>
+
+                <circle cx="110" cy="120" r="6" fill="var(--primary)"/>
+                <line x1="110" y1="114" x2="110" y2="92" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="110" y="76" text-anchor="middle" fill="var(--text-strong)" font-size="16" font-weight="bold">2017</text>
+                <text x="110" y="54" text-anchor="middle" fill="var(--text-muted)" font-size="13">PFNN</text>
+                <text x="110" y="168" text-anchor="middle" fill="var(--text-muted)" font-size="13">人工相位</text>
+                <text x="110" y="188" text-anchor="middle" fill="var(--text-muted)" font-size="13">双足周期运动</text>
+
+                <circle cx="300" cy="120" r="8" fill="var(--primary)"/>
+                <line x1="300" y1="112" x2="300" y2="60" stroke="var(--primary)" stroke-width="2"/>
+                <text x="300" y="44" text-anchor="middle" fill="var(--primary)" font-size="16" font-weight="bold">2018 · 本教程</text>
+                <text x="300" y="22" text-anchor="middle" fill="var(--text-strong)" font-size="14">MANN</text>
+                <text x="300" y="168" text-anchor="middle" fill="var(--text-muted)" font-size="13">门控网络混合专家权重</text>
+                <text x="300" y="188" text-anchor="middle" fill="var(--text-muted)" font-size="13">四足、无相位标签</text>
+
+                <circle cx="490" cy="120" r="6" fill="var(--primary)"/>
+                <line x1="490" y1="126" x2="490" y2="148" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="490" y="170" text-anchor="middle" fill="var(--text-strong)" font-size="16" font-weight="bold">2019</text>
+                <text x="490" y="192" text-anchor="middle" fill="var(--text-muted)" font-size="13">Neural State Machine</text>
+                <text x="490" y="86" text-anchor="middle" fill="var(--text-muted)" font-size="13">从运动数据学状态</text>
+
+                <circle cx="670" cy="120" r="6" fill="var(--primary)"/>
+                <line x1="670" y1="114" x2="670" y2="92" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="670" y="76" text-anchor="middle" fill="var(--text-strong)" font-size="16" font-weight="bold">2020</text>
+                <text x="670" y="54" text-anchor="middle" fill="var(--text-muted)" font-size="13">Local Motion Phases</text>
+                <text x="670" y="168" text-anchor="middle" fill="var(--text-muted)" font-size="13">局部相位与多接触</text>
+                <text x="670" y="188" text-anchor="middle" fill="var(--text-muted)" font-size="13">角色动作控制</text>
+            </svg>
+            <figcaption>AI4Animation 前四篇的时间线：MANN 第一次用可学习的门控替代人工相位，后续工作沿着“学出来的相位/状态”继续走</figcaption>
+        </figure>
+
+        <p>作者构成也说明了这条线的连续性：MANN 的通讯作者 Taku Komura 与 Jun Saito 同时也是 PFNN 的作者；共同一作 Sebastian Starke 后来主导了 Neural State Machine 和 Local Motion Phases。也就是说，读过 PFNN 再读 MANN，中间没有跳出同一个研究脉络。</p>
+
+        <h2>论文结构地图</h2>
+
+        <p>论文正文一共 11 节，但真正的技术主干只有第 3 到第 7 节。下面这张图给出各节的依赖关系，读原文时可以直接当目录用：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A["第 1-2 节 引言与相关工作"] --> B["第 3 节 系统概览"]
+    B --> C["第 4 节 数据准备"]
+    C --> D["第 5 节 输入输出格式"]
+    D --> E["第 6 节 双网络架构"]
+    E --> F["第 7 节 训练"]
+    F --> G["第 8 节 运行时实验"]
+    F --> H["第 9 节 定量评估与消融"]
+    G --> I["第 10 节 讨论与局限"]
+    H --> I
+    I --> J["第 11 节 未来工作"]
+</pre>
+            <figcaption>论文阅读依赖：第 4-7 节是主干（数据 → 输入输出 → 架构 → 训练），第 8-9 节是证据，第 10-11 节是边界</figcaption>
+        </figure>
+
+        <p>读原文时可以把节奏分成三段：</p>
+        <ul>
+            <li><strong>第 1 遍（15 分钟）</strong>：只读第 1、3、6、10 节，抓住“为什么需要门控网络、它长什么样、作者自己承认的局限”。</li>
+            <li><strong>第 2 遍（40 分钟）</strong>：细读第 4、5、7 节，把公式 (1)-(4) 和表 1 对到代码里的具体张量形状。</li>
+            <li><strong>第 3 遍（30 分钟）</strong>：盯住第 8、9 节的表 2-5 和图 9，弄清楚每个指标衡量什么、哪组数字支持哪条结论。</li>
+        </ul>
+
+        <h2>读前自查：PFNN 里必须还记得的三件事</h2>
+
+        <p>MANN 的很多设计是“照着 PFNN 改”的，下面三点如果模糊了，后面的章节会读得吃力：</p>
+
+        <table>
+            <thead>
+                <tr><th>PFNN 概念</th><th>它做什么</th><th>在 MANN 里的对应物</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>相位 <code>φ ∈ [0, 1)</code></td>
+                    <td>给步态周期一个一维坐标，所有样本按相位对齐</td>
+                    <td>不再有显式相位；由门控网络从运动状态里隐式学出“类似相位”的节律</td>
+                </tr>
+                <tr>
+                    <td>相位函数</td>
+                    <td>把连续相位映射成 4 个控制点的插值权重，混合出当前网络权重</td>
+                    <td>门控网络 Ω 输出 K 个混合系数 ω，再加权求和得到专家权重 α</td>
+                </tr>
+                <tr>
+                    <td>混合点位于哪里</td>
+                    <td>输出层是线性的，网络权重随相位平滑变化</td>
+                    <td>同样在<strong>权重层面</strong>混合（feature-level），而不是在输出层面混合多个网络的预测</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-warning">
+            <strong>容易混淆</strong>：MANN 的“专家”不是 K 个独立网络。K 组专家是 K 套<strong>权重参数</strong>，它们共享同一个三层全连接结构；每次前向只跑一次网络，只是这次用的权重是先混合出来的。
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>MANN 的核心是用门控网络替代 PFNN 的人工相位，端到端学习专家权重混合，无需相位与步态标签。</li>
+            <li>论文主干是第 3-7 节：数据准备 → 输入输出 → 双网络架构 → 训练；第 8-9 节是实验证据，第 10-11 节讨论局限与未来工作。</li>
+            <li>它和 PFNN 共享“权重层面的混合”，区别在于混合系数从“人工相位决定”变成了“网络从状态预测”。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank">AI4Animation 仓库</a> — 对应实现位于 <code>SIGGRAPH_2018</code> 目录</li>
+                <li><a href="https://doi.org/10.1145/3197517.3201366" target="_blank">论文 DOI：10.1145/3197517.3201366</a></li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="02-why-mann.html">下一章：为什么 PFNN 不能直接搬到四足 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

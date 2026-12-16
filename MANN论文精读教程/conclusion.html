@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>课程总结 - MANN 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">← 返回目录</a>
+        <a href="01-overview.html">回到第一章</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>课程总结</h1>
+        <p class="intro">全课程知识点浓缩，供快速复习。每条结论都能独立成立；需要展开时点卡片标题回到对应章节。</p>
+
+        <h2>知识地图</h2>
+        <p>七章的依赖关系：先看 MANN 在演进线上的位置与要解决的问题，再进入数据与架构两条主线，最后用训练和实验把机制对上证据，讨论章节收束到边界与后续工作。</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A["01 导读：MANN 的位置"] --> B["02 问题：为什么 PFNN 不能直接用于四足"]
+    B --> C["03 数据与输入输出"]
+    B --> D["04 门控网络与专家权重"]
+    C --> D
+    D --> E["05 训练：AdamWR 与端到端 MSE"]
+    E --> F["06 实验、消融与专家权重"]
+    F --> G["07 讨论、局限与后续演进"]
+</pre>
+            <figcaption>章节递进：问题 → 数据 → 架构 → 训练 → 证据 → 边界；第 03 章的数据约定直接支撑第 04 章的输入维数和第 06 章的指标解读</figcaption>
+        </figure>
+
+        <h2>逐章要点</h2>
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-overview.html">01 - 导读：MANN 在 AI4Animation 里的位置</a></h3>
+                <ul>
+                    <li>MANN 是 SIGGRAPH 2018 论文，作者 He Zhang、Sebastian Starke（共同一作）、Taku Komura、Jun Saito，发表于 ACM TOG 37(4) Article 145。</li>
+                    <li>一句话贡献：用一个小门控网络预测混合系数，实时混合 K 套专家权重，端到端训练，不需要相位标签与步态标签。</li>
+                    <li>论文主干是第 3–7 节：数据准备 → 输入输出 → 双网络架构 → 训练；第 8–9 节是实验与评估。</li>
+                    <li>它和 PFNN 共享“权重层面混合”，区别在于混合系数从人工相位变成了学出来的门控。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：K 个专家不是 K 个独立网络分别前向再投票；它们是 K 套权重参数，混合后在同一个网络里前向一次。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-why-mann.html">02 - 问题：为什么 PFNN 不能直接搬到四足</a></h3>
+                <ul>
+                    <li>PFNN 依赖单一全局相位对齐所有肢体；双足成立，四足的 walk / pace / trot / canter 落脚时序各不相同，单一相位无法同时对齐四条腿。</li>
+                    <li>四足步态切换频繁，逐帧人工标注相位不可行；MANN 的目标是训练全程不使用相位与步态标签。</li>
+                    <li>运动预测是多模态回归：同一状态对应多个合理未来，单一网络 + MSE 会输出条件均值，表现为模糊、脚滑、肢体僵硬。</li>
+                    <li>MANN 的解法：门控网络根据与相位强相关的运动特征预测混合系数，让不同相位/步态由不同专家组合承接，分工由端到端 MSE 自动涌现。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：MANN 并不是完全不用动作类别标签——动作变量（idle/locomotion/jump/sit/lie/stand 的 one-hot）仍作为输入与控制信号；它取消的是相位标签和步态标签。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="03-data-io.html">03 - 数据与输入输出：一条 12 帧的滑动窗口</a></h3>
+                <ul>
+                    <li>数据：约 30 分钟非结构化狗动捕，27 骨骼 81 自由度，平坦地面，镜像翻倍；类别构成中 locomotion 41.25%、idle 36.42%、jump 仅 0.68%。</li>
+                    <li>trot 与 canter 周期数据很少，训练时各复制 11 次。</li>
+                    <li>所有特征相对当前帧根轨迹变换表示；期望速度由未来轨迹长度直接得到。</li>
+                    <li>输入 x：12 个采样帧的轨迹位置/朝向/速度（各 24 维）、期望速度（12 维）、动作 one-hot、上一帧关节旋转与速度（各 81 维）。</li>
+                    <li>输出 y：下一帧轨迹（各 24 维）、当前帧关节旋转与速度（各 81 维）、根节点平移速度 tˣ/tᶻ 与水平角速度 tᵃ。</li>
+                    <li>相比 PFNN：不输出脚部接触与相位增量；加入轨迹速度提升可控性；关节旋转额外进入输入让动作更锐利；旋转用前向/上方向量表示以避免四元数插值问题。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：输入里的 12 帧不是连续 12 帧，而是在过去与未来各 1 秒的时间窗内均匀采样的 12 个帧（含当前帧）。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-architecture.html">04 - 架构：门控网络与专家权重混合</a></h3>
+                <ul>
+                    <li>运动预测网络 Θ：3 层 MLP，h=512，ELU，Θ(x; α)=W₂ELU(W₁ELU(W₀x+b₀)+b₁)+b₂。</li>
+                    <li>门控网络 Ω：3 层 MLP，h′=32，输入 x̂∈R¹⁹（脚部末端速度 + 动作变量 + 期望速度），softmax 输出 K 个 ω。</li>
+                    <li>α = Σωᵢαᵢ 在权重层面混合；K=4 已能高质量生成，K=8 动作更锐利。</li>
+                    <li>选脚部速度是因为它与运动相位强相关，起类似 PFNN 相位函数的作用；动作与期望速度提升可控性和响应速度。</li>
+                    <li>MANN 是 PFNN 的泛化：混合系数从一维人工相位函数变成任意可学习的状态函数。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：不要写成“K 个专家各跑一遍再按 ω 加权输出”。因为 ELU 非线性，<code>f(x; Σωᵢαᵢ) ≠ Σωᵢ f(x; αᵢ)</code>；后者是 output-level MoE，不是 MANN 的 feature-level 混合。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-training.html">05 - 训练：AdamWR 与端到端优化</a></h3>
+                <ul>
+                    <li>损失是 MSE：<code>Cost(X,Y;β,μ)=‖Y−Θ(X,Ω(X̂;μ);β)‖₂²</code>，梯度同时流向专家权重 β 与门控参数 μ。</li>
+                    <li>AdamWR：η=1.0×10⁻⁴，λ=2.5×10⁻³，初始周期 10 epoch，T_mult=2，总 150 epochs，在 epoch 11、31、71 重启（10+20+40+80）。</li>
+                    <li>batch 32 随机采样，dropout 保留率 0.7，GTX 970 上训练 4 或 8 专家模型约 20–30 小时。</li>
+                    <li>损失函数里没有显式正则项；正则化由 AdamWR 优化过程承担。</li>
+                    <li>损失更低不等于动作质量更高：MSE 偏好条件均值和平滑输出，真实动作是锐利的高频运动。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：看到 Fig. 6 里 MANN 曲线比 vNN/PFNN 高，不要误以为 MANN 效果差——作者用这张图说明重启节奏，以及“loss ≠ 动作质量”。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="06-experiments.html">06 - 实验：三张表、一个消融与专家权重图</a></h3>
+                <ul>
+                    <li>运行时：Unity 3D + Eigen 移植，i7 CPU 单线程约 2 ms/帧，8 专家模型约 22 MB；速度设定 walk 0.5 / pace 1.1 / trot 1.9 / canter 3.3 m/s。</li>
+                    <li>Table 2 脚滑与 Table 3 腿部僵硬：MANN8 全部最接近 GT；PFNN 后腿脚滑更重、更僵硬，原因是相位按前腿定义。</li>
+                    <li>Table 4 路径跟随：MANN 在 Star 和 Custom 上最好，Circle 和 Square 上 PFNN 更好。</li>
+                    <li>Fig. 9：低速周期运动时 ω 近似周期轮换（类似相位函数），高速与跳跃时部分专家持续激活或专门负责。</li>
+                    <li>Table 5 禁用单个专家：失去左转、右转、跳跃、canter/trot、四肢细节等能力，证明专家分工真实存在。</li>
+                    <li>专家失衡：K 很小，未观察到赢家通吃，不需要负载均衡惩罚项。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：腿部僵硬指标是数值越大越接近 GT（关节运动幅度大），不是越小越好；脚滑则是越小越好。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="07-discussion.html">07 - 讨论：局限、未来工作与后续演进</a></h3>
+                <ul>
+                    <li>时间序列回归容易平均化；PFNN 用相位对齐，MANN 用专家特化 + 门控激活减少跨相位混合。</li>
+                    <li>MANN 适合局部稀疏数据：稀疏动作有专门专家承接，不会被密集样本淹没。</li>
+                    <li>局限：仅平坦地形、无法合成跳上/跳下高台、CCD IK 后处理无法产生动态地形交互；可等数据到位后加入 PFNN 式地形拟合。</li>
+                    <li>未来工作：跨体型重定向、对抗/优化缓解模糊、RL 控制 NPC、推广到其他多模态任务。</li>
+                    <li>后续演进：Neural State Machine（2019，角色-场景交互）、Local Motion Phases（2020，多接触人形动作）。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：MANN 的地形能力是推理后的 IK 后处理，不是网络从高度图学出来的；不要把它和 PFNN 的地形自适应混为一谈。
+                </div>
+            </div>
+        </div>
+
+        <h2>核心概念速查</h2>
+        <table>
+            <thead>
+                <tr><th>概念</th><th>一句话结论</th><th>出处</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>MANN</td><td>门控网络预测混合系数，混合 K 套专家权重后由主网络预测下一帧状态</td><td><a href="01-overview.html">第 1 章</a></td></tr>
+                <tr><td>多模态回归</td><td>同一状态对应多个合理未来，单一网络 + MSE 会输出条件均值，导致模糊与脚滑</td><td><a href="02-why-mann.html">第 2 章</a></td></tr>
+                <tr><td>根轨迹变换</td><td>投影到地面、朝向前向的当前帧坐标系，所有特征相对它表示</td><td><a href="03-data-io.html">第 3 章</a></td></tr>
+                <tr><td>运动预测网络 Θ</td><td>3 层 MLP，h=512，ELU；权重 α 由专家权重混合得到</td><td><a href="04-architecture.html">第 4 章</a></td></tr>
+                <tr><td>门控网络 Ω</td><td>3 层 MLP，h′=32；输入 19 维运动特征，softmax 输出 K 个混合系数</td><td><a href="04-architecture.html">第 4 章</a></td></tr>
+                <tr><td>专家权重 β</td><td>K 套完整的主网络参数 {W₀,W₁,W₂,b₀,b₁,b₂}，α = Σωᵢαᵢ</td><td><a href="04-architecture.html">第 4 章</a></td></tr>
+                <tr><td>feature-level blending</td><td>混合发生在权重层面，区别于输出层面混合多个专家输出的经典 MoE</td><td><a href="04-architecture.html">第 4 章</a></td></tr>
+                <tr><td>AdamWR</td><td>带 warm restart 的 Adam；η 与 λ 按周期余弦下降并在重启点重置</td><td><a href="05-training.html">第 5 章</a></td></tr>
+                <tr><td>脚滑量 s</td><td><code>s = v(2 − 2^{h/H})</code>，H=2.5cm，指数夹在 0–1；越小越好</td><td><a href="06-experiments.html">第 6 章</a></td></tr>
+                <tr><td>腿部僵硬</td><td>每帧每关节角度的平均更新量（度/帧）；越大越接近 GT 的关节运动</td><td><a href="06-experiments.html">第 6 章</a></td></tr>
+                <tr><td>路径混合参数 τ</td><td><code>T = τT⁺ + (1−τ)T*</code>，Fig. 8 中 τ=0.5</td><td><a href="06-experiments.html">第 6 章</a></td></tr>
+            </tbody>
+        </table>
+
+        <h2>关键公式与数字速查</h2>
+        <table>
+            <thead>
+                <tr><th>项目</th><th>取值 / 公式</th><th>出处</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>数据规模</td><td>约 30 分钟狗动捕，镜像翻倍；训练集 265994 帧；27 骨骼、81 自由度</td><td><a href="03-data-io.html">第 3 章</a></td></tr>
+                <tr><td>采样窗口</td><td>12 个采样帧（过去与未来各 1 秒的时间窗内均匀采样，含当前帧）</td><td><a href="03-data-io.html">第 3 章</a></td></tr>
+                <tr><td>主网络</td><td>3 层 MLP，h=512，ELU：<code>ELU(x)=max(x,0)+exp(min(x,0))−1</code></td><td><a href="04-architecture.html">第 4 章</a></td></tr>
+                <tr><td>门控网络</td><td>3 层 MLP，h′=32，输入 x̂∈R¹⁹，softmax 输出 K 个 ω</td><td><a href="04-architecture.html">第 4 章</a></td></tr>
+                <tr><td>专家数 K</td><td>K=4 已可高质量生成；K=8 更锐利（训练更久、模型约 22 MB）</td><td><a href="04-architecture.html">第 4 章</a></td></tr>
+                <tr><td>损失函数</td><td><code>Cost(X,Y;β,μ) = ‖Y − Θ(X,Ω(X̂;μ);β)‖₂²</code></td><td><a href="05-training.html">第 5 章</a></td></tr>
+                <tr><td>AdamWR 参数</td><td>η=1.0×10⁻⁴，λ=2.5×10⁻³，T₀=10，T_mult=2，总 150 epochs，重启于 11/31/71</td><td><a href="05-training.html">第 5 章</a></td></tr>
+                <tr><td>训练细节</td><td>batch 32，dropout 保留率 0.7，GTX 970 上约 20–30 小时</td><td><a href="05-training.html">第 5 章</a></td></tr>
+                <tr><td>运行时</td><td>Unity 3D + Eigen，i7 CPU 单线程约 2 ms/帧；8 专家模型约 22 MB</td><td><a href="06-experiments.html">第 6 章</a></td></tr>
+                <tr><td>步态速度</td><td>walk 0.5、pace 1.1、trot 1.9、canter 3.3 m/s</td><td><a href="06-experiments.html">第 6 章</a></td></tr>
+                <tr><td>脚滑阈值</td><td>H = 2.5 cm</td><td><a href="06-experiments.html">第 6 章</a></td></tr>
+            </tbody>
+        </table>
+
+        <h2>全课程陷阱清单</h2>
+        <table>
+            <thead>
+                <tr><th>症状</th><th>原因</th><th>解决</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>把 MANN 说成“跑 K 个专家网络再加权输出”</td>
+                    <td>混淆 feature-level 混合与 output-level MoE</td>
+                    <td>记住 α = Σωᵢαᵢ 是先混合权重，再前向一次</td>
+                </tr>
+                <tr>
+                    <td>以为 MANN 完全不需要任何标签</td>
+                    <td>把“无相位/步态标签”扩大成“无任何标签”</td>
+                    <td>动作类别 one-hot 仍是输入；取消的只是相位与步态标签</td>
+                </tr>
+                <tr>
+                    <td>看到 Fig. 6 里 MANN 的 loss 更高就认为模型更差</td>
+                    <td>把 MSE 当作动作质量的代理</td>
+                    <td>MSE 偏好平滑的条件均值；动作质量看脚滑、关节幅度、路径偏差</td>
+                </tr>
+                <tr>
+                    <td>把腿部僵硬指标读成“越小越好”</td>
+                    <td>没注意指标方向</td>
+                    <td>脚滑越小越好；腿部僵硬（关节角更新量）越大越接近 GT</td>
+                </tr>
+                <tr>
+                    <td>认为 MANN 在路径跟随上全面超过 PFNN</td>
+                    <td>只看 Star/Custom 两项</td>
+                    <td>Circle 与 Square 上 PFNN 的位置/角度偏差更小，MANN 优势在急转弯路径</td>
+                </tr>
+                <tr>
+                    <td>把 MANN 的地形能力等同于 PFNN 的地形自适应</td>
+                    <td>混淆网络学习与后处理</td>
+                    <td>MANN 用推理后的全身体 CCD IK 调整爪部与脊柱，不是从高度图学出来的</td>
+                </tr>
+                <tr>
+                    <td>把 12 个采样帧当成连续 12 帧</td>
+                    <td>忽略“均匀采样”</td>
+                    <td>12 帧覆盖前后各 1 秒的时间窗，是降采样后的窗口</td>
+                </tr>
+                <tr>
+                    <td>以为门控网络输入就是完整 x</td>
+                    <td>没注意 x̂ 是子集</td>
+                    <td>门控只看 19 维：脚部末端速度、动作变量、期望速度</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>进阶学习路径</h2>
+        <ul>
+            <li><strong>第一步：带着问题读原文</strong>——先读第 1、3、6 节建立全局印象，再细读第 4、5、7 节核对数据与公式，最后读第 8、9、10 节看证据与边界。</li>
+            <li><strong>第二步：对照代码</strong>——打开 AI4Animation 仓库的 <code>SIGGRAPH_2018</code> 目录，重点核对门控网络输入、权重混合位置、损失函数三处。</li>
+            <li><strong>第三步：读后续工作</strong>——Neural State Machine（SIGGRAPH 2019）看“学出来的状态”如何扩展到角色-场景交互；Local Motion Phases（SIGGRAPH 2020）看局部相位与多接触人形动作。</li>
+            <li><strong>第四步：动手复现</strong>——用 PyTorch 复现双网络的前向与权重混合（第 05 章的伪代码可以直接作为起点），先用合成数据验证混合逻辑，再考虑接真实动捕数据。</li>
+            <li><strong>第五步：和 PFNN 做对照实验</strong>——把你跑通的 PFNN 代码与 MANN 放在同一份四足数据上比较脚滑与关节幅度，体会“无相位标签”带来的工程收益与代价。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <strong>复习建议</strong>：先只看知识地图和速查表回忆细节，卡住的条目再点回对应章节——比通读一遍更有效。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="01-overview.html">回到第一章 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

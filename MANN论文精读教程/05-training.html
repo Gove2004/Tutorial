@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>05 训练：AdamWR 与端到端优化 - MANN 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="04-architecture.html">← 上一章</a>
+        <a href="06-experiments.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>05 训练：AdamWR 与端到端优化</h1>
+
+        <p>论文第 7 节不长，但信息密度很高：优化器、学习率与权重衰减的周期安排、batch、dropout、训练时长都写在这一节。更重要的是作者留了一句提醒——<strong>训练损失或测试损失更低，并不必然对应更高的动作质量</strong>。这句话是理解第 9 节结果表和图 6 的钥匙。</p>
+
+        <h2>数据组装与损失函数</h2>
+
+        <p>训练前先把所有样本按列堆成矩阵：输入 <code>X = [x₁ x₂ …]</code>、输出 <code>Y = [y₁ y₂ …]</code>，再用各自的均值和标准差做平移缩放（标准化），让不同量纲的特征处在相近数值范围。注意输入和输出分别使用自己的统计量。</p>
+
+        <p>目标函数就是标准的均方误差（论文公式 4）：</p>
+
+        <div class="definition">
+            <h4>公式 (4) · 损失函数</h4>
+            <p><code>Cost(X, Y; β, μ) = ‖ Y − Θ( X, Ω(X̂; μ); β ) ‖₂²</code></p>
+            <p>整个网络是端到端训练的：门控网络没有单独的监督目标，专家权重也没有标签；同一个 MSE 的梯度同时流向 <code>β</code>（专家权重）和 <code>μ</code>（门控参数）。</p>
+        </div>
+
+        <p>一个训练批次的完整计算链如下，可以看到损失只出现在最后一环，门控网络和主网络是被同一个损失“绑”在一起更新的：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A["训练数据对 (X, Y)"] --> B["随机采样小批量（32 个样本）"]
+    B --> C["取 X̂ 子集（19 维）"]
+    B --> D["取完整输入 X"]
+    C --> E["门控网络 Ω(X̂; μ)"]
+    E --> F["混合系数 ω（softmax）"]
+    F --> G["混合专家权重 α = Σ ωᵢαᵢ"]
+    D --> H["运动预测网络 Θ(X; α)"]
+    G --> H
+    H --> I["预测 Ŷ"]
+    I --> J["MSE 损失 ‖Y − Ŷ‖²"]
+    J -->|反向传播| K["同时更新 β 与 μ"]
+    K -->|下一批| B
+</pre>
+            <figcaption>端到端训练回路：门控网络只通过“混合系数 → 主网络权重 → 预测 → 损失”这条链路获得梯度，没有任何中间监督</figcaption>
+        </figure>
+
+        <h2>优化器：AdamWR</h2>
+
+        <p>论文使用带 warm restart 的 Adam（AdamWR，Loshchilov &amp; Hutter 2017），实现基于 TensorFlow，自动对 <code>β</code> 和 <code>μ</code> 求导。作者特别说明：<strong>损失函数里没有显式的正则化项</strong>，AdamWR 把正则化放进优化过程本身，通过两个参数控制正则强度与重启节奏：</p>
+        <ul>
+            <li><code>T<sub>i</sub></code>：第 i 轮运行/重启周期内的总 epoch 数；</li>
+            <li><code>T<sub>mult</sub></code>：每次重启后周期长度的倍数。</li>
+        </ul>
+
+        <p>其中学习率 <code>η</code> 和权重衰减 <code>λ</code> 在单个周期内按余弦曲线下降，到达周期末尾后重置，开始下一轮。论文给出的取值与时间表：</p>
+
+        <table>
+            <thead>
+                <tr><th>超参数</th><th>取值</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>初始学习率 η</td><td><code>1.0 × 10⁻⁴</code></td><td>每个周期开始时重置为该值</td></tr>
+                <tr><td>初始权重衰减 λ</td><td><code>2.5 × 10⁻³</code></td><td>与 η 一起按周期调整</td></tr>
+                <tr><td>初始周期 T₀</td><td>10 epochs</td><td>第一轮运行 1–10 epoch</td></tr>
+                <tr><td>T<sub>mult</sub></td><td>2</td><td>每次重启周期翻倍：10 → 20 → 40 → 80</td></tr>
+                <tr><td>总 epoch 数</td><td>150</td><td>= 10 + 20 + 40 + 80，恰好整除</td></tr>
+                <tr><td>重启点</td><td>epoch 11、31、71</td><td>共 3 次重启</td></tr>
+            </tbody>
+        </table>
+
+        <p>把周期加起来就能核对论文说的三个重启点为什么是 11、31、71：</p>
+
+        <table>
+            <thead>
+                <tr><th>阶段</th><th>epoch 范围</th><th>长度</th><th>重启发生在</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>第 1 轮</td><td>1 – 10</td><td>10</td><td>epoch 11</td></tr>
+                <tr><td>第 2 轮</td><td>11 – 30</td><td>20</td><td>epoch 31</td></tr>
+                <tr><td>第 3 轮</td><td>31 – 70</td><td>40</td><td>epoch 71</td></tr>
+                <tr><td>第 4 轮</td><td>71 – 150</td><td>80</td><td>训练结束</td></tr>
+            </tbody>
+        </table>
+
+        <p>这种安排的好处是“先快后细”：每轮学习率先降到接近 0 让权重稳定在一个谷底，随后突然拉回 <code>1.0 × 10⁻⁴</code> 跳出当前局部区域，而周期越来越长，允许模型在后半程做更精细的收敛。论文 Fig. 6 的学习曲线在 11、31、71 处都能看到损失的台阶式跳变。</p>
+
+        <h2>其余训练细节</h2>
+
+        <table>
+            <thead>
+                <tr><th>项目</th><th>设置</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>小批量大小</td><td>32，每个 batch 内的样本随机采样</td></tr>
+                <tr><td>Dropout</td><td>保留概率 0.7（即丢弃 30%）</td></tr>
+                <tr><td>训练硬件</td><td>单块 NVIDIA GeForce GTX 970</td></tr>
+                <tr><td>训练时长</td><td>4 专家或 8 专家模型约 20–30 小时</td></tr>
+                <tr><td>模型体积</td><td>8 专家约 22 MB（第 8 节）</td></tr>
+                <tr><td>框架</td><td>TensorFlow（推理端为 Unity + Eigen 移植）</td></tr>
+            </tbody>
+        </table>
+
+        <p>为了对训练规模有个直观感受，下面用 PyTorch 风格的伪代码复述一次前向与损失计算（<strong>示意代码，非论文原实现</strong>；原论文用 TensorFlow）。重点看门控输出的 <code>ω</code> 如何逐层展开成主网络的权重：</p>
+
+<pre><code class="language-python">import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+K = 8          # 专家数量：4 或 8
+H = 512        # 主网络隐藏单元
+H_GATE = 32    # 门控网络隐藏单元
+ACTION_DIM = 64                     # 论文中动作 one-hot 沿轨迹展开的维数（a_i ∈ R^64）
+N_IN = 24 * 3 + 12 + 81 * 2 + ACTION_DIM   # 输入维数：310
+N_OUT = 24 * 3 + 81 * 2 + 3                # 输出维数：237
+
+
+class MANN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        # 专家权重：K 套独立的 3 层 MLP 参数
+        self.experts = nn.ModuleList([
+            nn.Sequential(
+                nn.Linear(N_IN, H), nn.ELU(),
+                nn.Linear(H, H), nn.ELU(),
+                nn.Linear(H, N_OUT),
+            ) for _ in range(K)
+        ])
+        # 门控网络：输入 19 维，输出 K 个 logits
+        self.gate = nn.Sequential(
+            nn.Linear(19, H_GATE), nn.ELU(),
+            nn.Linear(H_GATE, H_GATE), nn.ELU(),
+            nn.Linear(H_GATE, K),
+        )
+
+    def forward(self, x, x_hat):
+        omega = F.softmax(self.gate(x_hat), dim=-1)   # [B, K]，每行和为 1
+
+        # 先混合权重：alpha = sum_i omega_i * alpha_i
+        # 每个样本的 omega 不同，所以混合后的权重形状是 [B, ...]
+        mixed = []
+        for params in zip(*[expert.parameters() for expert in self.experts]):
+            stacked = torch.stack(params, dim=0)          # [K, ...]
+            mixed.append(torch.einsum('bk,k...->b...', omega, stacked))
+        w0, b0, w1, b1, w2, b2 = mixed
+
+        # 再用混合后的权重跑一次三层前向：Θ(x; α)
+        h = F.elu(torch.einsum('boh,bh->bo', w0, x) + b0)
+        h = F.elu(torch.einsum('boh,bh->bo', w1, h) + b1)
+        return torch.einsum('boh,bh->bo', w2, h) + b2
+
+
+def loss_fn(model, x, x_hat, y):
+    # 论文公式 (4)：MSE，无额外正则项
+    y_hat = model(x, x_hat)
+    return ((y - y_hat) ** 2).sum(dim=-1).mean()
+</code></pre>
+
+        <div class="callout callout-warning">
+            <strong>权重混合 ≠ 输出混合</strong>：伪代码先按 ω 把每层权重加权成 <code>α</code>，再跑一次前向，这正是论文的做法。不要写成“K 个专家各自前向、再对 K 个输出加权平均”——由于中间有 ELU 非线性，<code>f(x; Σωᵢαᵢ)</code> 与 <code>Σωᵢ f(x; αᵢ)</code> 不相等，后者是 output-level 的 MoE，不是 MANN。
+        </div>
+
+        <h2>为什么“损失更低”不等于“动作更好”</h2>
+
+        <p>论文 Fig. 6 画了 140 多个 epoch 的损失曲线，四条线从高到低大致是 MANN8、MANN4、PFNN、vanilla NN。也就是说，<strong>在训练损失和测试损失上，MANN 反而比更简单的基线高</strong>；但在第 9 节的运动质量指标上，MANN 明显更好。作者的原话是：更低的训练损失或测试损失并不必然对应更高的运动质量。</p>
+
+        <p>原因可以从损失函数的性质推出来：</p>
+        <ul>
+            <li>MSE 的最优解是条件均值。输出越“平滑、模糊、接近平均姿态”，越容易把逐维误差压小；</li>
+            <li>锐利、周期性强的真实动作（比如 canter 的快速摆腿）包含高频细节，一旦预测稍有相位偏差，逐维平方误差反而更大；</li>
+            <li>所以用 MSE 衡量时，“平均姿态”得分高，“像真狗一样动”反而得分低。评估动作质量需要脚滑、关节角速度分布、路径偏差这类指标（第 06 章）。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <strong>读原文提示</strong>：看到 Fig. 6 时不要只找“谁的线最低”。作者放这张图的目的是展示 AdamWR 的重启点（11、31、71）以及给后面那句“loss ≠ 动作质量”做证据，而不是宣布谁赢。
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>训练是端到端的 MSE 回归（公式 4），梯度同时更新专家权重 β 与门控参数 μ，没有显式正则项。</li>
+            <li>优化器 AdamWR：η=1.0×10⁻⁴，λ=2.5×10⁻³，初始周期 10 epoch，T_mult=2，150 epochs，在 11、31、71 处重启。</li>
+            <li>batch 32、dropout 保留率 0.7，GTX 970 上训练 4 或 8 专家模型约 20–30 小时。</li>
+            <li>训练/测试损失更低不代表动作质量更高：MSE 偏好条件均值和平滑输出，而真实动作是锐利的高频运动。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li>论文第 7 节（Training）与 Fig. 6</li>
+                <li>Loshchilov &amp; Hutter, <em>SGDR: Stochastic Gradient Descent with Warm Restarts</em>（2017）——AdamWR 的来源</li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="04-architecture.html">← 上一章：门控网络与专家权重混合</a>
+            <a href="06-experiments.html">下一章：实验与结果解读 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

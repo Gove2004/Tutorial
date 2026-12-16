@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>MANN 论文精读教程</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div class="page-toolbar">
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
+    <main>
+        <h1>MANN 论文精读</h1>
+        <p class="intro">《Mode-Adaptive Neural Networks for Quadruped Motion Control》读前导读。从 PFNN 的单一相位讲起，拆开 MANN 的双网络结构与专家权重混合机制，逐个核对数据、训练、实验和消融，最后落到局限与后续演进。</p>
+
+        <div class="callout callout-info">
+            <strong>关于本教程</strong>：
+            <ul>
+                <li><strong>前置知识</strong>：读过 PFNN 论文并跑通代码；知道相位函数、三层层叠网络、MSE 训练这些基本概念</li>
+                <li><strong>学习深度</strong>：系统精读。读完能独立复述论文每一节做了什么、为什么这么做、证据在哪里</li>
+                <li><strong>主题风格</strong>：技术蓝（适合论文与代码类学习）</li>
+                <li><strong>对应论文</strong>：He Zhang*, Sebastian Starke*, Taku Komura, Jun Saito, <em>Mode-Adaptive Neural Networks for Quadruped Motion Control</em>, ACM Transactions on Graphics 37(4), Article 145, SIGGRAPH 2018</li>
+            </ul>
+        </div>
+
+        <div class="definition">
+            <h4>全文一句话</h4>
+            <p>PFNN 用人工相位把 4 组权重沿一个周期混合；MANN 用一个小的<strong>门控网络</strong>从当前运动状态直接算出混合系数，把“相位决定混合”换成“学出来的混合”，于是不再需要相位标签和步态标签，也能处理四足在 walk / pace / trot / canter 之间自由切换的非周期动作。</p>
+        </div>
+
+        <h2>课程目录</h2>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-overview.html">01 - 导读：MANN 在 AI4Animation 里的位置</a></h3>
+                <p>论文信息、一句话贡献、它在 PFNN 之后的演进坐标，以及一张全论文的结构地图</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-why-mann.html">02 - 问题：为什么 PFNN 不能直接搬到四足</a></h3>
+                <p>双足为什么一个相位够用、四足四种步态的落脚时序为什么对不齐、多模态回归为什么会“糊”，以及 MANN 的核心思路</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="03-data-io.html">03 - 数据与输入输出：一条 12 帧的滑动窗口</a></h3>
+                <p>30 分钟狗动捕数据的构成、局部坐标与根轨迹变换、输入向量 x 和输出 y 的逐项拆解、与 PFNN 输入输出的差异</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-architecture.html">04 - 架构：门控网络与专家权重混合</a></h3>
+                <p>运动预测网络 Θ 与门控网络 Ω、ELU 与 softmax、K=4/8 的选择、为什么门控只看 19 维脚部速度特征、与 PFNN 相位函数的本质区别</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-training.html">05 - 训练：AdamWR 与端到端优化</a></h3>
+                <p>损失函数、权重衰减与 warm restart 的周期安排、batch 与 dropout、训练时长与模型体积，以及“loss 低不等于动作好”</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="06-experiments.html">06 - 实验：三张表、一个消融与专家权重图</a></h3>
+                <p>运行时开销、脚滑 / 腿部僵硬 / 路径跟随三组定量对比、禁用单个专家的消融、Fig. 9 里专家权重随速度的变化</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="07-discussion.html">07 - 讨论：局限、未来工作与后续演进</a></h3>
+                <p>时间序列平均化、稀疏数据、平坦地形与跳跃的边界，以及 MANN 到 Neural State Machine、Local Motion Phases 的演化线</p>
+            </div>
+
+            <div class="chapter-item">
+                <h3><a href="conclusion.html">课程总结 — 快速复习</a></h3>
+                <p>知识地图、逐章要点、概念与数字速查表、读论文时容易误读的地方、下一步阅读路径</p>
+            </div>
+        </div>
+
+        <h2>论文基本信息</h2>
+        <table>
+            <thead>
+                <tr><th>项目</th><th>内容</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>标题</td><td>Mode-Adaptive Neural Networks for Quadruped Motion Control</td></tr>
+                <tr><td>作者</td><td>He Zhang*、Sebastian Starke*（共同一作）、Taku Komura、Jun Saito（Adobe Research）；爱丁堡大学</td></tr>
+                <tr><td>发表于</td><td>ACM Transactions on Graphics 37(4), Article 145, SIGGRAPH 2018</td></tr>
+                <tr><td>页数</td><td>正文 11 页（含参考文献）</td></tr>
+                <tr><td>代码</td><td>AI4Animation 仓库的 <code>SIGGRAPH_2018</code> 目录（Unity + TensorFlow 训练脚本）</td></tr>
+            </tbody>
+        </table>
+
+        <h2>怎么用这套教程</h2>
+        <ul>
+            <li><strong>读原文之前</strong>：按 01 → 07 顺序过一遍，重点看 02（问题）、04（架构）、06（实验）。</li>
+            <li><strong>读原文的时候</strong>：把第 04 章的架构图和第 06 章的三张表放在旁边对照，公式和表格数字都能在教程里查到出处。</li>
+            <li><strong>读完原文之后</strong>：打开 <a href="conclusion.html">课程总结</a>，只看知识地图和速查表自测，卡住的概念再点回对应章节。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <strong>建议顺序</strong>：先读完第 01、02 章再打开 PDF，带着“没有相位怎么对齐四条腿”这个问题去读第 3 节到第 6 节，会比从第 1 节一路啃到第 11 节顺得多。
+        </div>
+    </main>
+
+    <script src="assets/script.js"></script>
+</body>
+</html>

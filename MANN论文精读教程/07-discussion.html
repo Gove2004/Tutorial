@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>07 讨论：局限、未来工作与后续演进 - MANN 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="06-experiments.html">← 上一章</a>
+        <a href="conclusion.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>07 讨论：局限、未来工作与后续演进</h1>
+
+        <p>论文第 10、11 节不长，但信息量很大：作者自己把 MANN 放回“时间序列学习”的大背景里，解释了它为什么能缓解 PFNN 的插值问题，也坦白列出了数据集和地形上的边界。读完这一章，你再看原论文的讨论部分，会更容易分清哪些是论文的贡献声明，哪些是尚未解决的开放问题。</p>
+
+        <h2>时间序列模型的老问题：平均化</h2>
+
+        <p>论文第 10 节开篇指出，时间序列数据本来就难学：网络很容易收敛到“平均姿态”——在周期运动里，是把不同相位的姿态混在一起；在非周期运动里，是把不同的时序混在一起。输出因此被平均得模糊。</p>
+
+        <p>作者对前馈网络的判断很具体：</p>
+        <ul>
+            <li>在样本密集的区域（比如步态周期里的常见姿态），普通前馈网络插值得很好，结果看起来很平滑；</li>
+            <li>但当运动切换发生在训练数据较少的姿态配置上时，结果会不自然，并伴随大量脚滑（foot sliding）。</li>
+        </ul>
+
+        <p>PFNN 的改进是引入<strong>相位维度</strong>：按相位对齐数据，只在与当前相位相同的样本之间插值，而不是跨相位混合。MANN 更进一步，论文的原话是：</p>
+
+        <div class="definition">
+            <h4>MANN 是 PFNN 的泛化</h4>
+            <p>PFNN 的控制点可以被训练成专门负责某个时刻的某种运动，其激活再被门控网络以无监督方式进一步调整；由于不同专家权重各自特化到不同相位，不同相位之间的混合变少，差的插值（bad interpolation）因此减轻。</p>
+        </div>
+
+        <p>这段话把前面所有机制串起来了：专家权重不是随机混合的，它们在训练中各自承担了某些相位/模式；门控网络负责在正确的时候激活正确的专家组合，于是“跨相位平均”这个多模态回归的病根被绕开了。</p>
+
+        <h2>稀疏数据：为什么 MANN 适合“局部稀疏”</h2>
+
+        <p>论文讨论的第二个问题是训练数据稀疏。作者指出，深度网络在训练数据少的领域里容易失败，而且<strong>稀疏区域很容易被周围样本密集的区域带偏</strong>。狗动捕数据正好是这种分布：locomotion 和 idle 占了近 80%，jump 只有 0.68%（第 03 章的表 1）。</p>
+
+        <p>论文的观察：</p>
+        <ul>
+            <li>对角色动画来说，一小时动捕对人类角色可能算少，但对四足动物已经算相对很多；</li>
+            <li>在动捕采集设备变得更轻便之前，狗动捕数据集大概率会长期处于这种“局部稀疏”的分布；</li>
+            <li>MANN 的专家分工结构适合处理这种局部稀疏的数据——不同模式有专门的专家，稀疏的跳跃动作不会被密集的行走样本完全淹没。</li>
+        </ul>
+
+        <h2>论文承认的局限</h2>
+
+        <table>
+            <thead>
+                <tr><th>局限</th><th>论文的具体表述</th><th>影响</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>仅限平坦地形</td>
+                    <td>数据集只包含平坦地面上的运动，因此无法合成从高处跳上/跳下这类动作</td>
+                    <td>角色在高低差场景里的动作能力受限</td>
+                </tr>
+                <tr>
+                    <td>IK 后处理能力有限</td>
+                    <td>第 8 节的全身体 CCD IK 对简单运动合成有效，但无法产生更动态的动作，例如跳上/跳下箱子</td>
+                    <td>地形适配只是“把脚放到地面上”，不是真正的动力学交互</td>
+                </tr>
+                <tr>
+                    <td>缺少 PFNN 式的地形自适应</td>
+                    <td>作者说，一旦拿到相应数据，可以把 PFNN（Holden et al. 2017）里的地形拟合与适配方法加进来</td>
+                    <td>说明 MANN 并未继承 PFNN 的地形泛化能力，需要额外工作</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>作者还提了一条数据增强的思路：用<strong>基于物理的动画</strong>合成训练数据，让角色在合成动作里利用动量守恒和弹跳效果，从而补足动捕难以采集的动态动作。</p>
+
+        <h2>论文列出的未来工作</h2>
+
+        <ul>
+            <li><strong>不同体型四足动物之间的动作重定向</strong>：四足动物动捕本身不容易采，数据量通常很小，而且目标角色的体型和形态未必能直接采到。作者设想借助因子分解（factorization）或 ResNet 类方法，把一只动物丰富的步态数据迁移到只有少量示范动作的另一种体型上；</li>
+            <li><strong>生成式方法缓解模糊</strong>：用对抗损失或优化方法处理动作生成中的模糊/歧义问题。作者提到物理环境中的探索（Merel et al. 2017）和动捕数据上的初步结果（Barsoum et al. 2017），但面向交互式角色控制的框架还没做出来；</li>
+            <li><strong>自动控制 NPC</strong>：用强化学习为角色决策控制信号，让非玩家角色能与玩家角色或动态障碍物交互；</li>
+            <li><strong>推广到其他多模态任务</strong>：MANN 在捕捉四足运动的多模态性上很有效，作者希望探索它是否适用于其他高度多模态的机器学习任务。</li>
+        </ul>
+
+        <h2>从 MANN 往后看</h2>
+
+        <p>MANN 之后，AI4Animation 这条研究线继续沿着“可学习的相位/专家混合”往下走：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A["PFNN（2017）· 人工相位函数"] --> B["MANN（2018）· 门控网络混合专家权重"]
+    B --> C["Neural State Machine（2019）· 学状态与交互"]
+    B --> D["Local Motion Phases（2020）· 局部相位与多接触"]
+</pre>
+            <figcaption>后续演进：MANN 的“门控 + 专家权重”思想，被后续工作扩展到角色-场景交互与多接触的人形动作</figcaption>
+        </figure>
+
+        <p>这条线里，MANN 的独特位置在于它是<strong>第一次把相位从人工先验变成网络预测</strong>。后续的 Neural State Machine 处理的是角色与场景物体（椅子、箱子、门）的交互，Local Motion Phases 处理的是多接触、局部相位的人形动作——它们关心的问题变了，但“用一小撮可学习系数去路由多组权重”的思路是一脉相承的。</p>
+
+        <h2>批判性阅读：三个值得追问的点</h2>
+
+        <p>论文本身写得比较克制，但带着下面几个问题去读原文，会更有收获：</p>
+
+        <ol>
+            <li><strong>地形能力到底算不算优势？</strong> MANN 的地形适配是推理后的 CCD IK，不是网络学出来的。和 PFNN 从高度图直接生成地形自适应动作相比，二者不在一个层级；论文在讨论里也承认需要额外数据才能做 PFNN 式的地形拟合。</li>
+            <li><strong>K 的选择有没有系统消融？</strong> 论文对比了 K=4 与 K=8 两档，结论是 4 够用、8 更锐利；但没有给出 K 从更小到更大的完整曲线，也没有讨论 K 与数据量/动作数之间的定量关系。Table 5 的禁用实验是对“分工存在”的证明，不是对“K 最优”的证明。</li>
+            <li><strong>路径跟随上 MANN 并非全面最好。</strong> Table 4 里 Circle 与 Square 两条路径 PFNN 的位置与角度偏差更小；MANN 的优势在 Star、Custom 这类急转弯路径。论文的叙述是“整体能很好地跟随路径”，读数据时要注意别把它理解成“每一项都优于 PFNN”。</li>
+        </ol>
+
+        <div class="callout callout-tip">
+            <strong>和 PFNN 代码对照时值得看的点</strong>：打开 AI4Animation 的 <code>SIGGRAPH_2018</code> 目录，重点找三处——门控网络的输入是不是 19 维子集；混合系数是不是在每一层线性层的权重上做加权；训练损失里除了 MSE 有没有任何负载均衡项。对照完这三处，论文第 6、7 节就落到代码上了。
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>时间序列回归会被平均化困扰；PFNN 用相位对齐缓解，MANN 通过专家特化 + 门控激活进一步减少跨相位混合，是 PFNN 的泛化。</li>
+            <li>MANN 适合局部稀疏的动捕数据：稀疏动作有专门专家承接，不会被密集样本淹没。</li>
+            <li>局限：仅平坦地形、无法合成跳上/跳下高台、IK 后处理不能产生动态地形交互；需要数据与 PFNN 式地形适配来弥补。</li>
+            <li>未来工作：跨体型重定向、对抗/优化方法缓解模糊、RL 控制 NPC、推广到其他多模态任务。</li>
+            <li>批判性阅读要点：地形能力是后处理、K 只有 4/8 两档、路径跟随并非每项第一。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li>论文第 10 节（Discussions）与第 11 节（Limitations and Future Work）</li>
+                <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank">AI4Animation 仓库</a> — 对照 <code>SIGGRAPH_2018</code> 的实现</li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="06-experiments.html">← 上一章：实验与结果解读</a>
+            <a href="conclusion.html">下一章：课程总结 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>06 实验：三张表、一个消融与专家权重图 - MANN 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="05-training.html">← 上一章</a>
+        <a href="07-discussion.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>06 实验：三张表、一个消融与专家权重图</h1>
+
+        <p>论文第 8 节讲运行时系统与交互控制，第 9 节做定量评估。这一章按“运行时 → 对比设置 → 三个指标 → 专家权重分析 → 专家分工消融”的顺序梳理，所有数字都来自论文 Table 2–5 与 Fig. 9。读原文时可以把它当成数据核对表。</p>
+
+        <h2>运行时系统：CPU 单线程 2 ms/帧</h2>
+
+        <p>论文第 8 节的实现与性能数据：</p>
+        <ul>
+            <li>推理端在 <strong>Unity 3D</strong> 引擎中实现；</li>
+            <li>使用 Eigen 库的移植版，在 <strong>Intel Core i7 CPU 单线程</strong>上运行网络约 <strong>2 ms/帧</strong>；</li>
+            <li>训练好的模型（8 个专家权重）内存占用约 <strong>22 MB</strong>。</li>
+        </ul>
+
+        <p>控制方式由<strong>离散信号</strong>和<strong>连续信号</strong>组成：</p>
+        <table>
+            <thead>
+                <tr><th>控制类型</th><th>输入方式</th><th>作用</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>离散动作</td><td>按热键选择 one-hot 动作变量</td><td>切换 sit、stand、idle、lie、jump、move</td></tr>
+                <tr><td>连续速度</td><td>方向键</td><td>在前后左右方向增加/插值目标速度与方向</td></tr>
+                <tr><td>转向</td><td>两个转向键</td><td>平滑改变角色朝向</td></tr>
+            </tbody>
+        </table>
+
+        <p>目标速度、方向与朝向都做平滑插值后，再外推出一条期望的未来轨迹，作为网络的输入。论文强调：外推轨迹用“指数加权的偏置值”决定最大长度，从而给出以 m/s 为单位的期望速度；<strong>始终得到平滑的轨迹</strong>对网络生成好看的动作至关重要，因为网络是在努力模仿动捕数据里那些平滑的真实轨迹。</p>
+
+        <h3>运行时结果</h3>
+        <ul>
+            <li>通过把速度依次设为 <strong>0.5 m/s（walk）、1.1 m/s（pace）、1.9 m/s（trot）、3.3 m/s（canter）</strong>，网络成功生成了对应的步态；逐渐改变速度即可得到平滑的步态过渡；</li>
+            <li>所有步态类型都对方向和速度输入快速响应；尽管某些步态在训练数据里没有包含转向，网络能把 walk 等标准步态的转向动作<strong>泛化</strong>到其他步态上；</li>
+            <li>按下热键后 sit、lie、stand、jump 能在很短的延迟内启动——论文认为这说明网络学到了“哪些状态下可以执行某个动作”。</li>
+        </ul>
+
+        <h3>不平整地形：后处理 IK</h3>
+
+        <p>遇到起伏地形时，作者没有改网络，而是对生成结果做<strong>全身体 CCD 逆运动学</strong>后处理：把爪部末端执行器的位置按地形高度做偏移，同时更新脊柱关节，使其与周围地面高度一致。这样在上坡、下坡时不会出现四肢僵直伸出的不自然姿态（Fig. 7）。论文也明确说，这只是简单地形适配，不是 PFNN 那种从高度图学习出来的地形自适应（见下一章局限）。</p>
+
+        <h2>对比设置：四个模型 + 真实动捕</h2>
+
+        <ul>
+            <li><strong>vanilla NN（vNN）</strong>：普通前馈网络，隐藏层 2048 个单元；</li>
+            <li><strong>PFNN</strong>：4 个控制点，每个隐藏层 512 个单元（4 × 512）；为了在狗的数据上测试，额外给 PFNN 提供了相位标签——相位由前两条腿的速度曲线拟合三角函数并优化对齐，步态类型通过 one-hot 向量指定；</li>
+            <li><strong>MANN4 / MANN8</strong>：4 个或 8 个专家；</li>
+            <li><strong>GT</strong>：原始动捕数据中的真值。</li>
+        </ul>
+
+        <p>公平性说明：所有对比方法的输入输出保持不变（除了 PFNN 额外需要相位与步态标签），并且<strong>每个方法的状态向量里都不包含脚部接触信息</strong>；vNN、PFNN 与 MANN 的层数和参数量被对齐到可比水平。</p>
+
+        <h2>指标一：脚滑（Foot Skating，Table 2）</h2>
+
+        <p>脚滑衡量支撑脚在地面上水平滑动得有多厉害。论文给了一个加权公式：设脚的高度为 <code>h</code>，最大高度阈值为 <code>H = 2.5 cm</code>，水平速度为 <code>v</code>，则</p>
+
+        <div class="definition">
+            <h4>脚滑量</h4>
+            <p><code>s = v · (2 − 2<sup>h/H</sup>)</code>，其中指数 <code>h/H</code> 夹在 0 到 1 之间。</p>
+            <p>脚越贴近地面（h 越小），权重越接近 1；脚抬到 H 以上时不再计为脚滑。</p>
+        </div>
+
+        <p>先看所有腿的平均值对比：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-skating" style="height:380px">
+                <p class="chart-fallback">全腿平均脚滑速度（cm/帧）：Walk —— GT 0.21、vNN 0.32、PFNN 0.25、MANN4 0.23、MANN8 0.22；Canter —— 0.14 / 0.24 / 0.19 / 0.17 / 0.16；Turn —— 0.17 / 0.28 / 0.34 / 0.24 / 0.20。</p>
+            </div>
+            <script type="application/json" id="spec-skating">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 44, "bottom": 36 },
+                "xAxis": { "type": "category", "data": ["Walk", "Canter", "Turn"] },
+                "yAxis": { "type": "value", "name": "cm/帧", "min": 0, "max": 0.4 },
+                "series": [
+                    { "name": "GT", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [0.21, 0.14, 0.17] },
+                    { "name": "vNN", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [0.32, 0.24, 0.28] },
+                    { "name": "PFNN", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [0.25, 0.19, 0.34] },
+                    { "name": "MANN4", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [0.23, 0.17, 0.24] },
+                    { "name": "MANN8", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [0.22, 0.16, 0.20] }
+                ]
+            }
+            </script>
+            <figcaption>Table 2（全腿平均）：数值越低越接近真值；MANN8 在三项里都最接近 GT，PFNN 在 Turn 上甚至比 vNN 更差</figcaption>
+        </figure>
+
+        <p>Table 2 的完整数字（含后腿）：</p>
+        <table>
+            <thead>
+                <tr><th>动作</th><th>统计范围</th><th>GT</th><th>vNN</th><th>PFNN</th><th>MANN4</th><th>MANN8</th></tr>
+            </thead>
+            <tbody>
+                <tr><td rowspan="2">Walk</td><td>all legs</td><td>0.21</td><td>0.32</td><td>0.25</td><td>0.23</td><td>0.22</td></tr>
+                <tr><td>back legs</td><td>0.08</td><td>0.15</td><td>0.12</td><td>0.10</td><td>0.09</td></tr>
+                <tr><td rowspan="2">Canter</td><td>all legs</td><td>0.14</td><td>0.24</td><td>0.19</td><td>0.17</td><td>0.16</td></tr>
+                <tr><td>back legs</td><td>0.05</td><td>0.19</td><td>0.11</td><td>0.08</td><td>0.06</td></tr>
+                <tr><td rowspan="2">Turn</td><td>all legs</td><td>0.17</td><td>0.28</td><td>0.34</td><td>0.24</td><td>0.20</td></tr>
+                <tr><td>back legs</td><td>0.06</td><td>0.17</td><td>0.21</td><td>0.13</td><td>0.08</td></tr>
+            </tbody>
+        </table>
+
+        <p>怎么读这两组数：</p>
+        <ul>
+            <li>vNN 在所有项目上都明显差于 GT，说明单纯的“当前状态 → 下一状态”回归确实会脚滑；</li>
+            <li>PFNN 整体比 vNN 好，但<strong>后腿脚滑明显偏高</strong>（Turn 后腿 0.21，GT 只有 0.06；Canter 后腿 0.11 vs 0.05）。论文的解释是：PFNN 的相位是根据前腿速度定义的，前腿对齐了，后腿在不同步态下对不齐；</li>
+            <li>MANN8 在全部六行里都最接近 GT，MANN4 也很接近；专家数量从 4 加到 8，Canter 与 Turn 的后腿脚滑进一步下降。</li>
+        </ul>
+
+        <h2>指标二：腿部僵硬（Leg Stiffness，Table 3）</h2>
+
+        <p>论文用“每帧每个关节角度的平均更新量”（单位：度/帧）来衡量腿部运动是否僵硬。注意这个指标是<strong>越大越接近真值</strong>：真狗跑起来关节角变化大，如果生成的动作关节几乎不动，就说明肢体僵硬。</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-stiffness" style="height:380px">
+                <p class="chart-fallback">全腿平均关节角更新量（度/帧）：Walk —— GT 3.87、vNN 3.02、PFNN 3.36、MANN4 3.43、MANN8 3.69；Canter —— 6.53 / 4.61 / 4.63 / 5.23 / 5.72；Turn —— 2.74 / 1.37 / 1.84 / 2.24 / 2.31。</p>
+            </div>
+            <script type="application/json" id="spec-stiffness">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 44, "bottom": 36 },
+                "xAxis": { "type": "category", "data": ["Walk", "Canter", "Turn"] },
+                "yAxis": { "type": "value", "name": "deg/帧", "min": 0, "max": 8 },
+                "series": [
+                    { "name": "GT", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [3.87, 6.53, 2.74] },
+                    { "name": "vNN", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [3.02, 4.61, 1.37] },
+                    { "name": "PFNN", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [3.36, 4.63, 1.84] },
+                    { "name": "MANN4", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [3.43, 5.23, 2.24] },
+                    { "name": "MANN8", "type": "bar", "barMaxWidth": 22, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "data": [3.69, 5.72, 2.31] }
+                ]
+            }
+            </script>
+            <figcaption>Table 3（全腿平均）：数值越高越接近 GT 的关节运动幅度；vNN 与 PFNN 明显偏小（僵硬），MANN8 最接近 GT</figcaption>
+        </figure>
+
+        <p>Table 3 完整数字（含后腿）：</p>
+        <table>
+            <thead>
+                <tr><th>动作</th><th>统计范围</th><th>GT</th><th>vNN</th><th>PFNN</th><th>MANN4</th><th>MANN8</th></tr>
+            </thead>
+            <tbody>
+                <tr><td rowspan="2">Walk</td><td>all legs</td><td>3.87</td><td>3.02</td><td>3.36</td><td>3.43</td><td>3.69</td></tr>
+                <tr><td>back legs</td><td>3.16</td><td>2.47</td><td>2.71</td><td>2.82</td><td>3.05</td></tr>
+                <tr><td rowspan="2">Canter</td><td>all legs</td><td>6.53</td><td>4.61</td><td>4.63</td><td>5.23</td><td>5.72</td></tr>
+                <tr><td>back legs</td><td>5.56</td><td>3.73</td><td>3.52</td><td>4.56</td><td>5.14</td></tr>
+                <tr><td rowspan="2">Turn</td><td>all legs</td><td>2.74</td><td>1.37</td><td>1.84</td><td>2.24</td><td>2.31</td></tr>
+                <tr><td>back legs</td><td>2.15</td><td>1.02</td><td>1.06</td><td>1.54</td><td>1.82</td></tr>
+            </tbody>
+        </table>
+
+        <p>两组数字互相印证：PFNN 的后腿不但脚滑更严重，关节运动幅度也明显偏小（Canter 后腿 3.52 vs GT 5.56），正是“后腿僵硬”。MANN8 的每一行都最接近 GT。</p>
+
+        <h2>指标三：路径跟随与响应性（Table 4）</h2>
+
+        <p>为了测响应速度与路径跟随精度，作者预定义了四条路径（Circle、Square、Star、Custom），让角色以不同模式跟随。生成动作时用一个混合参数 <code>τ</code> 在“期望轨迹 <code>T*</code>”和“网络输出的修正轨迹 <code>T+</code>”之间插值：</p>
+
+        <div class="definition">
+            <h4>轨迹混合</h4>
+            <p><code>T = τ T<sup>+</sup> + (1 − τ) T<sup>*</sup></code>，其中 <code>T<sup>+</sup></code> 是网络输出的未来轨迹，<code>T<sup>*</sup></code> 是期望轨迹；Fig. 8 中 <code>τ = 0.5</code>。</p>
+        </div>
+
+        <p>Table 4 记录角色实际轨迹相对期望路径的位置偏差（cm）与角度偏差（°）：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-path" style="height:380px">
+                <p class="chart-fallback">位置偏差（cm）：Circle —— vNN 2.28、PFNN 1.96、MANN 2.98；Square —— 5.80 / 3.72 / 4.65；Star —— 7.45 / 8.37 / 6.61；Custom —— 8.14 / 9.50 / 5.31。</p>
+            </div>
+            <script type="application/json" id="spec-path">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 44, "bottom": 36 },
+                "xAxis": { "type": "category", "data": ["Circle", "Square", "Star", "Custom"] },
+                "yAxis": { "type": "value", "name": "位置偏差 (cm)", "min": 0, "max": 10 },
+                "series": [
+                    { "name": "vNN", "type": "bar", "barMaxWidth": 26, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "label": { "show": true, "position": "top" }, "data": [2.28, 5.80, 7.45, 8.14] },
+                    { "name": "PFNN", "type": "bar", "barMaxWidth": 26, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "label": { "show": true, "position": "top" }, "data": [1.96, 3.72, 8.37, 9.50] },
+                    { "name": "MANN", "type": "bar", "barMaxWidth": 26, "itemStyle": { "borderRadius": [3, 3, 0, 0] }, "label": { "show": true, "position": "top" }, "data": [2.98, 4.65, 6.61, 5.31] }
+                ]
+            }
+            </script>
+            <figcaption>Table 4 位置偏差：MANN 在 Star 与 Custom 两条复杂路径上最好；Circle 与 Square 上 PFNN 更优——MANN 并非每项第一</figcaption>
+        </figure>
+
+        <table>
+            <thead>
+                <tr><th>路径</th><th>指标</th><th>vNN</th><th>PFNN</th><th>MANN</th></tr>
+            </thead>
+            <tbody>
+                <tr><td rowspan="2">Circle</td><td>位置偏差 (cm)</td><td>2.28</td><td>1.96</td><td>2.98</td></tr>
+                <tr><td>角度偏差 (°)</td><td>3.07</td><td>1.70</td><td>3.21</td></tr>
+                <tr><td rowspan="2">Square</td><td>位置偏差 (cm)</td><td>5.80</td><td>3.72</td><td>4.65</td></tr>
+                <tr><td>角度偏差 (°)</td><td>5.20</td><td>3.78</td><td>7.21</td></tr>
+                <tr><td rowspan="2">Star</td><td>位置偏差 (cm)</td><td>7.45</td><td>8.37</td><td>6.61</td></tr>
+                <tr><td>角度偏差 (°)</td><td>8.80</td><td>11.94</td><td>8.76</td></tr>
+                <tr><td rowspan="2">Custom</td><td>位置偏差 (cm)</td><td>8.14</td><td>9.50</td><td>5.31</td></tr>
+                <tr><td>角度偏差 (°)</td><td>7.69</td><td>9.28</td><td>6.75</td></tr>
+            </tbody>
+        </table>
+
+        <p>这组结果要读得诚实：<strong>MANN 在 Circle 和 Square 两条规整路径上其实不如 PFNN</strong>，位置与角度偏差都更大；但在 Star 和 Custom 这两条带突然转向的复杂路径上，MANN 明显最好（Custom 位置偏差 5.31 vs PFNN 9.50）。论文的结论是角色整体能很好地跟随路径、即使突然转向也稳定，而不是“MANN 在路径跟随上一骑绝尘”。</p>
+
+        <h2>专家权重学到了什么（Fig. 9 与 Table 5）</h2>
+
+        <p>论文第 9 节最后问了两个问题：混合系数 <code>ω</code> 有没有可解释的结构？每个专家是不是真的分工了？</p>
+
+        <h3>Fig. 9：混合系数随动作与速度的变化</h3>
+
+        <p>作者画了 Jump、Canter、Trot、Pace、Turn 五种动作下、K=4 与 K=8 两种设置的 ω 曲线（各画两个运动周期）。观察结论：</p>
+        <ul>
+            <li><strong>低速周期运动</strong>（如 Pace、Turn）：各专家的权重近似等幅、周期性地轮流升高，此时门控网络的作用类似 PFNN 的相位函数；</li>
+            <li><strong>速度升高</strong>（Trot、Canter）：某条曲线的周期变长甚至变成常数，其他专家被激活得更少；</li>
+            <li><strong>Jump</strong>：部分专家持续激活、专门负责跳跃这类快速动作，另一些专家负责较慢的动作。</li>
+        </ul>
+
+        <p>这说明门控网络在没有标签的情况下，确实学到了“不同动作模式由不同专家组合负责”的结构——低速时表现为周期轮换，高速和跳跃时表现为专门专家的持续激活。</p>
+
+        <h3>Table 5：禁用单个专家会发生什么</h3>
+
+        <p>作者拿训练好的 8 专家网络，逐一禁止某个专家的混合系数（等价于强制 <code>ωᵢ = 0</code>），观察角色失去什么能力：</p>
+
+        <table>
+            <thead>
+                <tr><th>被禁用的专家</th><th>观察到的现象</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>α₁</td><td>跳跃失败（起跳后掉下来）</td></tr>
+                <tr><td>α₂</td><td>无法左转（右转正常）</td></tr>
+                <tr><td>α₃</td><td>跳跃失败，整体精度下降</td></tr>
+                <tr><td>α₄</td><td>无法右转（左转正常）</td></tr>
+                <tr><td>α₅</td><td>无法生成 canter 和 trot</td></tr>
+                <tr><td>α₆</td><td>只剩四肢的小幅动作</td></tr>
+                <tr><td>α₇</td><td>无法右转，其余正常</td></tr>
+                <tr><td>α₈</td><td>难以激活运动模式，四肢相当僵硬</td></tr>
+            </tbody>
+        </table>
+
+        <p>这张表是 MANN 架构最直接的证据：8 个专家各自承担了可辨识的职责——跳跃由 α₁、α₃ 负责；左右转分别依赖 α₂ 与 α₄/α₇；canter 与 trot 由 α₅ 支持；α₆ 管四肢细节动作；α₈ 管模式激活。不同方向、不同步态被分给不同专家，正是门控网络在没有监督标签的情况下自动学出来的。</p>
+
+        <h3>专家失衡问题（Expert Imbalance）</h3>
+
+        <p>经典 Mixture of Experts 的一个老问题是“赢家通吃”：少数专家拿到更高的权重，训练得更快，于是拿到更多权重，最终只有一两个专家被训练好，其余专家形同虚设。既往工作要么加硬约束限制路由，要么在损失里加负载均衡惩罚项。</p>
+
+        <p>论文报告：在 MANN 这个设置下（专家数很少，4 或 8 个控制点权重），没有观察到这类失衡，专家使用相对均衡，不需要额外的惩罚或约束——这也是“特征层面混合 + 小 K”带来的好处之一。</p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>运行时：Unity 3D + Eigen 移植，i7 CPU 单线程约 2 ms/帧，8 专家模型约 22 MB；离散热键切换动作，连续键控制速度与转向，平滑轨迹是生成质量的关键。</li>
+            <li>步态速度设定：walk 0.5、pace 1.1、trot 1.9、canter 3.3 m/s；转向动作可跨步态泛化；复杂地形用 CCD IK 做后处理。</li>
+            <li>Table 2 脚滑与 Table 3 腿部僵硬：MANN8 全部最接近 GT；PFNN 后腿脚滑更重、关节更僵硬（相位按前腿定义导致后腿对齐失败）。</li>
+            <li>Table 4 路径跟随：MANN 在 Star/Custom 上最好，Circle/Square 上不如 PFNN——要如实看待。</li>
+            <li>Fig. 9 与 Table 5：低速时混合系数周期轮换，高速/跳跃时专家专门化；禁用单个专家会失去对应能力（左转、右转、跳跃、canter/trot 等），说明分工真实存在。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li>论文第 8 节（Experiments and Results）与 Fig. 7、Fig. 8</li>
+                <li>论文第 9 节（Evaluation）与 Table 2–5、Fig. 9</li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="05-training.html">← 上一章：训练与 AdamWR</a>
+            <a href="07-discussion.html">下一章：讨论、局限与后续演进 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

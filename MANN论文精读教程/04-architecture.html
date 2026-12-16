@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>04 架构：门控网络与专家权重混合 - MANN 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="03-data-io.html">← 上一章</a>
+        <a href="05-training.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>04 架构：门控网络与专家权重混合</h1>
+
+        <p>这是论文的核心章节（第 6 节）。整个 MANN 只有两个网络：一个负责“从当前状态预测下一帧”的<strong>运动预测网络 Θ</strong>，一个负责“决定这次用哪套权重”的<strong>门控网络 Ω</strong>。两者都只是三层 MLP，真正新鲜的是它们之间的连接方式——门控网络不输出动作，而是输出<strong>混合系数</strong>，用来加权 K 套专家权重。</p>
+
+        <h2>总览：一次前向到底发生了什么</h2>
+
+        <p>把论文 Fig. 3 的信息流重画成块图，可以清楚看到两条路径：下路是完整输入 <code>x</code> 进主网络；上路只取 <code>x</code> 的一个 19 维子集 <code>x̂</code> 进门控网络，算出的混合系数去“调制”主网络要用的权重：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 1000 480" role="img" aria-label="MANN 架构：第 i-1 帧的状态与控制信号作为输入 x 送入运动预测网络；其中 19 维子集 x-hat 送入门控网络，输出 K 个混合系数 omega，与 K 套专家权重 alpha1 到 alphaK 加权求和得到 alpha，再交给运动预测网络，输出第 i 帧状态 y">
+                <!-- 第 i-1 帧 -->
+                <rect x="20" y="170" width="190" height="250" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="115" y="196" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">第 i-1 帧</text>
+                <text x="38" y="226" fill="var(--text)" font-size="13">关节位置 / 旋转 / 速度</text>
+                <text x="38" y="250" fill="var(--text)" font-size="13">轨迹位置 / 方向 / 速度</text>
+                <text x="38" y="274" fill="var(--text)" font-size="13">动作变量</text>
+                <text x="38" y="298" fill="var(--text)" font-size="13">根运动</text>
+                <text x="38" y="322" fill="var(--text)" font-size="13">控制：期望方向、速度</text>
+                <line x1="38" y1="340" x2="192" y2="340" stroke="var(--border-soft)" stroke-width="1"/>
+                <text x="115" y="366" text-anchor="middle" fill="var(--primary)" font-size="13" font-weight="bold">x：完整输入向量</text>
+
+                <!-- 第 i 帧 -->
+                <rect x="790" y="170" width="190" height="250" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="885" y="196" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">第 i 帧</text>
+                <text x="808" y="226" fill="var(--text)" font-size="13">关节位置 / 旋转 / 速度</text>
+                <text x="808" y="250" fill="var(--text)" font-size="13">轨迹位置 / 方向 / 速度</text>
+                <text x="808" y="274" fill="var(--text)" font-size="13">根节点平移 / 转向速度</text>
+                <line x1="808" y1="340" x2="962" y2="340" stroke="var(--border-soft)" stroke-width="1"/>
+                <text x="885" y="366" text-anchor="middle" fill="var(--callout-tip-bar)" font-size="13" font-weight="bold">y：输出向量</text>
+
+                <!-- 门控网络 -->
+                <rect x="250" y="40" width="230" height="120" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="365" y="68" text-anchor="middle" fill="var(--text-strong)" font-size="15">门控网络 Ω(x̂; μ)</text>
+                <text x="365" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">3 层 MLP · h′ = 32</text>
+                <text x="365" y="118" text-anchor="middle" fill="var(--text-muted)" font-size="13">softmax 输出 K 个 ω</text>
+                <text x="365" y="142" text-anchor="middle" fill="var(--text-muted)" font-size="13">x̂：脚速 + 动作 + 期望速度</text>
+
+                <!-- 专家权重 -->
+                <rect x="540" y="40" width="170" height="120" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="625" y="68" text-anchor="middle" fill="var(--text-strong)" font-size="15">专家权重 β</text>
+                <text x="625" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">α₁, α₂, …, α_K</text>
+                <text x="625" y="118" text-anchor="middle" fill="var(--text-muted)" font-size="13">每套 3 层权重与偏置</text>
+                <text x="625" y="142" text-anchor="middle" fill="var(--text-muted)" font-size="13">K = 4 或 8</text>
+
+                <!-- x-hat 分支：从第 i-1 帧顶部绕到门控网络 -->
+                <path d="M 115 170 L 115 100 L 238 100" fill="none" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="238,95 246,100 238,105" fill="var(--primary)"/>
+                <text x="172" y="86" text-anchor="middle" fill="var(--text-muted)" font-size="13">x̂（19 维子集）</text>
+
+                <!-- 完整 x 进入主网络 -->
+                <line x1="210" y1="300" x2="508" y2="300" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="508,295 516,300 508,305" fill="var(--primary)"/>
+                <text x="360" y="288" text-anchor="middle" fill="var(--text-muted)" font-size="13">x（完整输入向量）</text>
+
+                <!-- Ω → β：混合系数 -->
+                <line x1="480" y1="100" x2="528" y2="100" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="528,95 536,100 528,105" fill="var(--primary)"/>
+                <text x="508" y="86" text-anchor="middle" fill="var(--text-muted)" font-size="13">ω</text>
+
+                <!-- β → 混合节点 → Θ -->
+                <line x1="625" y1="160" x2="625" y2="180" stroke="var(--primary)" stroke-width="2"/>
+                <circle cx="625" cy="196" r="15" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="625" y="201" text-anchor="middle" fill="var(--text-strong)" font-size="15">Σ</text>
+                <line x1="625" y1="212" x2="625" y2="228" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="620,228 625,236 630,228" fill="var(--primary)"/>
+                <text x="640" y="202" fill="var(--text-muted)" font-size="13">α = Σ ωᵢ αᵢ</text>
+
+                <!-- 运动预测网络 -->
+                <rect x="520" y="240" width="210" height="120" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2.5"/>
+                <text x="625" y="268" text-anchor="middle" fill="var(--text-strong)" font-size="15">运动预测网络 Θ(x; α)</text>
+                <text x="625" y="294" text-anchor="middle" fill="var(--text-muted)" font-size="13">3 层 MLP · h = 512</text>
+                <text x="625" y="318" text-anchor="middle" fill="var(--text-muted)" font-size="13">ELU 激活</text>
+                <text x="625" y="342" text-anchor="middle" fill="var(--text-muted)" font-size="13">每次只前向一次</text>
+
+                <!-- Θ → 第 i 帧 -->
+                <line x1="730" y1="300" x2="778" y2="300" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="778,295 786,300 778,305" fill="var(--callout-tip-bar)"/>
+                <text x="758" y="288" text-anchor="middle" fill="var(--text-muted)" font-size="13">y</text>
+            </svg>
+            <figcaption>MANN 信息流（据 Fig. 3 重绘）：门控网络只读 x 的 19 维子集，算出混合系数 ω 去加权 K 套专家权重，主网络用混合后的 α 做一次前向</figcaption>
+        </figure>
+
+        <p>下面按论文的两小节分别看两个网络。</p>
+
+        <h2>运动预测网络 Θ：三层 MLP，权重可混合</h2>
+
+        <p>主网络就是普通的 3 层全连接网络，输入 <code>x</code>、输出 <code>y</code>，论文给出的形式是公式 (1)：</p>
+
+        <div class="definition">
+            <h4>公式 (1) · 运动预测网络</h4>
+            <p><code>Θ(x; α) = W₂ · ELU( W₁ · ELU( W₀ x + b₀ ) + b₁ ) + b₂</code></p>
+            <p>其中 <code>α = { W₀ ∈ R<sup>h×n</sup>, W₁ ∈ R<sup>h×h</sup>, W₂ ∈ R<sup>m×h</sup>, b₀ ∈ R<sup>h</sup>, b₁ ∈ R<sup>h</sup>, b₂ ∈ R<sup>m</sup> }</code>，隐藏单元数 <code>h = 512</code>，<code>n</code> 为输入维数，<code>m</code> 为输出维数。</p>
+        </div>
+
+        <p>激活函数用的是 <strong>ELU</strong>（指数线性单元，Clevert et al. 2015），公式 (2)：</p>
+
+        <div class="definition">
+            <h4>公式 (2) · ELU</h4>
+            <p><code>ELU(x) = max(x, 0) + exp( min(x, 0) ) − 1</code></p>
+            <p>正半区是线性 <code>x</code>，负半区平滑地趋近 −1，在 0 处连续可导。</p>
+        </div>
+
+        <p>论文只交代了使用 ELU，没有对激活函数做消融；从函数形态看，它在负半区不会像 ReLU 那样直接“死掉”，输出也接近零均值，这是当时运动生成网络里常见的搭配。读的时候不必把 ELU 当作 MANN 的核心，它是工程选择。</p>
+
+        <p>真正的关键在参数 α 的来源：主网络不是只有一套权重，而是有 K 套专家权重 <code>β = {α₁, …, α_K}</code>，每次前向时按门控网络算出的系数线性混合：</p>
+
+        <div class="definition">
+            <h4>专家权重混合</h4>
+            <p><code>α = Σ<sub>i=1</sub><sup>K</sup> ω<sub>i</sub> α<sub>i</sub></code>，其中 <code>ω = [ω₁, …, ω_K]</code> 是门控网络输出的混合系数。</p>
+            <p>K 是超参数，根据数据规模和任务复杂度调整。论文的结论是：<strong>K = 4 已经足以生成高质量动作</strong>，<strong>K = 8 会产生更锐利、更精确的运动</strong>，代价是模型更大、训练更久。</p>
+        </div>
+
+        <div class="callout callout-warning">
+            <strong>注意这里的“线性”宾语</strong>：混合的是权重 α（矩阵和偏置逐元素加权），不是网络的输出。因为网络里有 ELU 这种非线性，<code>f(x; Σωᵢαᵢ)</code> 和 <code>Σωᵢ f(x; αᵢ)</code> 并不相等。这一点在第 2.3 节和后面的 MoE 对比里会再强调。
+        </div>
+
+        <h2>门控网络 Ω：从运动特征预测混合系数</h2>
+
+        <p>门控网络同样是一个 3 层 MLP，但更窄：隐藏单元 <code>h′ = 32</code>，输入是一个 19 维的运动特征子集 <code>x̂</code>，输出经过 softmax 变成 K 个非负且和为 1 的混合系数。论文公式 (3)：</p>
+
+        <div class="definition">
+            <h4>公式 (3) · 门控网络</h4>
+            <p><code>Ω(x̂; μ) = σ( W₂′ · ELU( W₁′ · ELU( W₀′ x̂ + b₀′ ) + b₁′ ) + b₂′ )</code></p>
+            <p>参数 <code>μ = { W₀′ ∈ R<sup>h′×19</sup>, W₁′ ∈ R<sup>h′×h′</sup>, W₂′ ∈ R<sup>K×h′</sup>, b₀′ ∈ R<sup>h′</sup>, b₁′ ∈ R<sup>h′</sup>, b₂′ ∈ R<sup>K</sup> }</code>，<code>h′ = 32</code>，<code>σ</code> 是 softmax 归一化。</p>
+        </div>
+
+        <p>softmax 的作用是让 K 个系数加起来等于 1，这样混合后的 α 仍在专家权重的凸包内，线性混合才成立。</p>
+
+        <h3>x̂ 里到底放了什么</h3>
+
+        <p>论文明确列出 <code>x̂ ∈ R<sup>19</sup></code> 是完整输入 <code>x</code> 的一个子集，包含三类信息：</p>
+        <ul>
+            <li><strong>脚部末端执行器的速度</strong>（foot end effector velocities）；</li>
+            <li><strong>当前动作变量</strong>（current action variables）；</li>
+            <li><strong>期望速度</strong>（desired velocity）。</li>
+        </ul>
+
+        <p>论文没有逐项写出 19 维的分配。按这三项构成推算：四条腿末端各 3 维速度（4 × 3 = 12）＋ 6 类动作 one-hot（6）＋ 期望速度标量（1）= 19，数量刚好对上；读原文时可以把这个当作与描述一致的拆法，但以论文原文的三类表述为准。</p>
+
+        <h3>为什么只选这三类特征</h3>
+
+        <p>作者试过几种门控输入：完整的 <code>x</code>、末端执行器位置、位置与速度的组合、以及旋转。结论是<strong>只用“脚部末端速度 + 动作变量 + 期望速度”这一组特征时效果最好</strong>，论文给出两条解释：</p>
+
+        <ol>
+            <li><strong>脚部速度与运动相位强相关</strong>，它的作用相当于 PFNN 里的相位函数，能把处于不同相位的样本分到不同的混合模式上，从而（理想情况下）避免不同相位动作之间的混合；</li>
+            <li><strong>动作变量和期望速度</strong>不是用来分辨相位的，而是提升可控性与响应速度——用户切换动作或改速度时，门控能立刻改变专家混合。</li>
+        </ol>
+
+        <p>为什么不用完整的 <code>x</code>：完整输入里包含大量关节旋转与轨迹细节，门控很容易去过拟合这些细节，而不是学“当前的节律与模式”；同时论文也提到四足训练数据量相对有限（第 10 节会展开），更窄的输入更不容易过拟合。</p>
+
+        <h2>与 PFNN 相位函数的本质区别</h2>
+
+        <p>把两个系统的“混合系数从哪来”并排放在一起，区别一目了然：</p>
+
+        <table>
+            <thead>
+                <tr><th>对比项</th><th>PFNN（2017）</th><th>MANN（2018）</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>混合系数由什么决定</td><td>人工定义的相位 <code>φ</code>，经相位函数得到 4 个控制点的插值权重</td><td>门控网络 Ω 从 19 维运动特征 <code>x̂</code> 预测 K 个 softmax 系数</td></tr>
+                <tr><td>形状假设</td><td>强假设：系数沿一维周期循环变化</td><td>无周期假设：可以是周期循环，也可以是长时间恒定（如坐、躺）或瞬时切换（如跳）</td></tr>
+                <tr><td>训练时的监督信号</td><td>需要人工/半自动标注的相位标签</td><td>不需要相位标签，也不需要步态标签，只用最终预测的 MSE</td></tr>
+                <tr><td>专家权重组数</td><td>4 个控制点</td><td>K = 4 或 8 套完整专家权重</td></tr>
+                <tr><td>混合发生在哪里</td><td>权重层面</td><td>权重层面（同属 feature-level blending）</td></tr>
+            </tbody>
+        </table>
+
+        <p>论文第 10 节自己给了一个判断：<strong>MANN 可以看作 PFNN 的泛化</strong>。PFNN 的控制点与相位函数是“人工限定的一维混合曲线”，MANN 把这条曲线换成任意由状态特征决定的可学习函数；当数据是规整周期运动时，门控网络学出来的权重曲线会近似周期循环（第 06 章的 Fig. 9 能看到），而当动作非周期或切换频繁时，它又能跳出周期。</p>
+
+        <h2>为什么没有专家标签也能分工</h2>
+
+        <p>这是读原文时最容易卡住的点：没有任何监督信号告诉网络“专家 1 负责跳、专家 3 负责左转”，分工是怎么出来的？</p>
+
+        <p>训练时只有一个损失——最终输出与真实下一帧的 MSE。梯度会同时传给<strong>专家权重 β</strong> 和<strong>门控参数 μ</strong>：</p>
+        <ul>
+            <li>如果某个专家在某类样本上误差更大，它会收到更大的梯度，权重往这个方向调整；</li>
+            <li>门控网络如果发现某个专家对当前样本更“有用”，就会把更大的 ω 分给它；</li>
+            <li>反过来，被更多选中的专家也会被更多梯度训练得更好，形成正反馈，于是专家逐渐特化到不同的动作/相位上。</li>
+        </ul>
+
+        <p>这种自组织不是 MANN 独有的（经典 MoE 就有），MANN 的特殊之处在于：<strong>混合发生在权重层面，且 K 很小（4 或 8）</strong>，所以不需要经典 MoE 里那种防止“一个专家吞掉全部样本”的负载均衡惩罚项。论文第 9 节专门讨论了专家失衡问题，并对比了既往工作用硬约束或损失惩罚的做法，结论是 MANN 在这个规模下不需要这些额外机制。第 06 章会看禁用单个专家的消融，那里能直接看到每个专家学到的分工。</p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>MANN 由两个三层 MLP 组成：运动预测网络 Θ（h=512，ELU）和门控网络 Ω（h′=32，softmax）。</li>
+            <li>门控网络只看 19 维子集 x̂（脚部末端速度 + 动作变量 + 期望速度），输出 K 个和为 1 的混合系数 ω。</li>
+            <li>专家权重 α = Σ ωᵢ αᵢ 在权重层面混合，每次前向只跑一次主网络；K=4 足够，K=8 更锐利。</li>
+            <li>选这三类特征是因为脚部速度与相位强相关（替代相位函数），动作与期望速度提升可控性。</li>
+            <li>与 PFNN 相比：混合系数从人工相位变成可学习门控，不需要相位/步态标签，是 PFNN 的泛化。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li>论文第 6 节（Mode-Adaptive Neural Networks for Quadruped Control）与 Fig. 3</li>
+                <li>论文第 2.3 节（Mixture of Experts）——feature-level 与 output-level 混合的区别</li>
+                <li>论文第 10 节第一小节——MANN 作为 PFNN 泛化的论述</li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="03-data-io.html">← 上一章：数据与输入输出</a>
+            <a href="05-training.html">下一章：训练与 AdamWR →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

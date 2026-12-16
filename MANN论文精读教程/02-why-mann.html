@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>02 问题：为什么 PFNN 不能直接搬到四足 - MANN 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="01-overview.html">← 上一章</a>
+        <a href="03-data-io.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>02 问题：为什么 PFNN 不能直接搬到四足</h1>
+
+        <p>PFNN 在双足角色上效果很好，但 MANN 的作者没有把它直接套到狗身上。原因不是四足数据少，而是 PFNN 依赖的一个前提在四足上不成立：<strong>存在一个全局相位，能把所有肢体对齐到同一条周期轨道上</strong>。本章把这层假设拆开，说明四足为什么做不到，以及 MANN 准备怎么绕开它。</p>
+
+        <h2>PFNN 成功的前提：单一全局相位</h2>
+
+        <p>双足步行（walking / running）的左右腿交替是稳定的：左腿和右腿的脚跟落地时刻始终相差半个周期。因此只要用一个相位变量 <code>φ ∈ [0, 1)</code> 标记“当前在周期中的位置”，就能同时描述两条腿的摆动与支撑。PFNN 把相位当作输入的组成部分，并在采样时把同一相位的样本放在一起计算目标函数；网络不需要自己猜“这条腿抬到哪了”。</p>
+
+        <p>更关键的是：PFNN 的相位是<strong>人工构造和标注</strong>的。双足步态的周期相对整齐，脚部轨迹清晰，可以靠脚部速度等信号半自动地拟合出相位。这个做法默认了一个条件——所有样本的周期节奏能被一条一维曲线解释。</p>
+
+        <h2>四足的四种步态：每种的相位错位都不一样</h2>
+
+        <p>四足动物的运动模式要丰富得多。论文第 4 节列出狗动捕数据里的四种主要步态：walk、pace、trot、canter。它们最本质的区别不是“腿抬多高”，而是 <strong>四条腿落脚时刻的相对顺序（footfall pattern）</strong>：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 900 340" role="img" aria-label="四种四足步态的落脚时序示意图：walk 四条腿依次错开约四分之一周期，pace 同侧双腿成对，trot 对角双腿成对，canter 为三步节奏的不对称步态">
+                <!-- 列标题 -->
+                <text x="200" y="36" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">Walk</text>
+                <text x="400" y="36" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">Pace</text>
+                <text x="600" y="36" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">Trot</text>
+                <text x="800" y="36" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">Canter</text>
+
+                <!-- 行标签 -->
+                <g fill="var(--text-strong)" font-size="14" text-anchor="end">
+                    <text x="76" y="90">LF 左前</text>
+                    <text x="76" y="140">RF 右前</text>
+                    <text x="76" y="190">LH 左后</text>
+                    <text x="76" y="240">RH 右后</text>
+                </g>
+
+                <!-- 行基线 -->
+                <g stroke="var(--border-soft)" stroke-width="1">
+                    <line x1="90" y1="95" x2="880" y2="95"/>
+                    <line x1="90" y1="145" x2="880" y2="145"/>
+                    <line x1="90" y1="195" x2="880" y2="195"/>
+                    <line x1="90" y1="245" x2="880" y2="245"/>
+                </g>
+
+                <!-- Walk：LF → RH → RF → LH -->
+                <g fill="var(--primary)" fill-opacity="0.55" stroke="var(--primary)" stroke-width="1">
+                    <rect x="130" y="84" width="77" height="22" rx="4"/>
+                    <rect x="172" y="134" width="77" height="22" rx="4"/>
+                    <rect x="193" y="184" width="77" height="22" rx="4"/>
+                    <rect x="151" y="234" width="77" height="22" rx="4"/>
+                </g>
+
+                <!-- Pace：左侧成对、右侧成对 -->
+                <g fill="var(--primary)" fill-opacity="0.55" stroke="var(--primary)" stroke-width="1">
+                    <rect x="330" y="84" width="77" height="22" rx="4"/>
+                    <rect x="400" y="134" width="70" height="22" rx="4"/>
+                    <rect x="330" y="184" width="77" height="22" rx="4"/>
+                    <rect x="400" y="234" width="70" height="22" rx="4"/>
+                </g>
+
+                <!-- Trot：对角成对 -->
+                <g fill="var(--primary)" fill-opacity="0.55" stroke="var(--primary)" stroke-width="1">
+                    <rect x="530" y="84" width="70" height="22" rx="4"/>
+                    <rect x="600" y="134" width="70" height="22" rx="4"/>
+                    <rect x="600" y="184" width="70" height="22" rx="4"/>
+                    <rect x="530" y="234" width="70" height="22" rx="4"/>
+                </g>
+
+                <!-- Canter：三步节奏，不对称 -->
+                <g fill="var(--primary)" fill-opacity="0.55" stroke="var(--primary)" stroke-width="1">
+                    <rect x="772" y="84" width="56" height="22" rx="4"/>
+                    <rect x="807" y="134" width="63" height="22" rx="4"/>
+                    <rect x="730" y="184" width="63" height="22" rx="4"/>
+                    <rect x="765" y="234" width="56" height="22" rx="4"/>
+                </g>
+
+                <!-- 周期方向 -->
+                <line x1="130" y1="292" x2="266" y2="292" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <polygon points="266,287 274,292 266,297" fill="var(--text-muted)"/>
+                <text x="200" y="318" text-anchor="middle" fill="var(--text-muted)" font-size="13">一个步态周期内的相位推进 →</text>
+            </svg>
+            <figcaption>四种步态的落脚时序（示意）：Walk 四拍依次错开，Pace 同侧成对，Trot 对角成对，Canter 为不对称三拍；横条表示该腿处于支撑相</figcaption>
+        </figure>
+
+        <p>从图里可以直接读出问题：</p>
+        <ul>
+            <li><strong>Walk</strong> 是四拍步态，四条腿的支撑相依次错开约四分之一周期，四条腿各有一个不同的相位偏移；</li>
+            <li><strong>Pace</strong> 是两拍步态，同侧两条腿（LF 与 LH、RF 与 RH）同步；</li>
+            <li><strong>Trot</strong> 也是两拍，但同步的是两条对角腿（LF 与 RH、RF 与 LH）；</li>
+            <li><strong>Canter</strong> 是三拍且左右不对称，四条腿的偏移量没有简单的对称关系。</li>
+        </ul>
+
+        <p>不存在一条一维相位曲线，能在同一时刻同时对齐四条腿的“抬腿—着地”节奏。更麻烦的是，论文第 4 节的数据里这些步态是<strong>连续切换</strong>的：如果只按某种步态给相位编号，换个步态编号就失效；如果想让一个相位函数覆盖所有模式，它在切换瞬间就会落到“半条腿在 walk、半条腿在 trot”的状态上。</p>
+
+        <div class="callout callout-warning">
+            <strong>论文原话的要点</strong>：把 PFNN 直接套到四足上并不直接成立，因为当步态在落脚方式差异很大的模式之间切换时（例如奔跑类步态），无法为四条腿定义一个统一的相位；而对带有复杂步态切换的非结构化四足动捕数据手工标注相位，在实践上也不可行。
+        </div>
+
+        <h2>第二个难题：标注成本</h2>
+
+        <p>即使有人愿意手工标注，代价也很大。PFNN 需要的不是“动作类别”这种粗标签，而是每一帧的<strong>连续相位值</strong>，并且要在 gait 切换处保持连贯。对于四足数据：</p>
+        <ul>
+            <li>步态类别（walk / pace / trot / canter）本身就要人工切分；</li>
+            <li>每个步态内部还要定义相位原点、周期长度，并在切换处做对齐；</li>
+            <li>30 分钟动捕、约 26.6 万帧，逐帧标注几乎不可行。</li>
+        </ul>
+
+        <p>所以 MANN 给自己定的目标很明确：<strong>训练时不给任何相位标签、也不给门控网络任何“哪个专家负责哪种步态”的监督信号</strong>，只给动作类别 one-hot（用来控制角色切换坐、站、跳等大模式）和输入输出状态本身。</p>
+
+        <h2>从学习角度看：这是一个多模态回归问题</h2>
+
+        <p>抛开步态术语，问题可以写成标准的时间序列回归：给定当前状态向量 <code>x<sub>t</sub></code>（历史状态 + 用户控制信号），预测下一帧状态 <code>y<sub>t</sub></code>。在四足数据上，这个回归是<strong>多模态</strong>的——同样的当前姿态，可能对应几种完全不同的后续：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    X["当前状态 x"] --> Y1["未来 A：walk 的下一拍"]
+    X --> Y2["未来 B：walk 的另一相位"]
+    X --> Y3["未来 C：切到 trot"]
+    X --> Y4["未来 D：起跳"]
+    Y1 --> M["单一网络 + MSE"]
+    Y2 --> M
+    Y3 --> M
+    Y4 --> M
+    M --> R["输出条件均值：姿态模糊、脚滑、肢体僵硬"]
+</pre>
+            <figcaption>多模态回归的困境：同一个输入对应多个合理未来，MSE 的最优解是它们的加权平均，平均出来的姿态在物理上不成立</figcaption>
+        </figure>
+
+        <p>单个网络用 MSE 训练时，最优输出是条件均值。不同相位的后续被平均掉，就会出现论文第 9 节反复提到的现象：动作发糊、高频细节消失、脚在地面上打滑（foot skating）、肢体显得僵硬。</p>
+
+        <h2>MANN 的解决思路：把“混合”变成可学习的</h2>
+
+        <p>PFNN 的解法是给网络一个相位输入，并把“不同相位的样本分开训练”。MANN 保留了“用多组权重覆盖多个模式”的思路，但把决定当前用哪组权重的方式换掉了：</p>
+
+        <div class="steps">
+            <div class="step">
+                <div class="step-number">1</div>
+                <div class="step-content"><strong>备好 K 套专家权重</strong>：主网络固定为三层结构，但保留 K 套完整的权重参数 <code>α<sub>1</sub> … α<sub>K</sub></code>，初值时它们没有分工，也没有标签告诉谁负责哪种步态。</div>
+            </div>
+            <div class="step">
+                <div class="step-number">2</div>
+                <div class="step-content"><strong>用一个小门控网络预测混合系数</strong>：门控网络 Ω 只看运动状态里和相位强相关的一小部分特征 <code>x̂</code>（脚部末端速度、当前动作变量、期望速度），输出 K 个和为 1 的系数 <code>ω<sub>1</sub> … ω<sub>K</sub></code>。</div>
+            </div>
+            <div class="step">
+                <div class="step-number">3</div>
+                <div class="step-content"><strong>加权出本次权重</strong>：<code>α = Σ ω<sub>i</sub> α<sub>i</sub></code>，再用 α 跑一次主网络得到预测。</div>
+            </div>
+            <div class="step">
+                <div class="step-number">4</div>
+                <div class="step-content"><strong>端到端训练</strong>：只对最终预测与真实下一帧的 MSE 求梯度，梯度同时流向主网络的专家权重和门控网络。专家的分工不是设计的，是训练里自己长出来的。</div>
+            </div>
+        </div>
+
+        <p>这个设计为什么能缓解多模态问题：门控网络可以把“脚正在以什么速度离地/落地”这类信息映射成不同的混合模式，于是不同相位、不同步态的样本会被导向不同的专家权重组合，而不再被同一个网络硬平均。论文第 9 节通过禁用单个专家权重的消融实验（第 06 章会详细看）证明，这种分工确实形成了。</p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>PFNN 依赖“单一全局相位对齐所有肢体”，双足成立，四足的四种步态落脚时序各不相同，单一相位无法对齐。</li>
+            <li>四足步态切换的数据量很大，逐帧人工标注相位不可行；MANN 的目标是训练全程不使用相位与步态标签。</li>
+            <li>四足运动预测是多模态回归，单一网络 + MSE 会输出条件均值，导致模糊、脚滑与僵硬。</li>
+            <li>MANN 用“门控网络预测混合系数 + K 套专家权重”替代人工相位，分工由端到端 MSE 自动涌现。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li>论文第 1 节（引言）与第 2.3 节（Mixture of Experts）——后者解释了为什么 MANN 是在权重层面混合，而不是在输出层面混合</li>
+                <li>论文第 9 节（Evaluation）——多模态问题在实验里具体表现成脚滑和腿部僵硬</li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="01-overview.html">← 上一章：MANN 在 AI4Animation 里的位置</a>
+            <a href="03-data-io.html">下一章：数据与输入输出 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -23,8 +23,8 @@
 <body>
 <nav class="chapter-nav">
     <a href="index.html">目录</a>
-    <a href="10-DeepPhase周期自编码器.html">← 上一章</a>
-    <a href="12-特征工程与数据管线.html">下一章 →</a>
+    <a href="11-DeepPhase周期自编码器.html">← 上一章</a>
+    <a href="13-特征工程与数据管线.html">下一章 →</a>
     <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
 </nav>
 <main>
@@ -33,7 +33,7 @@
 
 <h2>1. 一个圆不够，一个连续 z 也认不出原帧</h2>
 
-<p>第 10 章结束时，我们手里有一个圆。圆解决了标量相位在 $ t=0 $ 处的断裂，也通过 PAE 把「相位」和「姿态」解耦了。但圆的表达能力只有一个维度：它只能描述<strong>会重复的东西</strong>。挥手可以，翻滚不行；起步—奔跑—急停—转身这一串里，翻滚和急停是一次性事件，它们没有周期，也就没有角度可言。</p>
+<p>第 11 章结束时，我们手里有一个圆。圆解决了标量相位在 $ t=0 $ 处的断裂，也通过 PAE 把「相位」和「姿态」解耦了。但圆的表达能力只有一个维度：它只能描述<strong>会重复的东西</strong>。挥手可以，翻滚不行；起步—奔跑—急停—转身这一串里，翻滚和急停是一次性事件，它们没有周期，也就没有角度可言。</p>
 
 <p>更麻烦的是第二个问题：连续的潜向量 <code>z</code> 意味着解码出来的姿态永远是「插值出来的近似」。你没法回答「这段动画在数据库里的第几帧」，也就没法保证脚真正钉在地上。VAE 类方法一路走到这里，都会撞上这堵墙。</p>
 
@@ -224,7 +224,7 @@ def learn(self, input, output, update_statistics, detach_gradients=False):
     loss = prior_loss | sampler_loss
     return result, loss</code></pre>
 
-<p>先训 Prior（把真实特征量化到码本上），再拿 Prior 吐出的 logits 当 Sampler 的标签。也就是说 <strong>码本的坐标系是 Prior 定义、Sampler 服从</strong>。那个 <code>detach_gradients</code> 开关是关键：不 detach 时，Sampler 的梯度会一路回传去改 Prior 的编码器，码本布局本身也在动；detach 时码本布局冻结，Sampler 只做检索学习。两套语义差别很大，第 13 章讲训练循环时会再碰到。</p>
+<p>先训 Prior（把真实特征量化到码本上），再拿 Prior 吐出的 logits 当 Sampler 的标签。也就是说 <strong>码本的坐标系是 Prior 定义、Sampler 服从</strong>。那个 <code>detach_gradients</code> 开关是关键：不 detach 时，Sampler 的梯度会一路回传去改 Prior 的编码器，码本布局本身也在动；detach 时码本布局冻结，Sampler 只做检索学习。两套语义差别很大，第 14 章讲训练循环时会再碰到。</p>
 
 <table class="comparison">
 <caption>重写版 CodebookMatching.py 的类与职责（行号来自本次读取）</caption>
@@ -310,7 +310,7 @@ public int CodebookDim = 8;</code></pre>
 <figure class="diagram">
 <svg viewBox="0 0 900 250" role="img" aria-label="连续潜空间与离散码本对比">
 <rect x="20" y="20" width="410" height="200" rx="10" fill="var(--bg-muted)" stroke="var(--border)"/>
-<text x="225" y="44" text-anchor="middle" fill="var(--text-strong)" font-size="13">连续潜空间（第 9/10 章：相位、PAE 的 z）</text>
+<text x="225" y="44" text-anchor="middle" fill="var(--text-strong)" font-size="13">连续潜空间（第 9/11 章：相位、PAE 的 z）</text>
 <ellipse cx="150" cy="130" rx="70" ry="46" fill="none" stroke="var(--primary)" stroke-width="1.8"/>
 <circle cx="188" cy="112" r="5" fill="var(--danger)"/>
 <text x="200" y="108" fill="var(--text-muted)" font-size="10">解码结果不落在任何真实帧上</text>
@@ -509,7 +509,7 @@ else:
 
 <h3>7.1 历史窗口的来源</h3>
 
-<p>模型本身不管时序对齐，它只吃一个 <code>[B, input_dim]</code> 的特征向量；<strong>「过去」是被折叠进特征维度里的</strong>。提供窗口的是数据层：<code>ai4animation/Animation/TimeSeries.py</code> 和 <code>ai4animation/AI/DataSampler.py</code>（<code>ReadFuture</code> 一类跨帧读取在 <code>ai4animation/AI/ReadTensor.py</code> / <code>FeedTensor.py</code> 里配对使用）。这一层属于第 12 章的主题，本章只需要接受一个结论：</p>
+<p>模型本身不管时序对齐，它只吃一个 <code>[B, input_dim]</code> 的特征向量；<strong>「过去」是被折叠进特征维度里的</strong>。提供窗口的是数据层：<code>ai4animation/Animation/TimeSeries.py</code> 和 <code>ai4animation/AI/DataSampler.py</code>（<code>ReadFuture</code> 一类跨帧读取在 <code>ai4animation/AI/ReadTensor.py</code> / <code>FeedTensor.py</code> 里配对使用）。这一层属于第 13 章的主题，本章只需要接受一个结论：</p>
 
 <div class="sidebar-note">
 <h4>一句话记住分工</h4>
@@ -535,7 +535,7 @@ def decode(self, x):
 
 <p>一个码字被复制 <code>SequenceLength</code> 份，配上一条线性时间轴，交给 FiLM 调制解码器（构造处 <code>decoder=FiLMLinearBlock(...)</code>，<code>:277</code>；编码器是 <code>SpaceTimeBlock</code>，<code>:269</code>）。注意 <code>TimeStatistics</code> 在构造时就用 100 次 <code>Update(self.timing())</code> 预热（<code>:289-291</code>）——统计量是给时间轴用的，不是给特征用的。这类「先用已知分布把 RunningStatistics 喂饱」的写法，在跨端一致性上省了很多麻烦。</p>
 
-<p>这条路径的语义是「<strong>一段码字 = 一段动画，t = 这段动画播到几成</strong>」。它和第 10 章 PAE 的周期圆形式上很像（都是「一个离散身份 + 一个连续进度」），但语义相反：PAE 的圆是内生的、必须自监督学出来；这里的 <code>t</code> 是外加的、由数据管线的帧位置直接给出。</p>
+<p>这条路径的语义是「<strong>一段码字 = 一段动画，t = 这段动画播到几成</strong>」。它和第 11 章 PAE 的周期圆形式上很像（都是「一个离散身份 + 一个连续进度」），但语义相反：PAE 的圆是内生的、必须自监督学出来；这里的 <code>t</code> 是外加的、由数据管线的帧位置直接给出。</p>
 
 <h2>8. Unity 运行时：一帧里发生的顺序</h2>
 
@@ -625,7 +625,7 @@ if(DrawCodebook) {
 
 <div class="callout callout-danger">
 <h4>最容易死在跨端上的地方</h4>
-<p>运行时特征顺序写死在 C# 的 <code>input.Feed(...)</code> 调用序列里，训练侧特征顺序写死在 Python 数据管线里。两边<strong>没有任何共享 schema</strong>。少 feed 一个 <code>GetUp()</code>、或者把 <code>FeedXZ</code> 换成 <code>Feed</code>，网络不会报错——它只会把你的向量当成别的通道读，表现是角色漂步、转向抖、或整段动作退化成某一条固定片段。第 12 章会给出把这两侧对齐的校验办法。</p>
+<p>运行时特征顺序写死在 C# 的 <code>input.Feed(...)</code> 调用序列里，训练侧特征顺序写死在 Python 数据管线里。两边<strong>没有任何共享 schema</strong>。少 feed 一个 <code>GetUp()</code>、或者把 <code>FeedXZ</code> 换成 <code>Feed</code>，网络不会报错——它只会把你的向量当成别的通道读，表现是角色漂步、转向抖、或整段动作退化成某一条固定片段。第 13 章会给出把这两侧对齐的校验办法。</p>
 </div>
 
 <details>
@@ -652,17 +652,17 @@ def codebook_usage(prior, features, batch=256):
 
 <h2>9. 六代方法收束：潜表示是什么，怎么控制，怎么复现</h2>
 
-<p>到这里，从 PFNN 到码本匹配的六代方法都讲完了。把四条问题并成一张表，这张表是方法谱系部分的收束，也是第 15/16 章做技术选型时的唯一索引。</p>
+<p>到这里，从 PFNN 到码本匹配的六代方法都讲完了。把四条问题并成一张表，这张表是方法谱系部分的收束，也是第 16/17 章做技术选型时的唯一索引。</p>
 
 <table class="comparison">
 <caption>六代方法对照（潜表示 / 控制方式 / 原动作复现 / 典型失败模式）</caption>
 <thead><tr><th>代</th><th>潜表示</th><th>控制方式</th><th>能否精确复现原动画</th><th>主要失败模式</th></tr></thead>
 <tbody>
-<tr><td>PFNN（第 6 章）</td><td>无显式潜变量，直接输出关节旋转</td><td>速度/方向目标喂 MLP</td><td class="bad">否，纯生成</td><td>脚滑；数据分布外动作失真；无长期规划</td></tr>
+<tr><td>PFNN（第 6 章）</td><td>显式标量相位（半自动标注，不学习）</td><td>相位插值 4 组控制点权重 + 轨迹/步态输入</td><td class="bad">否，纯生成</td><td>脚滑；数据分布外动作失真；单一全局相位压不住多模式；无长期规划</td></tr>
 <tr><td>MANN（第 7 章）</td><td>latent <code>z</code> + LSTM 时序</td><td>风格向量 + 控制特征</td><td class="bad">否</td><td>记忆错帧、混合时抖动；风格漂移</td></tr>
 <tr><td>NSM（第 8 章）</td><td>连续状态向量（潜空间）</td><td>控制 + 外部 force 调制</td><td class="bad">否</td><td>难收敛；对力参数敏感；动作偏软</td></tr>
 <tr><td>局部相位 / LMP（第 9 章）</td><td>一组标量相位 + 混合权重</td><td>选择器网络挑专家</td><td>部分（专家=数据片段）</td><td>相位跨 0 断裂；专家数量与覆盖度权衡</td></tr>
-<tr><td>DeepPhase / PAE（第 10 章）</td><td>圆（相位角）+ 连续 <code>z</code></td><td>相位条件 + 局部姿态编码</td><td class="bad">否，解码是连续流形</td><td>只能表达周期；一次性事件无处安放；足部不钉地</td></tr>
+<tr><td>DeepPhase / PAE（第 11 章）</td><td>圆（相位角）+ 连续 <code>z</code></td><td>相位条件 + 局部姿态编码</td><td class="bad">否，解码是连续流形</td><td>只能表达周期；一次性事件无处安放；足部不钉地</td></tr>
 <tr><td class="good">Codebook Matching（本章）</td><td class="good">离散码字（<code>channels × classes</code>）+ 格内时间</td><td class="good">按「当前特征 + 未来意图」在码本上检索，可用噪声尺度调多样性</td><td class="good">是——码字即数据库片段，检索结果可回到真实帧</td><td class="bad">量化不可微；码字坍缩；切换处需混合窗口；跨端特征顺序耦合</td></tr>
 </tbody>
 </table>
@@ -684,7 +684,7 @@ def codebook_usage(prior, features, batch=256):
 <p><code>SequentialPrior.timing()</code> 用 <code>linspace(0, 1, SequenceLength)</code>（<code>:293-298</code>），端点正好落在 0 和 1；<code>TimeStatistics</code> 是用同一个函数预热的（<code>:290-291</code>），所以归一化范围匹配。但一旦你在运行时把 <code>t</code> 推到 1 之后（片段播完还没切换）、或者把不同 <code>SequenceLength</code> 的数据喂进同一个 <code>TimeStatistics</code>，归一化值会跑到统计范围之外，FiLM 调制直接失稳，表现为片段结尾鬼畜。</p>
 
 <h3>陷阱五：Unity 与 Python 两侧特征顺序不一致</h3>
-<p>见第 8.1 节的表格最后一行。C# 里 <code>Feed</code> 的调用顺序就是通道顺序，Python 里数据管线的拼装顺序也是通道顺序，两边没有共享定义。<code>FeedXZ</code> 与 <code>Feed</code> 混用（前者丢 Y、后者三维全喂）还会让某个向量的长度少一维，把后续所有通道整体错位。校验办法：导出一次 Unity 的实际输入张量、与 Python 同帧特征逐元素对比，这属于第 12 章的工程量。</p>
+<p>见第 8.1 节的表格最后一行。C# 里 <code>Feed</code> 的调用顺序就是通道顺序，Python 里数据管线的拼装顺序也是通道顺序，两边没有共享定义。<code>FeedXZ</code> 与 <code>Feed</code> 混用（前者丢 Y、后者三维全喂）还会让某个向量的长度少一维，把后续所有通道整体错位。校验办法：导出一次 Unity 的实际输入张量、与 Python 同帧特征逐元素对比，这属于第 13 章的工程量。</p>
 
 <h3>陷阱六：研究线数据管线与重写版模块的维度不一致</h3>
 <p>研究线的 <code>forward</code> 里目标码 logits 来自 <code>self.Encoder(torch.cat((t,x), dim=1))</code>（<code>Network.py:80</code>）——<strong>Prior 编码器同时看输出特征和输入特征</strong>，输入维度是 <code>output_dim + input_dim</code>。重写版的 <code>DensePrior</code> 只收 <code>feature_dim</code>（<code>:241</code>）。同一个 <code>encoder_dim</code> 配置在两处含义不同，直接把研究线的超参搬到重写版会形状报错或静默错位。研究线的预处理在 <code>Projects/CodebookMatching/DataProcessing.py</code>，重写版由 <code>ai4animation/Animation/Dataset.py</code> 加各 <code>Module</code> 承担，两套输出的维度并不自动对齐。</p>
@@ -694,16 +694,24 @@ def codebook_usage(prior, features, batch=256):
 <p>三个明确场景：一是你要的动作根本不在数据里（风格化、物理极端动作），离散检索无法插值到没见过的状态，第 8 章的连续潜空间更合适；二是动作库极小（几十段），码本会退化成硬编码的动画状态机，直接写状态机更好维护；三是你要求逐帧精确跟随外部动画（动捕回放、脚本动画），那属于混合而不是生成，用第 4 章的运行时插值。码本匹配最擅长的是中等到大规模数据库 + 需要实时控制 + 允许几帧承诺延迟。</p>
 </div>
 
-<h2>本章小结</h2>
+<h2>局限与代价</h2>
+        <ul>
+            <li><strong>码本类别数固定</strong>：数据里覆盖不足的动作会被量化到邻近码字，细节可能丢失；类别数、每组码数、码向量维度都要靠实验选。</li>
+            <li><strong>输出质量受全身覆盖约束</strong>：三点追踪只提供稀疏约束，没有被追踪信号覆盖的关节基本靠运动先验「猜」，遇到训练集没有的姿态或动作组合时误差会集中到这些关节。</li>
+            <li><strong>训练比普通回归复杂</strong>：Gumbel-Softmax 的温度调度、直通梯度、码本匹配损失与重建损失的权重都影响收敛，照搬网络结构但不调这些超参数很难复现。</li>
+            <li><strong>应用域偏向 VR 具身化身</strong>：它是为稀疏传感器到全身动作这一设定设计的，不是通用的 locomotion 或场景交互控制器；换角色、换骨架仍要做重定向与重新训练。</li>
+        </ul>
+
+        <h2>本章小结</h2>
 
 <ul>
-<li>码本匹配把「生成动作」重写为「在有限张表上检索 + 说明播到几成」，直接回应第 10 章圆的两个缺陷：表达不了一次性事件、无法精确复现原帧。</li>
+<li>码本匹配把「生成动作」重写为「在有限张表上检索 + 说明播到几成」，直接回应第 11 章圆的两个缺陷：表达不了一次性事件、无法精确复现原帧。</li>
 <li>重写版结构是 <code>Model(prior, sampler)</code>：<strong>Prior 用特征定义码本语义</strong>（<code>CodebookMatching.py:60</code>），<strong>Sampler 学习检索</strong>（<code>:131</code>），训练时 <code>Model.learn</code> 把 Prior 的 logits 当 Sampler 的标签（<code>:46-56</code>），并有 <code>detach_gradients</code> 决定码本布局是否随之漂移。</li>
 <li>码本是 <code>channels × classes</code> 的并联分类头（Unity 默认 128 × 8，<code>MotionController.cs:21-22</code>），不是向量字典；每通道独立 softmax，因而可逐通道加噪与混合。</li>
 <li>Sampler 的 Projector + Denoiser 两步是本代独有的结构：训练时按 <code>U</code> 把真码与模型自己的错误码线性混合当污染输入（<code>:211-218</code>），推理时迭代 <code>iterations</code> 次逐步去噪，中间结果通过 <code>results</code> 暴露给运行时打分。</li>
 <li>离散采样不可微由 Gumbel-softmax 绕开，但<strong>两侧做法不同</strong>：研究线是 one-hot 前向 + 直通梯度、温度写死 1.0、随机度由 <code>scale</code>/<code>knn</code> 逐样本控制（<code>Network.py:33-105</code>）；重写版 <code>CodebookLayer</code> 走 <code>Manifolds.Gumbel</code> 且 <code>hard</code> 从未打开（<code>Layers.py:137-142</code>），前向是软概率——这正是「训练收敛、运行时抖」的第一嫌疑人。</li>
 <li><code>CxM.py</code> 在 Python 侧是完整独立的模型文件（<code>Model:35</code>、<code>Prior:62</code>、<code>Sampler:133</code>、<code>VanillaPrior:194</code>、<code>MotionPrior:221</code>、<code>VanillaSampler:281</code>），差别在依赖注入与自带 PCA 诊断（<code>:11-14</code>）；研究线里没有 CxM 文件，其算法取舍请以代码为准。</li>
-<li>时序自回归靠 <code>SequentialPrior</code> 的 SpaceTime 编码 + FiLM 时间调制（<code>:257-307</code>）实现；历史窗口长度不在模型里，而在数据管线里（第 12 章）。</li>
+<li>时序自回归靠 <code>SequentialPrior</code> 的 SpaceTime 编码 + FiLM 时间调制（<code>:257-307</code>）实现；历史窗口长度不在模型里，而在数据管线里（第 13 章）。</li>
 <li>Unity 运行时三张 Sentis 网络、手写的特征 feed 顺序、可选的 <code>"K"</code> 噪声尺度输入批量出 <code>KNN</code> 条候选、二次曲线混合、按 <code>IKBlend</code> 加足手修正——Python 版里没有这些名字，跨端只能靠特征张量对齐。</li>
 <li>本章主线：潜空间离散化换来可检索、可复现、可控混合，代价是可微性与对数据分布的敏感。</li>
 </ul>
@@ -713,18 +721,18 @@ def codebook_usage(prior, features, batch=256):
 <p>Codebook Matching 原始论文（SIGGRAPH 2024，PyTorch 实现见本次引用的 <code>SIGGRAPH_2024/PyTorch/Models/CodebookMatching/Network.py</code>）；Gumbel-Sim 与 VQ-VAE 的直通估计（<code>ai4animation/AI/Library/Layers.py</code> 同一文件内另有一个使用 <code>z_q = z + (z_q - z).detach()</code> 与 commit/codebook 双损失的量化实现，见 <code>:229-233</code>，可与本章做法对照）；码本坍缩的常见缓解手段在 <code>Layers.py:250-258</code> 的随机重启分支里能看到一处实现痕迹。CxM 相关的可视化诊断在 <code>ai4animation/AI/Models/CxM.py:14-32</code>。</p>
 </div>
 
-<p>六代方法到这里讲完了，它们的共同前提是「有一批把特征拼好的数据」。但从第 8 节的陷阱五你能感觉到：真正把码本匹配跑到线上的难点，一大半在特征本身。下一章 <a href="12-特征工程与数据管线.html">特征工程与数据管线</a> 转向工程侧：运动学特征该怎么选、局部与全局怎么切、归一化统计量该怎么存，以及 Unity 与 Python 两侧的特征顺序如何做到可校验的一致。</p>
+<p>六代方法到这里讲完了，它们的共同前提是「有一批把特征拼好的数据」。但从第 8 节的陷阱五你能感觉到：真正把码本匹配跑到线上的难点，一大半在特征本身。下一章 <a href="13-特征工程与数据管线.html">特征工程与数据管线</a> 转向工程侧：运动学特征该怎么选、局部与全局怎么切、归一化统计量该怎么存，以及 Unity 与 Python 两侧的特征顺序如何做到可校验的一致。</p>
 
 <nav class="chapter-nav bottom">
     <a href="index.html">目录</a>
-    <a href="10-DeepPhase周期自编码器.html">上一章：DeepPhase 与周期自编码器</a>
-    <a href="12-特征工程与数据管线.html">下一章：特征工程与数据管线</a>
+    <a href="11-DeepPhase周期自编码器.html">上一章：DeepPhase 与周期自编码器</a>
+    <a href="13-特征工程与数据管线.html">下一章：特征工程与数据管线</a>
 </nav>
 
 </main>
 
 <footer class="chapter-footer">
-<p>第 11 章 · 码本匹配与离散潜空间 · 引证代码来自本地 AI4Animation 研究线与 Python 重写版仓库</p>
+<p>第 12 章 · 码本匹配与离散潜空间 · 引证代码来自本地 AI4Animation 研究线与 Python 重写版仓库</p>
 </footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>

@@ -23,8 +23,8 @@
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
-        <a href="12-特征工程与数据管线.html">← 上一章</a>
-        <a href="14-可微前向运动学与几何损失.html">下一章 →</a>
+        <a href="13-特征工程与数据管线.html">← 上一章</a>
+        <a href="15-可微前向运动学与几何损失.html">下一章 →</a>
         <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
@@ -107,7 +107,7 @@ def Training(self):
             </div>
             <div class="step">
                 <strong>batch 由采样器给</strong>
-                <p><code>SampleBatchesWithinMotions(epoch, EPOCH_COUNT)</code> 把「当前是第几个 epoch」传进去，第 12 章讲过它在不同阶段切换采样策略。</p>
+                <p><code>SampleBatchesWithinMotions(epoch, EPOCH_COUNT)</code> 把「当前是第几个 epoch」传进去，第 13 章讲过它在不同阶段切换采样策略。</p>
             </div>
             <div class="step">
                 <strong>前向 + 损失一次做完</strong>
@@ -316,7 +316,7 @@ def get_lr(self, t_cur):
             数据集里同时躺着走路、跑步、跌倒、idle 这些分布差异极大的片段。
             单调衰减到极小 lr 后，网络会锁死在早期学到的「主导动作」上；
             周期性把 lr 拉回 <code>1e-4</code>，等价于反复允许模型跳出当前盆地，
-            对离散码本分配（第 11 章）和相位通道分配（第 10 章）这类带组合搜索性质的目标尤其有用。
+            对离散码本分配（第 12 章）和相位通道分配（第 11 章）这类带组合搜索性质的目标尤其有用。
         </p>
 
         <div class="callout callout-danger">
@@ -577,7 +577,7 @@ class AdamOptimizer(optimizer.Optimizer):
         </p>
 
         <p>
-            动作数据侧的第 12 章讲过 <code>ai4animation\Animation\Motion.py</code> 会把统计量落盘
+            动作数据侧的第 13 章讲过 <code>ai4animation\Animation\Motion.py</code> 会把统计量落盘
             （<code>Motion.py:226</code> 是一次 <code>np.savez_compressed(...)</code>，
             <code>GuidanceModule.py:204</code> 同样写法）。
             原则只有一句：<strong>训练期算出来的统计量必须和权重一起成为产物，推理期只读。</strong>
@@ -692,8 +692,8 @@ loss_history.Add(loss)</code></pre>
         </p>
 
         <div class="steps">
-            <div class="step"><strong>训练损失一路降但角色不自然：先查脚滑</strong><p>把 <code>Editor</code> 拖到一段走路动作上逐帧步进，观察支撑脚在世界系里是否钉住。脚滑通常对应 contact / 几何类损失项权重过小或根本没进字典（第 14 章会把它接成可微 FK 损失）。</p></div>
-            <div class="step"><strong>相位与姿态脱节</strong><p>第 09/10 章的相位周期和姿态波形应该同频。若姿态明显「比相位慢半拍」，先检查输出统计量是不是在错误的 batch 上被更新过。</p></div>
+            <div class="step"><strong>训练损失一路降但角色不自然：先查脚滑</strong><p>把 <code>Editor</code> 拖到一段走路动作上逐帧步进，观察支撑脚在世界系里是否钉住。脚滑通常对应 contact / 几何类损失项权重过小或根本没进字典（第 15 章会把它接成可微 FK 损失）。</p></div>
+            <div class="step"><strong>相位与姿态脱节</strong><p>第 09/11 章的相位周期和姿态波形应该同频。若姿态明显「比相位慢半拍」，先检查输出统计量是不是在错误的 batch 上被更新过。</p></div>
             <div class="step"><strong>根轨迹漂移</strong><p>让角色原地待机 20 秒，看它是否缓慢滑走。漂移多半来自 root 位移项与 pose 项的尺度失衡：大尺度项赢了，小尺度项被放弃。</p></div>
             <div class="step"><strong>镜像/对称性塌陷</strong><p>构造数据集时挂了 <code>MirrorModule</code>（Program.py:61-63），训练侧也用了 <code>Tensor.RandomBool()</code> 随机镜像（:134）。如果模型只会向左转，说明镜像分支没进入实际采样窗口。</p></div>
             <div class="step"><strong>重启前后对比</strong><p><code>verbose=True</code> 会打印 <code>"Restart 2 at epoch 30"</code>。把这条日志的时刻标到 LossHistory 图上：重启瞬间损失通常反弹后再下降；从不反弹说明 lr 峰值实际没打回去。</p></div>
@@ -866,8 +866,8 @@ for epoch in range(70):
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="12-特征工程与数据管线.html">← 上一章：特征工程与数据管线</a>
-            <a href="14-可微前向运动学与几何损失.html">下一章：可微前向运动学与几何损失 →</a>
+            <a href="13-特征工程与数据管线.html">← 上一章：特征工程与数据管线</a>
+            <a href="15-可微前向运动学与几何损失.html">下一章：可微前向运动学与几何损失 →</a>
         </nav>
     </footer>
 

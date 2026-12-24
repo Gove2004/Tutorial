@@ -8,6 +8,13 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/theme-tech.css">
+    <style>
+        .guide-outline { table-layout: fixed; }
+        .table-scroll { overflow-x: auto; }
+        @media (max-width: 700px) {
+            .guide-outline { display: table; table-layout: fixed; min-width: 720px; overflow-x: visible; }
+        }
+    </style>
     <script>
         (function () {
             try {
@@ -34,8 +41,10 @@
         <p class="intro">
             PFNN（Phase-Functioned Neural Networks，相位函数神经网络，SIGGRAPH 2017）解决的不是「网络不够大」，
             而是一个更根本的问题：同一个控制信号往往对应多个都正确的姿态，回归网络在它们之间取了平均值。
-            本章沿这条线读透 <code>SIGGRAPH_2017/TensorFlow/PFNN/</code> 的实现——三次插值怎么调制权重、
-            304 个 <code>.bin</code> 文件怎么来的、运行时为什么不用现场插值——并交代清楚它在 Python 重写版里留下了什么。
+            本章分两层：前九节先把问题、公式和 <code>SIGGRAPH_2017/TensorFlow/PFNN/</code> 的实现拆开——
+            四个控制点怎么调制权重、304 个 <code>.bin</code> 文件怎么来的、运行时为什么不用现场插值，
+            以及它在 Python 重写版里留下了什么；第十节再按<a href="https://theorangeduck.com/media/uploads/other_stuff/phasefunction.pdf" target="_blank" rel="noopener">论文原文</a>的章节做一份详细导读，
+            标出 13 页里真正决定方法的公式、数字与对照实验。
         </p>
 
         <h2 id="problem">一、问题：同一个输入，两个都算对的答案</h2>
@@ -87,44 +96,71 @@
                 只能靠给输入补信息来解决，跟学习率无关。</p>
         </div>
 
-        <h2 id="answer">二、PFNN 的答案：给网络一个周期信号</h2>
+        <h2 id="answer">二、PFNN 的答案：让相位函数生成权重</h2>
 
         <p>
             补齐信息最直接的办法，是把「现在处于步态周期的哪个位置」告诉网络。这个量就是相位
-            （phase，周期内的归一化位置，记作 φ ∈ [0,1)）。它不是新自由度——它标记的是数据本身已经具备的结构：
-            走、跑、跳跃都在重复，重复就有周期，周期就有相位。
+            （phase，周期内的归一化位置）。它不是新自由度——它标记的是数据本身已经具备的结构：
+            走、跑、跳跃都在重复，重复就有周期，周期就有相位。先对齐记号：论文把相位记作
+            <code>p ∈ [0, 2π)</code>，仓库把同一件事归一化成 <code>φ = p / 2π ∈ [0, 1)</code>，
+            后面两种写法会交替出现。
         </p>
 
         <div class="definition">
-            <h4>PFNN 的形式化定义（论文版）</h4>
+            <h4>PFNN 的形式化定义（论文 §5.1–§5.2，Eq.5–7）</h4>
             <p>
-                给定周期相位 φ ∈ [0,1) 与 K 个控制点（control point），第 i 个相位函数取
-                <code>p_i(φ) = 0.5 · cos(4π · i · φ) + 0.5</code>（i = 1..K），值域 [0,1]。
-                网络第 l 层的权重与偏置不再是常数，而是由这组权重回原始参数上「加权取出」：
-                <code>W_l(φ) = Σ_i p_i(φ) · α_l^i</code>，输出为
-                <code>f(x) = W_d(φ) · ⋯ · W_1(φ) · x</code>。
+                网络本身是一个三层 MLP：
+                <code>Φ(x; α) = W₂ · ELU(W₁ · ELU(W₀ · x + b₀) + b₁) + b₂</code>，
+                其中两个隐层宽度 <code>h = 512</code>，激活函数是
+                <code>ELU(x) = max(x, 0) + exp(min(x, 0)) − 1</code>。
+                与普通 MLP 的唯一区别是参数 <code>α</code> 不是常数，而是相位 <code>p</code> 的函数：
+                <code>α = Θ(p; β)</code>。论文把 <code>Θ</code> 取成四个控制点的循环三次 Catmull-Rom 样条：
             </p>
             <p>
-                一句话：<strong>PFNN 不是「一个网络」，而是「一族按相位插值的局部专家」</strong>
-                （local experts，局部专家；d 为层数）。φ 每变一点，网络参数就平滑地换一套，
-                并且 W_l(φ) 在 φ 上无穷次可微（infinitely differentiable，无限可微）——这正是它比「切换状态机」优雅的地方：
-                状态机在切换帧上有一阶不连续，梯度在那里不存在，而 PFNN 的过渡本身就是函数的一部分，可以求导、可以微分优化。
+                <code>Θ(p; β) = α_{k₁}</code><br>
+                <code>+ w(½α_{k₂} − ½α_{k₀})</code><br>
+                <code>+ w²(α_{k₀} − 5/2·α_{k₁} + 2α_{k₂} − ½α_{k₃})</code><br>
+                <code>+ w³(3/2·α_{k₁} − 3/2·α_{k₂} + ½α_{k₃} − ½α_{k₀})</code>，
+            </p>
+            <p>
+                其中 <code>w = (4p / 2π) mod 1</code>，
+                <code>k_n = (⌊4p / 2π⌋ + n − 1) mod 4</code>，
+                每个控制点 <code>α_k</code> 都是一整套网络权重与偏置
+                <code>{W₀, W₁, W₂, b₀, b₁, b₂}</code>。
+                论文 §5.2 明确写的是 <strong>cubic Catmull-Rom spline</strong>；四个控制点是实验里够用的配置
+                （原文：a cyclic spline of only four control points was enough），不是余弦基，也不是高斯过程。
+            </p>
+            <p>
+                一句话：<strong>PFNN 不是「一个网络」，而是「一族按相位插值的局部专家」</strong>。
+                四个控制点在高维权重空间里定义了一条闭合曲线，相位 <code>p</code> 是这条曲线的参数；
+                曲线上每一点是一套完整权重，而不是某一层输出的混合。
+                Catmull-Rom 是分段三次多项式，在控制点处一阶导数连续（C¹），
+                不像硬切换的状态机在边界跳变；因此它可以按相位求导，也可以沿相位反向传播。
             </p>
         </div>
 
         <p>
             为什么这样就消掉了均值坍缩？因为歧义的源头是「x 不足以区分两个分支」，
-            把 f 的自变量从 x 扩成 (x, φ) 之后，两个分支各自的样本聚到了不同的 φ 区间，
-            条件均值在每个区间内部只有一个峰，网络不再需要平均。PFNN 的巧妙之处在于它没有把 φ 当成普通输入通道拼在 x 后面，
-            而是让 φ 去调制<strong>权重</strong>：共享的网络结构、随周期流动的少量参数变化，参数增量只有 K 倍，
-            而不是把整条网络复制 K 份。
+            把 f 的自变量从 x 扩成 (x, p) 之后，两个分支各自的样本聚到了不同的相位区间，
+            条件均值在每个区间内部只有一个峰，网络不再需要平均。PFNN 的巧妙之处在于它没有把 p 当成普通输入通道拼在 x 后面，
+            而是让 p 去调制<strong>每一层的权重</strong>：共享的网络结构、随周期流动的少量参数变化，参数增量只有 4 倍，
+            而不是把整条网络复制 50 份。
         </p>
 
-        <h2 id="impl">三、仓库实现：不是余弦基，而是 4 个控制点的三次插值</h2>
+        <div class="callout callout-info">
+            <p><strong>为什么不是把相位当额外输入？</strong> 论文 §8 做过直接对照：同样容量的普通 MLP，
+                把相位拼进输入后，训练完的输出对相位敏感度 <code>‖δy/δp‖</code> 只有约 <code>0.001</code>；
+                PFNN 因为相位同时改变所有层权重，同一指标约 <code>0.05</code>，差约 50 倍。
+                论文还指出 dropout 会随机把相位输入置零，网络因此更容易学会忽略它。
+                这说明「信息在场」不等于「优化时会被使用」——这正是 PFNN 用结构强制相位参与的原因。</p>
+        </div>
+
+        <h2 id="impl">三、代码对照：<code>PFNNParameter</code> 里的 Eq.7</h2>
 
         <p>
-            论文用余弦基；<code>SIGGRAPH_2017</code> 的代码用的是另一条等价思路——把 φ 轴切成 <code>nslices = 4</code> 段，
-            落在哪一段就取那一段附近的 4 个控制点，用 Catmull-Rom 三次多项式插值出这一时刻的权重。
+            论文 §5.2 和仓库实现是同一条路线：四个控制点的循环 Catmull-Rom。差别只在相位记法——
+            论文用 <code>p ∈ [0, 2π)</code>，代码用归一化 <code>φ ∈ [0, 1)</code>，
+            所以代码里的 <code>pscale = nslices * phase</code> 对应论文的 <code>4p / 2π</code>。
             读一下核心类，它的构造函数就把两件事说全了。
         </p>
 
@@ -183,7 +219,7 @@ def cotrol(self, flag):
 
         <p>
             方法名 <code>cotrol</code> 是原仓库里的拼写（少了一个 t，且用了 <code>conrol</code> 形变体），别当 typo 去「修正」它，
-            第 12 章的特征导出脚本对这个名字是有依赖的。<code>embedding_lookup</code> 按批次里每条样本各自的段号取参数，
+            第 13 章的特征导出脚本对这个名字是有依赖的。<code>embedding_lookup</code> 按批次里每条样本各自的段号取参数，
             所以同一个 batch 内不同样本可以使用不同的 φ——这是后面自回归采样能成立的前提。
         </p>
 
@@ -199,9 +235,25 @@ def cubic(y0, y1, y2, y3, mu):
             这就是标准的 Catmull-Rom 三次插值（uniform cardinal spline，均匀基数样条），和你在第 03 章读到的
             <code>Interpolate</code> 系列是同一族多项式：在 μ=0 处精确取 <code>y1</code>、在 μ=1 处精确取 <code>y2</code>，
             一阶导数由 <code>y0</code>、<code>y3</code> 两个「邻接控制点」决定。换句话说，
-            <strong>PFNN 的相位基函数是分段三次多项式，支撑区间只有相邻两段</strong>——
-            每个 φ 只受 4 个控制点影响，而不是论文余弦式里那样全部 K 项都非零。
+            <strong>PFNN 的相位基函数是分段三次多项式，每个 φ 只受 4 个控制点影响</strong>，
+            不像全局余弦基那样所有控制点都参与。
         </p>
+
+        <p>把论文 Eq.7 和这段代码逐项对齐，可以看到除了一圈常数换算外没有第二种配方：</p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>论文 §5.2</th><th>仓库代码</th><th>含义</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>β = {α₀, α₁, α₂, α₃}</code></td><td><code>alpha</code> 形状 <code>(4, out, in)</code></td><td>4 套完整权重；偏置同理存在 <code>beta</code></td></tr>
+                <tr><td><code>p ∈ [0, 2π)</code></td><td><code>phase ∈ [0, 1)</code></td><td>代码里的 <code>φ = p / 2π</code></td></tr>
+                <tr><td><code>w = (4p / 2π) mod 1</code></td><td><code>pamount = (4·phase) % 1</code></td><td>当前段内的插值参数 μ</td></tr>
+                <tr><td><code>k_n = (⌊4p / 2π⌋ + n − 1) mod 4</code></td><td><code>pindex_0..3</code></td><td>取模环绕的四个控制点下标</td></tr>
+                <tr><td><code>Θ(p; β)</code></td><td><code>cubic(y0, y1, y2, y3, mu)</code></td><td>把 <code>α_{k0..k3}</code> 按三次式插值</td></tr>
+                <tr><td><code>α = Θ(p; β)</code></td><td><code>self.weight</code> / <code>self.bias</code></td><td>插值后真正参与矩阵乘的权重与偏置</td></tr>
+            </tbody>
+        </table>
 
         <figure class="diagram">
             <svg viewBox="0 0 760 300" role="img" aria-label="四个相位控制点的三次插值基函数">
@@ -235,9 +287,9 @@ def cubic(y0, y1, y2, y3, mu):
                 <text x="680" y="284" font-size="12" text-anchor="middle" fill="var(--text-muted)">1</text>
                 <text x="380" y="16" font-size="13" text-anchor="middle" fill="var(--text-strong)">四条相位控制函数曲线：横轴 φ，纵轴该控制点对权重的贡献</text>
             </svg>
-            <figcaption>本章最重要的一张图。四条曲线是同一个 bump 沿 φ 平移 1/4 得到的（分别对应 pindex 为 0/1/2/3 时的贡献）。
-                三个要点：（1）每个峰只在相邻两段内非零，其余地方是小幅负瓣（Catmull-Rom 的过冲），所以「同一时刻总有若干专家在主导」；
-                （2）峰与峰首尾相接、处处平滑，交接不产生跳变；（3）曲线在 φ=0 处与 φ=1 处的取值和斜率一致——取模环绕保证了闭合。
+            <figcaption>本章最重要的一张图。四条曲线是同一个 cardinal 基沿 φ 平移 1/4 得到的（对应 K=4 时四个控制点对插值结果的贡献）。
+                三个要点：（1）每个基函数只在相邻两段内非零，其余地方是小幅负瓣（Catmull-Rom 的过冲），所以任意时刻都是相邻控制点在主导；
+                （2）峰与峰首尾相接、一阶导数连续，交接不产生跳变；（3）曲线在 φ=0 处与 φ=1 处的取值和斜率一致——取模环绕保证了闭合。
                 如果实现里忘了取模、或者基函数写成非周期的高斯，接缝处就会出现本章陷阱一节所说的「每周期抖一下」。</figcaption>
         </figure>
 
@@ -263,7 +315,7 @@ def get_NNweight(self, controlweights, batch_size):
         <div class="callout callout-info">
             <p>读源码时的命名提醒：<code>nslices</code>、<code>control_num</code>、注释里的 <code>4 control points</code> 是同一个量 K；
                 <code>alpha</code>/<code>beta</code> 是「每个控制点一套权重/偏置」的原始参数，<code>weight</code>/<code>bias</code>
-                才是插值后真正参与矩阵乘的那一套。第 10 章的 DeepPhase 会把这些名字全部换掉。</p>
+                才是插值后真正参与矩阵乘的那一套。第 11 章的 DeepPhase 会把这些名字全部换掉。</p>
         </div>
 
         <h2 id="train">四、训练侧：数据布局、归一化，与 304 个权重文件</h2>
@@ -295,7 +347,25 @@ Xdim  = X.shape[1]
 Ydim = Y.shape[1]
 samples = X.shape[0]</code></pre>
 
-        <p>于是喂给网络的东西分两类：前面 <code>Xdim-1</code> 列是归一化后的控制信号，最后 1 列是 [0,1) 的裸相位。</p>
+        <p>于是喂给网络的东西分两类：前面 <code>Xdim-1</code> 列是归一化后的控制信号，最后 1 列是 <code>[0,1)</code> 的裸相位。</p>
+
+        <p>
+            论文 §5.3 还给了两个脚本里不容易直接看出的训练细节。第一，归一化之后还有逐维缩放权重
+            <code>xw</code>/<code>yw</code>：论文把关节相关的输入整体乘 <code>0.1</code>，刻意压低它们在回归里的影响，
+            让轨迹输入占更大权重，角色响应更灵敏；二进制步态变量按普通方式归一化，没有特殊处理。
+            第二，损失是均方误差加 L1 正则：
+            <code>Cost = MSE(Y, Φ(X; Θ(P; β))) + γ|β|</code>，其中 <code>γ = 0.01</code>；
+            训练用 Adam、dropout 保留率 <code>0.7</code>、minibatch <code>32</code>、20 个 epoch，
+            论文报告约 30 小时（GTX 660）。论文 §4.2–§5.3 交代的数据规模是：约 1 小时、60 fps、1.5 GB 原始动捕，
+            经地形拟合并扩增后约 400 万个数据点。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>论文与仓库的框架差异。</strong>论文 §5.3 写的是 Theano 实现、GTX 660 上约 30 小时；
+                公开仓库对应的是 TensorFlow 1.x（<code>PFNN/main.py</code> 等），并保留了
+                <code>trained_Adam/</code> 与 <code>trained_Original/</code> 两套结果。读的时候不要把
+                「Theano」当成公式的一部分：需要对齐的是网络结构、相位函数与数据布局，而不是框架 API。</p>
+        </div>
 
         <pre><code class="language-python"># 文件：SIGGRAPH_2017/TensorFlow/PFNN/main.py（第 56-60 行）
 nslices = 4                             # number of control points in phase function
@@ -319,7 +389,7 @@ P2 = PFNNParameter((nslices, Ydim, 512), rng, phase, 'wb2')</code></pre>
         </table>
 
         <p>
-            <code>Xdim</code> 与 <code>Ydim</code> 由导出模块的角色骨架和特征配置决定（第 12 章给出逐列构成），
+            <code>Xdim</code> 与 <code>Ydim</code> 由导出模块的角色骨架和特征配置决定（第 13 章给出逐列构成），
             所以这里只写符号、不写死数字——第 01 章的教训同样适用：任何把维度当常量的代码都会在换角色时炸。
         </p>
 
@@ -373,20 +443,58 @@ def save_network(alpha, beta, num_points, filename):
         <h2 id="io">五、输入输出到底是什么</h2>
 
         <p>
-            2017 这一代的特征导出模块只有三个文件，路径
-            <code>SIGGRAPH_2017/Unity/Assets/Scripts/DataProcessing/Modules/</code>：
-            <code>TrajectoryModule.cs</code>（轨迹）、<code>StyleModule.cs</code>（风格）、<code>PhaseModule.cs</code>（相位）。
-            后面几代才扩成第 12 章里那一大串 <code>ActorSequenceModule</code> / <code>ContactModule</code> / <code>CenterOfGravityModule</code>。
-            所以 2017 的控制信号 <code>Xdim-1</code> 列大致就是「转向 + 速度 + 根位移增量 + 风格强度」这类量纲统一的小向量，
-            最后一列是 φ。
+            论文 §4.3 的输入不是一个「转向 + 速度」的小向量，而是把过去/未来轨迹、步态语义与上一帧全身状态拼在一起的大向量。
+            先把记号对齐：<code>t = 12</code> 是沿时间轴每 10 帧采一个点得到的采样帧数（论文：覆盖过去 1.0 s、未来 0.9 s），
+            <code>j = 31</code> 是关节数（30 个旋转关节加 1 个根）。按这个口径，输入 <code>x</code> 的构成为：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>输入分量</th><th>含义</th><th>维数（t=12, j=31）</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>tp_i</code></td><td>相对当前根的 2D 轨迹位置（t 个采样）</td><td><code>2t = 24</code></td></tr>
+                <tr><td><code>td_i</code></td><td>相对当前根的 2D 轨迹方向</td><td><code>2t = 24</code></td></tr>
+                <tr><td><code>th_i</code></td><td>轨迹中心与左右各 25 cm 三个点的高度（相对当前根）</td><td><code>3t = 36</code></td></tr>
+                <tr><td><code>tg_i</code></td><td>5 维步态/语义二进制：站、走、慢跑、跳、蹲（蹲也编码天花板高度）</td><td><code>5t = 60</code></td></tr>
+                <tr><td><code>jp_{i−1}</code></td><td>上一帧局部关节位置</td><td><code>3j = 93</code></td></tr>
+                <tr><td><code>jv_{i−1}</code></td><td>上一帧局部关节速度</td><td><code>3j = 93</code></td></tr>
+                <tr><td class="good">合计</td><td colspan="2">网络输入 <code>x</code>（相位 <code>p</code> 不进这个向量）约 <code>330</code> 维</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            输出 <code>y</code> 同样不是只有关节旋转：它要给出下一帧轨迹、当前姿态、根速度、相位增量和接触标签，
+            供运行时闭环使用：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>输出分量</th><th>含义</th><th>维数（t=12, j=31）</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>tp_{i+1}</code>, <code>td_{i+1}</code></td><td>下一帧轨迹位置与方向</td><td><code>2t + 2t = 48</code></td></tr>
+                <tr><td><code>jp_i</code>, <code>jv_i</code></td><td>当前帧局部关节位置与速度</td><td><code>3j × 2 = 186</code></td></tr>
+                <tr><td><code>ja_i</code></td><td>局部关节角（论文用指数映射）</td><td><code>3j = 93</code></td></tr>
+                <tr><td><code>rx_i</code>, <code>rz_i</code>, <code>ra_i</code></td><td>根节点局部平移 x/z 速度与绕上轴的角速度</td><td><code>3</code></td></tr>
+                <tr><td><code>p_i</code></td><td>相位增量</td><td><code>1</code></td></tr>
+                <tr><td><code>c_i</code></td><td>四个脚接触标签（左右脚跟、脚尖）</td><td><code>4</code></td></tr>
+                <tr><td class="good">合计</td><td colspan="2">网络输出 <code>y</code> 约 <code>335</code> 维</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            这张表解释了为什么维度不能写成常量：<code>t</code>、<code>j</code> 和语义维度一变，<code>Xdim</code>/<code>Ydim</code> 就变。
+            2017 侧的 <code>TrajectoryModule.cs</code>、<code>StyleModule.cs</code>、<code>PhaseModule.cs</code> 分别产生轨迹/高度、风格/步态与相位，
+            导出脚本再把这些列写成 <code>Input.txt</code>/<code>Output.txt</code>，具体列序由模块配置决定；相位不进 <code>x</code>，它单独作为 Θ 的自变量。
+            代码里 <code>X</code> 的最后一列是相位，<code>main.py</code> 先把它抽出来再归一化其余列，正好对应这个分工。
         </p>
 
         <p>
-            输出 <code>Y</code> 的列是<strong>局部关节旋转 + 根位移</strong>，不是世界矩阵。回到第 02 章的约定：
-            数据集里存的是世界空间 <code>[F, J, 4, 4]</code>，而网络学的是「相对父关节」的表示；
-            第 03 章则给出了角度制与 <code>Rotation.Euler</code> 的序列化方式。
-            预测姿态要经 <code>ForwardKinematics</code>（前向运动学，FK）逐层乘下去，才变回可写的骨骼变换。
-            这条「网络输出 → 局部旋转 → FK → 世界矩阵」的路径在第 05 章已经打通，PFNN 只是往里面塞了第一个神经网络。
+            输出里既有局部姿态（<code>jp</code>/<code>jv</code>/<code>ja</code>），也有根速度、相位增量、下一帧轨迹和接触标签；
+            姿态部分要经第 05 章的 <code>ForwardKinematics</code>（前向运动学，FK）逐层乘下去，才变回第 02 章约定的世界矩阵
+            <code>[F, J, 4, 4]</code>。这条「网络输出 → 局部旋转 → FK → 世界矩阵」的路径在第 05 章已经打通，
+            PFNN 只是往里面塞了第一个神经网络。读 <code>Output.txt</code> 时按导出模块的列名走，别按论文小表里的相对顺序硬编码。
         </p>
 
         <pre><code class="language-csharp">// 文件：SIGGRAPH_2017/Unity/Assets/Scripts/DataProcessing/Modules/PhaseModule.cs（第 9-14、25-29、58-60 行，节选）
@@ -406,11 +514,11 @@ public float GetPhase(Frame frame, bool mirrored) {
 
         <p>
             这段透露了三件在 2017 代码里被反复依赖的事：
-            （1）相位由关节速度参与计算，<code>MaximumVelocity</code> 与 <code>VelocityThreshold</code> 用来定标和判静止——
-            静止时没有周期可言，相位必须被冻结；
+            （1）相位由脚跟/脚尖速度参与计算，<code>MaximumVelocity</code> 与 <code>VelocityThreshold</code> 负责限幅和低速判定；
+            论文 §4.1 对站立段没有把相位冻死，而是给约 0.25 s 的最小周期让相位继续循环，否则从静止起步时无法决定先迈哪只脚；
             （2）每个变量（每条腿）可以选择是否参与相位，<code>Variables[]</code> 就是那个勾选项；
             （3）镜像（mirror，左右翻转）有独立的一份相位函数，因此「左脚在前」与「右脚在前」在数据里是同一条流形的两侧，
-            而不是两个类别。这正是 PFNN 能靠单个标量 φ 消歧的根本原因：
+            而不是两个类别。这正是 PFNN 能靠单个标量消歧的根本原因：
             <strong>歧义的维度恰好就是周期本身。</strong>
         </p>
 
@@ -420,7 +528,18 @@ public float GetPhase(Frame frame, bool mirrored) {
                 相位空间需要更高维，这就是第 09、10 章存在的全部理由。</p>
         </div>
 
-        <h2 id="runtime">六、运行时：把三次插值提前算完</h2>
+        <h2 id="runtime">六、运行时：相位推进、轨迹混合与预计算</h2>
+
+        <p>
+            论文 §6 的运行时循环可以拆成四件事：
+            <strong>相位推进</strong>——网络输出相位增量 <code>p_i</code>，控制器累加后对 <code>2π</code> 取模；
+            <strong>自回归状态</strong>——上一帧的关节位置/速度 <code>jp_{i−1}</code>、<code>jv_{i−1}</code> 来自网络上一帧的输出；
+            <strong>未来轨迹混合</strong>——把摇杆给出的期望速度/朝向与上一帧网络预测按 Eq.9 混合，论文取
+            <code>τ_v = 0.5</code>（更信网络预测的速度）、<code>τ_d = 2.0</code>（更信摇杆的朝向），
+            再把轨迹投影到场景几何上取高度；
+            <strong>后处理</strong>——用预测的 <code>jp</code>/<code>ja</code> 还原关节变换，用接触标签 <code>c_i</code> 做两关节 IK 压低脚滑，
+            根节点按 <code>rx</code>/<code>rz</code>/<code>ra</code> 更新。
+        </p>
 
         <p>
             训练时的 <code>PFNNParameter</code> 每个 batch 都要做取模、查表、算 μ³，推理时这套动作完全没必要。
@@ -468,13 +587,31 @@ public float GetPhase(Frame frame, bool mirrored) {
                 <text x="343" y="126" font-size="12" text-anchor="middle" fill="var(--danger)">当前 φ → 切片号</text>
             </svg>
             <figcaption>量化步长 1/50 = 0.02。因为相位基函数是三次多项式、且预计算就是在真实 φ 网格上求值，
-                切片量化带来的参数偏差远小于权重自身的尺度；代价是权重体积从 3 组 alpha 膨胀为 300 个文件——
-                这是那个年代「离线换实时」的典型取舍。</figcaption>
+                切片量化带来的参数偏差远小于权重自身的尺度；代价是权重从 3 层 × 4 个控制点的 <code>alpha</code>/<code>beta</code>
+                膨胀为 3 层 × 50 切片 × (W+b) = 300 个文件，约 12.5 倍——这是那个年代「离线换实时」的典型取舍。</figcaption>
         </figure>
+
+        <p>论文 Table 1 把三种运行时策略的代价写得很清楚（Intel i7-6700 单线程 CPU）：</p>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>策略</th><th>运行时</th><th>内存</th><th>做法</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>完整三次样条（cubic）</td><td>0.0018 s</td><td>10 MB</td><td>每帧现场算 Eq.7</td></tr>
+                <tr><td>分段线性（linear）</td><td>0.0014 s</td><td>25 MB</td><td>预存 10 个采样点，运行时线性插值</td></tr>
+                <tr><td class="good">常量近似（constant）</td><td>0.0008 s</td><td>125 MB</td><td>预存 50 个采样点，取最近的一个</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            论文 Results 里的所有结果都用常量近似；仓库的 <code>save_network</code> 导出的正是 50 切片版本。
+            这也解释了「为什么导出 50 个切片，而不是只保存 4 个控制点」：4 个控制点是训练参数，50 个切片是运行时缓存，
+            用约 12.5 倍权重体积换掉每帧的样条计算。</p>
 
         <p>
             2017 的 <code>Controller.cs</code> 共 232 行，负责的是网络之外的那半件事：把玩家输入与风格权重整形后交给网络。
-            下面只列本章关心的签名（摘自该文件的公开成员，具体循环留给第 15 章）：
+            下面只列本章关心的签名（摘自该文件的公开成员，具体循环留给第 16 章）：
         </p>
 
         <pre><code class="language-csharp">// 文件：SIGGRAPH_2017/Unity/Assets/Scripts/Animation/Controller.cs（第 53、64、84、107-108、151 行，签名摘录）
@@ -491,30 +628,32 @@ public void SetKeyCount(int count) { ... }   // 关键帧序列（含 Value 字�
                 窗口长度、回放帧数、以及「何时把预测写回骨骼」的节拍都由 C# 控制器决定，各代实现差异很大
                 （2017/2018/2020 各有一份 <code>Controller.cs</code>，2022 是 41 行的 <code>AnimationController.cs</code>，
                 2024 则是 861 行的 <code>MotionController.cs</code>）。这些常量的确切值本章不复述，
-                第 15 章会逐行读它们并处理自回归误差累积（autoregressive drift，漂移）。</p>
+                第 16 章会逐行读它们并处理自回归误差累积（autoregressive drift，漂移）。</p>
         </div>
 
         <h2 id="provenance">七、相位从哪来：从「量出来」到「学出来」</h2>
 
         <p>
-            PFNN 的相位不是网络学出来的，是人从动捕数据里量出来的：<code>PhaseModule.cs</code> 选定参与周期化的关节（腿），
-            由它们的速度曲线找出一串循环边界——典型做法是取同侧脚跟接触速度最低的时刻作为周期起点（第 05 章讲接触判定时的同一批速度信号），
-            把两帧之间的帧号除以周期长度就得到 φ，再用 <code>VelocityThreshold</code> 把慢走/静止段冻结掉，
-            避免在根本没有周期的片段上硬造周期。这套标注会写进 <code>Input.txt</code> 的最后一列，训练完即丢弃——
-            <strong>它是训练标签的一部分，不是运行时输入</strong>：运行时 φ 由控制器按上一步输出推进。
+            PFNN 的相位不是网络学出来的，而是从动捕数据里半自动标出来的（论文 §4.1）：
+            先用脚跟/脚尖关节的速度幅度低于阈值自动找接触帧（Lee et al. 2002），再人工检查修正；
+            右脚接触记为 <code>0</code>，下一次左脚接触记为 <code>π</code>，再下一次右脚接触记为 <code>2π</code>，中间帧插值；
+            站立段用约 <code>0.25 s</code> 的最小周期让相位继续循环，避免「静止时没有相位」导致的左右脚歧义。
+            步态另给 5 维二进制标签（站、走、慢跑、跳、蹲），镜像数据把训练集翻倍。
+            这套标注最终写进 <code>Input.txt</code> 的最后一列，训练时喂给相位函数 Θ，训练完即丢弃——
+            <strong>它是训练标签的一部分，不是运行时输入</strong>：运行时相位由控制器按网络输出的相位增量推进。
         </p>
 
         <figure class="diagram">
             <div class="mermaid">
 flowchart LR
-    A["PFNN 2017<br>人工标注的标量相位<br>PhaseModule + 4 控制点"] --> B["LMP 2018<br>局部运动相位<br>每个运动族各自一套"]
-    B --> C["DeepPhase 2022<br>相位由网络自己学<br>周期自编码器给出流形"]
-    C --> D["Codebook Matching 2024<br>相位退化为码本索引<br>+ 潜空间搜索"]
+    A["PFNN 2017：人工标量相位 + 4 控制点"] --> B["LMP 2018：局部运动相位，每族一套"]
+    B --> C["DeepPhase 2022：周期自编码器学出相位流形"]
+    C --> D["Codebook Matching 2024：离散码本 + 潜空间检索"]
             </div>
             <figcaption>四代方法在处理同一个问题：如何把「一对多」拆成「多对一」。
-                PFNN 用人给的 φ 选专家；LMP（局部运动相位，第 09 章）把相位拆到每个运动族；
-                DeepPhase（第 10 章）把 φ 变成网络内部学到的低维周期坐标；码本匹配（第 11 章）连连续相位都不要了，
-                直接在离散码里检索。注意这条线不是替代关系——今天的研究线里 PFNN 式的相位输入通道仍然存在。</figcaption>
+                PFNN 用人工标注的相位（论文 <code>p</code>，代码 <code>φ</code>）插值权重；LMP（局部运动相位，第 09 章）把相位拆到每个运动族；
+                DeepPhase（第 11 章）把相位变成网络内部学到的低维周期坐标；码本匹配（第 12 章）连连续相位都不要了，
+                直接在离散码里检索。注意这条线不是替代关系——今天的研究线里，相位条件（调制权重或作为输入通道）仍然存在。</figcaption>
         </figure>
 
         <h2 id="python">八、Python 重写版里，PFNN 去了哪儿</h2>
@@ -538,8 +677,8 @@ flowchart LR
             <div class="tab-content active">
                 <p><code>Library/Manifolds.py</code>：把周期坐标（圆、环面）当作约束流形处理，
                     相位在这里是几何对象而不是一列输入；<code>Models/PeriodicAutoencoder.py</code>：
-                    让编码器自己产出周期坐标，即第 10 章的 DeepPhase。
-                    另一条路是第 12 章的特征工程：把 <code>sin(2πφ)</code>、<code>cos(2πφ)</code> 之类周期信号直接做成输入通道，
+                    让编码器自己产出周期坐标，即第 11 章的 DeepPhase。
+                    另一条路是第 13 章的特征工程：把 <code>sin(2πφ)</code>、<code>cos(2πφ)</code> 之类周期信号直接做成输入通道，
                     交给 <code>MultiLayerPerceptron.Model</code> 或 <code>SequentialModel</code> 消费——
                     这是「PFNN 的输入侧退化版」，权重不再随相位变，但歧义照样被消掉。</p>
             </div>
@@ -610,7 +749,7 @@ def phase_weights(alpha, phi):
 
                 <pre><code class="language-python"># 本教程编写的最小实验，不是仓库文件：跑对照
 X0 = np.c_[s]                                   # 只有控制信号
-X1 = np.c_[s, ph]                              # 控制信号 + 相位（第 12 章的输入通道做法）
+X1 = np.c_[s, ph]                              # 控制信号 + 相位（第 13 章的输入通道做法）
 e_plain = run_mlp(X0, y)                       # 收敛后残差 ≈ r 量级：预测停在 0
 e_chan = run_mlp(X1, y)                        # 相位进输入，残差降到 1e-3 量级
 e_pfnn = run_phase_mlp(np.c_[s], ph, y, K=4)   # 权重被相位调制，同样消歧
@@ -620,10 +759,12 @@ print(e_plain, e_chan, e_pfnn)</code></pre>
                     <ol>
                         <li>看 <code>e_plain</code>：它不会随迭代继续下降，因为 0 就是均方意义下的最优解——
                             这正是第二节的论断，可观察、可复现。</li>
-                        <li>看 <code>e_chan</code>：把 φ 当普通输入通道拼上去就够了，说明消歧的关键是「信息」，
-                            不是「调制权重」这个花招。</li>
-                        <li>看 <code>e_pfnn</code>：参数量比 <code>e_chan</code> 那版更大（K 倍权重），换来的是
-                            权重对 φ 的响应被强制平滑、可微；第 14 章做可微 FK 优化时，这个性质才开始还债式地值钱。</li>
+                        <li>看 <code>e_chan</code>：在这个没有 dropout、只有一个控制变量的玩具例子里，相位进了输入就能消歧——
+                            这反证了「必须调制权重才能消歧」不是数学上的必要条件。但论文 §8 的真实设置里，
+                            相位输入会被 dropout 和其他高维输入稀释到可忽略（<code>‖δy/δp‖</code> 差约 50 倍），
+                            所以 PFNN 选择用结构强制相位参与。</li>
+                        <li>看 <code>e_pfnn</code>：参数量比 <code>e_chan</code> 那版更大（4 倍权重），换来的是
+                            权重对相位的响应被强制平滑（C¹）、可微；第 15 章做可微 FK 优化时，这个性质才开始还债式地值钱。</li>
                         <li>把 <code>K</code> 从 4 改到 8 再改到 2：K=2 时两个脚序塞不进两个峰，误差回升；
                             K=8 时参数翻倍、小数据集上过拟合——陷阱一节第 3 条。</li>
                     </ol>
@@ -635,7 +776,201 @@ print(e_plain, e_chan, e_pfnn)</code></pre>
             </div>
         </details>
 
-        <h2 id="pitfalls">十、陷阱</h2>
+        <h2 id="paper-guide">十、论文详细导读：13 页的论证路线</h2>
+
+        <p>
+            前面几节把核心公式和代码拆开了；这一节回到论文本身，回答两个问题：13 页里哪些内容真正决定方法，
+            哪些只是工程细节；第一遍、第二遍、第三遍分别该看什么。论文指 Daniel Holden、Taku Komura、Jun Saito 的
+            <em>Phase-Functioned Neural Networks for Character Control</em>（SIGGRAPH 2017 / ACM TOG 36(4), Article 42，13 页）。
+        </p>
+
+        <h3>1. 先看论证链</h3>
+
+        <p>论文不是「提出一个新层」，而是先识别出一个被忽略的潜变量，再用结构强迫网络使用它。整条链只有十步：</p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TB
+    A["§1 问题：实时长序列 + 相位歧义"] --> B["§3 系统：预处理 / 训练 / 运行时"]
+    B --> C["§4 数据：相位、步态、轨迹、地形"]
+    C --> D["§5.1 网络：3 层 MLP，512 隐层"]
+    C --> E["§5.2 相位函数：4 控制点 Catmull-Rom"]
+    D --> F["§5.3 训练：MSE + 正则，约 30 小时"]
+    E --> F
+    F --> G["§6 运行时：相位推进、轨迹混合、预计算"]
+    G --> H["§7 结果：平地、崎岖地形、低顶、跳跃、窄梁"]
+    H --> I["§8 评估：NN / ERD / GP 对照"]
+    I --> J["§9 讨论：适用边界与限制"]
+            </div>
+            <figcaption>每一节只回答链上的一小段。先把这条链记住，再读公式就不会陷进细节：§5.2 的作用是让相位真正改变权重，
+                §8 的作用是证明「相位当输入」不够，§4.2 的作用是让地形进入训练分布。</figcaption>
+        </figure>
+
+        <h3>2. 三遍读法</h3>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>遍次</th><th>读哪里</th><th>目的</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>第一遍（约 15 分钟）</td><td>Abstract、§1、§3、Fig.2、§10</td>
+                    <td>能用自己的话复述：要解决的是同一控制信号下的相位歧义；贡献是 PFNN 结构与地形拟合流程；不是「更大的网络」。</td></tr>
+                <tr><td>第二遍（约 1 小时）</td><td>§4–§6，重点 §5.1–§5.2 与 Eq.5–9</td>
+                    <td>把数据流、输入输出维度、四个控制点、运行时的相位推进与轨迹混合串起来；能画出从动捕到权重切片的链路。</td></tr>
+                <tr><td>第三遍（2–3 小时）</td><td>§8 的 Table 1、Table 2 与 §9，对照本教程第三、四、六节</td>
+                    <td>知道每个对照为什么失败、代价是什么、哪些结论只适用于论文的实验设置；能区分论文结论与仓库实现细节。</td></tr>
+            </tbody>
+        </table>
+
+        <h3>3. 逐节导读</h3>
+
+        <p>下面按论文原章节顺序列出每节要拿到的结论、必须记住的数字或公式，以及对应本教程的位置。第一遍可以跳过 §2 的引用链，只记它把现有方法分成了哪几类。</p>
+
+        <div class="table-scroll">
+        <table class="comparison guide-outline">
+            <colgroup>
+                <col style="width: 15%">
+                <col style="width: 43%">
+                <col style="width: 26%">
+                <col style="width: 16%">
+            </colgroup>
+            <thead>
+                <tr><th>论文章节</th><th>这一节要拿到的结论</th><th>关键数字 / 公式</th><th>本教程对应</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>§1 Introduction</td>
+                    <td>实时角色控制要同时满足大数据、少预处理、毫秒级；RNN/自回归会漂移甚至崩掉；PFNN 显式引入相位，避免不同相位的姿态被平均。两条贡献：PFNN 结构 + 地形拟合流程。</td>
+                    <td>—</td><td>§一、§二</td></tr>
+                <tr><td>§2 Related Work</td>
+                    <td>相关方法大致四类：线性/核方法、自回归模型（cRBM/ERD）、优化/采样/强化学习、把潜变量映射到网络参数的乘法网络。PFNN 靠近最后一类（Memisevic 2013），输入参数化借鉴 Motion Matching。</td>
+                    <td>第一遍跳过引用链</td><td>§二、§五</td></tr>
+                <tr><td>§3 System Overview</td>
+                    <td>系统三阶段：预处理、训练、运行时；<code>Φ</code> 是回归网络，<code>Θ</code> 是生成权重的相位函数。</td>
+                    <td>Fig.2</td><td>§二</td></tr>
+                <tr><td>§4.1 Motion Capture and Control Parameters</td>
+                    <td>相位、步态标签、轨迹、地形高度都在预处理阶段确定。相位用脚跟/脚尖速度阈值自动找接触，再人工修正；右脚接触为 0，左脚为 π，下一次右脚为 2π；站立段用约 0.25 s 的最小周期继续循环；镜像数据把训练集翻倍。</td>
+                    <td>1 h、60 fps、1.5 GB；30 个旋转关节 + 根</td><td>§五、§七</td></tr>
+                <tr><td>§4.2 Terrain Fitting</td>
+                    <td>从游戏场景高度图库随机采 patch，对每个运动周期找最匹配的 10 块，再用 RBF 微调，让脚在接触帧贴地。没有这一步，地形输入 <code>th</code> 就没有训练分布。</td>
+                    <td>约 20,000 块 3 m × 3 m patch；1 px/in；单线程约 3 h</td><td>本节 4</td></tr>
+                <tr><td>§4.3 System Input/Output Parameters</td>
+                    <td>输入是过去/未来轨迹采样、步态语义、上一帧关节状态；输出含下一帧轨迹、当前姿态、根速度、相位增量、四个接触标签。相位单独作为 <code>Θ</code> 的输入，不在 <code>x</code> 里。</td>
+                    <td><code>t = 12</code>（过去 1.0 s、未来 0.9 s，每 10 帧采一点）；<code>j = 31</code>；<code>x ≈ 330</code>、<code>y ≈ 335</code></td><td>§五</td></tr>
+                <tr><td>§5.1 Neural Network Structure</td>
+                    <td>网络是三层 MLP（两个 512 隐层），用 ELU。结构故意保持简单，把复杂度放到相位函数上。</td>
+                    <td>Eq.5–6；<code>h = 512</code></td><td>§四</td></tr>
+                <tr><td>§5.2 Phase Function</td>
+                    <td>参数 <code>α = Θ(p; β)</code>，<code>Θ</code> 是四个控制点的循环三次 Catmull-Rom。每个控制点是一整套权重；四个控制点在高维权重空间里定义一条闭合曲线。论文明确说四个已经够用。</td>
+                    <td>Eq.7；<code>w = (4p/2π) mod&nbsp;1</code>；<code>k_n = (⌊4p/2π⌋ + n − 1) mod&nbsp;4</code></td><td>§二、§三</td></tr>
+                <tr><td>§5.3 Training</td>
+                    <td>归一化后还有逐维缩放，关节输入乘 0.1 以降低权重、让轨迹更主导；损失为均方误差 + L1 正则；dropout 保留率 0.7，minibatch 32，20 epochs。</td>
+                    <td><code>γ = 0.01</code>；约 400 万数据点；约 30 h（GTX 660，论文写 Theano）</td><td>§四</td></tr>
+                <tr><td>§6 Runtime</td>
+                    <td>相位按网络输出的增量推进并对 <code>2π</code> 取模；上一帧姿态自回归；未来轨迹在摇杆目标与上一帧预测之间按 Eq.9 混合；最后用接触标签做两关节 IK 压低脚滑。</td>
+                    <td><code>τ_v = 0.5</code>、<code>τ_d = 2.0</code>；Table 1 的三种预计算</td><td>§六</td></tr>
+                <tr><td>§7 Results</td>
+                    <td>展示五类场景：平地转向、崎岖地形、低天花板下蹲、障碍前跳跃、窄梁平衡。论文说明所有结果都用相位函数的常量近似。</td>
+                    <td>50 切片常量近似</td><td>§六</td></tr>
+                <tr><td>§8 Evaluation</td>
+                    <td>与无相位 MLP、带相位输入 MLP、ERD、带相位 ERD、GP、PFGP 对比；用 <code>‖δy/δp‖</code> 证明相位输入会被稀释。还比较了地形拟合方式与轨迹混合的响应性。</td>
+                    <td>0.001 vs 0.05（约 50 倍）；Table 1、Table 2</td><td>本节 5</td></tr>
+                <tr><td>§9 Discussions</td>
+                    <td>解释为什么设计得简单；指出非周期动作可把相位函数换成非循环版本；列出限制：粗采样漏小障碍、手部交互未覆盖、训练慢、不可达轨迹会外推、结果难由艺术家编辑。</td>
+                    <td>—</td><td>局限与代价</td></tr>
+                <tr><td>§10 Conclusion</td>
+                    <td>收束两条贡献；没有新增实验。</td>
+                    <td>—</td><td>本章小结</td></tr>
+            </tbody>
+        </table>
+        </div>
+
+        <h3>4. §4.2 地形拟合：论文的第二项贡献</h3>
+
+        <p>
+            很多二手总结只讲网络，把 §4.2 当成数据预处理一句带过；但论文的贡献列表里，地形拟合是独立的一条，
+            而且直接决定运行时看到的「上坡、跨石、跳障碍」是不是训练分布内的行为。
+        </p>
+
+        <ul>
+            <li><strong>来源与规模：</strong>从 Source Engine 场景垂直打射线得到 1 px/in 的高度图，随机采约 20,000 块 3 m × 3 m 的 patch。</li>
+            <li><strong>拟合误差：</strong>每个 locomotion cycle 对全部 patch 计算
+                <code>E_fit = E_down + E_up + E_over</code>，选误差最小的 10 块。
+                <code>E_down</code> 让接触帧的脚贴地，<code>E_up</code> 让非接触帧的脚不穿地，
+                <code>E_over</code> 只在跳跃时激活，要求地面不低于脚约 30 cm，从而让跳得高的动作匹配到有更大障碍的地形。</li>
+            <li><strong>微调：</strong>再用二维 RBF（线性核）编辑高度图，把接触帧的残差抹平；整个数据库处理在 i7-6700 单线程上约 3 小时。</li>
+            <li><strong>为什么不能省：</strong>论文 Fig.13 的对照里，只用「从平面出发，把脚踩点拉平」的简单编辑，得到的地形过于光滑；
+                网络会过拟合这种平滑地形，运行时遇到大石块就产生奇怪动作。用真实游戏场景的 patch 库拟合，泛化明显更好。</li>
+        </ul>
+
+        <h3>5. §8 评估：每个对照证明了什么</h3>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>对照方法</th><th>论文结论</th><th>Table 1（训练 / 推理 / 内存）</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>普通 MLP，无相位</td><td>不同相位的样本被平均，角色漂浮；加宽不解决歧义。</td><td>3 h / 0.0008 s / 10 MB</td></tr>
+                <tr><td>普通 MLP + 相位作为输入</td><td>相位常被其他输入稀释或忽略，动作僵硬；<code>‖δy/δp‖ ≈ 0.001</code>，PFNN 约 <code>0.05</code>。</td><td>3 h / 0.0008 s / 10 MB</td></tr>
+                <tr><td>ERD，无相位</td><td>能从数据里学到部分相位；但从站立起步时无法判断先迈哪只脚，仍会平均、漂浮。</td><td>9 h / 0.0009 s / 10 MB</td></tr>
+                <tr><td>ERD + 相位作为输入</td><td>明显改善，但漂浮伪影没有完全消失。</td><td>9 h / 0.0009 s / 10 MB</td></tr>
+                <tr><td>GP 自回归</td><td>只用了 3000 条平地样本仍不稳定、抖动；构建成本随样本数平方/立方增长。</td><td>10 min / 0.0219 s / 100 MB</td></tr>
+                <tr><td>PFGP（10 个 GP）</td><td>沿相位分 10 段选最近两个 GP 插值，思路接近 PFNN，但质量、内存和速度都更差。</td><td>1 h / 0.0427 s / 1000 MB</td></tr>
+                <tr><td class="good">PFNN</td><td>相位调制全部权重，稳定实时；训练比普通网络慢。</td>
+                    <td>30 h；cubic 0.0018 s / 10 MB；linear 0.0014 s / 25 MB；constant 0.0008 s / 125 MB</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            读这张表要带两个限定：所有推理时间都是论文在 Intel i7-6700 单线程上测的；GP 因为内存/时间成本只能用小规模子集，
+            不能把 10 分钟训练时间与 PFNN 的 30 小时直接当成数据效率对比。
+        </p>
+
+        <p>
+            Table 2 则测「跟随性」：把 Eq.9 的 <code>(τ_v, τ_d)</code> 从 <code>(0.5, 2.0)</code> 提高到
+            <code>(2.0, 5.0)</code> 再到 <code>(5.0, 10.0)</code>，三条路径 Wave / Square / Circle 的平均误差
+            从 <code>17.29 / 21.26 / 13.70 cm</code> 先降到 <code>10.66 / 11.25 / 8.03 cm</code>，
+            再降到 <code>8.88 / 8.17 / 5.82 cm</code>；代价是论文说的
+            small loss in animation quality。这两个参数不是「越大越好」，而是响应速度与动作自然度之间的旋钮。
+        </p>
+
+        <h3>6. 读论文时最容易混的七个点</h3>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>易混点</th><th>论文事实</th><th>常见误读</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>相位单位</td><td>论文 <code>p ∈ [0, 2π)</code>，式中的 <code>w = (4p/2π) mod 1</code>；仓库 <code>φ = p/2π ∈ [0, 1)</code>。</td>
+                    <td>把弧度直接传给代码里的 <code>phase</code>，段号被推到远端再取模。</td></tr>
+                <tr><td>相位函数族</td><td>四个控制点的循环 cubic Catmull-Rom，Eq.7。</td>
+                    <td>写成「余弦基」「高斯基」或「需要很多控制点」；论文明确说四个就够用。</td></tr>
+                <tr><td>为什么不用相位输入</td><td>§8：相位拼进输入会被稀释，<code>‖δy/δp‖</code> 差约 50 倍；PFNN 让相位同时改所有层权重。</td>
+                    <td>看到玩具实验里「相位进输入也能消歧」就以为论文结论成立的条件不需要 dropout 和高维输入。</td></tr>
+                <tr><td>光滑性</td><td>分段三次、一阶导数连续（C¹）。</td>
+                    <td>说成「无限次可微」；Catmull-Rom 不是 C∞。</td></tr>
+                <tr><td>4 个控制点 vs 50 个切片</td><td>4 是训练参数个数；50 是运行时缓存粒度，导出 300 个 <code>.bin</code> 加 4 个统计量。</td>
+                    <td>把文件名里的 <code>000..049</code> 当成控制点编号，或以为 K=50。</td></tr>
+                <tr><td>运行时内存</td><td>Table 1：cubic 10 MB、linear 25 MB、constant 125 MB；论文结果都用 constant。</td>
+                    <td>把「PFNN 只有 10 MB」当成无条件结论；10 MB 是完整样条模式。</td></tr>
+                <tr><td>框架与训练预算</td><td>论文 §5.3 写 Theano、GTX 660、约 30 小时；公开仓库是 TensorFlow 1.x。</td>
+                    <td>把 Theano 写进公式，或把 2017 年的 30 小时当成现在复现的固定成本。</td></tr>
+            </tbody>
+        </table>
+
+        <h3>7. 读完应能复述的八件事</h3>
+
+        <ul>
+            <li>为什么无相位 MLP 会输出条件均值，表现为双腿交叉与漂浮，而加宽网络无效。</li>
+            <li>为什么「把相位拼进输入」在论文设置下会被稀释，§8 的 <code>‖δy/δp‖</code> 50 倍差异是怎么量出来的。</li>
+            <li>四个控制点各是什么，Eq.7 如何逐项落到 <code>PFNNParameter.cubic</code>。</li>
+            <li><code>p</code> 与 <code>φ</code> 的换算，以及代码里的 <code>pscale = 4φ</code> 为何等价于论文的 <code>w = (4p/2π) mod 1</code>。</li>
+            <li>304 个文件、50 个切片、4 个控制点、3 层 512 宽之间的关系：哪些是训练参数，哪些是运行时缓存。</li>
+            <li>论文输入 <code>x ≈ 330</code> 维、输出 <code>y ≈ 335</code> 维的构成，以及运行时如何用它们闭环。</li>
+            <li>相位标注的 0 / π / 2π 规则、站立段约 0.25 s 的最小周期、镜像数据与 5 维步态标签。</li>
+            <li>论文 §9 明确承认的边界：手部交互、细小尖锐障碍、不可达轨迹的外推、训练慢、艺术家难以编辑。</li>
+        </ul>
+
+        <h2 id="pitfalls">十一、陷阱</h2>
 
         <div class="callout callout-danger">
             <p><strong>1. 归一化统计与权重不同批。</strong> <code>Xmean/Xstd/Ymean/Ystd.bin</code> 与 300 个权重文件是同一次训练的产物。
@@ -652,45 +987,64 @@ print(e_plain, e_chan, e_pfnn)</code></pre>
                 网络就会在正确的 φ 上用错误的权重；表现是脚步与相位「差半拍」，脚底打滑或高抬腿。
                 翻车时机：数据被裁剪、变速、循环拼接后没有重新标注。这是最难查的一类 bug，
                 因为输入输出都「看起来合理」。</p>
-            <p><strong>5. 把弧度/角度当相位传。</strong> φ 的定义域是 [0,1)，不是 [0,2π) 也不是 [0,360)。
-                传弧度进去 <code>pscale = 4·φ</code> 会把段号推到远端再取模，网络仍能跑，只是姿态与相位随机错配。
+            <p><strong>5. 把弧度/角度当相位传。</strong> 论文用弧度 <code>p ∈ [0, 2π)</code>，仓库用归一化 <code>φ = p/2π ∈ [0,1)</code>；
+                把弧度直接传给仓库的 <code>phase</code>，<code>pscale = 4·φ</code> 会把段号推到远端再取模，网络仍能跑，只是姿态与相位随机错配。
                 第 03 章反复强调过角度制约定，这里是同一个坑的相位版本。</p>
             <p><strong>6. C# 与 Python 的字段顺序不一致。</strong> C# 侧 <code>Phase</code> 有独立模块与字段名，
-                Python 侧特征按 <code>Modules/</code> 配置顺序拼列（第 12 章）。同一个概念在两边位置不同，
+                Python 侧特征按 <code>Modules/</code> 配置顺序拼列（第 13 章）。同一个概念在两边位置不同，
                 跨线复用数据时按名字找、别按列号找。</p>
         </div>
+
+        <h2>局限与代价</h2>
+        <ul>
+            <li><strong>相位依赖人工设计或半自动标注</strong>：相位不是网络学出来的；接触检测失败要靠人工修，标注错了，后面权重再怎么训也救不回来。</li>
+            <li><strong>单一全局相位只适合周期运动</strong>：论文只演示了行走、慢跑、跳跃、攀爬等周期动作；非周期动作需要换成非循环相位函数（§9 提到拳击、踢腿可以这么做，但没有给出实验）。</li>
+            <li><strong>一个标量压不住多模式与多接触</strong>：同一时刻存在多种步态、四条腿或多个肢体异步运动时，单一全局相位表达不了，这正是 MANN、NSM 与局部相位要解决的问题。</li>
+            <li><strong>不处理精细场景交互</strong>：论文 §9 明确说手部接触、爬墙、抓取物体这类精确交互没有覆盖；坐下、搬箱、开门这类目标导向交互要等到 NSM 才进入框架。</li>
+            <li><strong>粗采样会漏掉小尺度障碍</strong>：轨迹按每 10 帧采一个点，高度只取中心与左右 25 cm 三个点，尖锐的小障碍可能完全不在输入里；论文建议必要时在上面再加一层检测。</li>
+            <li><strong>不可达轨迹会外推</strong>：如果用户给出的轨迹在几何上不可实现（例如坡太陡），网络只能外推，容易产生怪异动作（Fig.15）。</li>
+            <li><strong>训练慢、结果难编辑</strong>：每个 minibatch 样本都有不同的网络权重，训练比普通 MLP 贵得多（论文 30 小时）；结果对艺术家也不可预测，论文把「可编辑性」列为未来工作。</li>
+        </ul>
 
         <h2 id="summary">本章小结</h2>
 
         <ul>
             <li>PFNN 解决的是<strong>一对多歧义</strong>：同一控制信号下存在多个合法姿态，均方误差会给出条件均值，
                 表现为双腿交叉与漂浮，加宽网络无效。</li>
-            <li>解法是把周期相位 φ 交给网络：<code>f(x) = W_d(φ)·⋯·W_1(φ)·x</code>，
-                权重由 K 个控制点插值而来——本质是一族按相位插值的局部专家。</li>
-            <li>仓库实现用 <code>nslices = 4</code> 的 Catmull-Rom 三次插值（<code>PFNNParameter.py:69-74</code>），
-                而非论文的余弦基；下标取模保证周期闭合，基函数在 φ 上无限可微。</li>
-            <li>相位列在归一化之外（<code>main.py:18-42</code>）：抽出来、归一化其余列、最后原样拼回。</li>
+            <li>论文 §5.1–§5.2 的定义：三层 MLP（两个 512 隐层、ELU），参数 <code>α = Θ(p; β)</code> 由四个控制点的循环三次
+                Catmull-Rom 样条生成；每个控制点是一整套权重，四个控制点在权重空间里定义一条闭合曲线。
+                论文用 <code>p ∈ [0, 2π)</code>，仓库用 <code>φ = p/2π ∈ [0, 1)</code>。</li>
+            <li>论文 §5.2 与仓库实现是同一条 4 控制点 Catmull-Rom 路线（<code>PFNNParameter.py:69-74</code>），不是余弦基；
+                分段三次、一阶导数连续（C¹），取模下标保证周期闭合。</li>
+            <li>为什么不用「相位当额外输入」：论文 §8 测得带相位输入的 MLP 只有 <code>‖δy/δp‖ ≈ 0.001</code>，
+                PFNN 约 <code>0.05</code>（差约 50 倍），相位输入会被 dropout 和其他输入稀释。</li>
+            <li>论文 §4.3 的输入不是小向量：<code>t = 12</code> 个轨迹采样、5 维步态语义、31 个关节的上一帧位置/速度，
+                按论文口径约 330 维；输出约 335 维，含下一帧轨迹、姿态、根速度、相位增量和四个接触标签。</li>
+            <li>相位列在归一化之外（<code>main.py:18-42</code>）：抽出来、归一化其余列、最后原样拼回；
+                φ 是 <code>[0,1)</code> 的归一化相位，不是弧度。</li>
             <li>三层 512 宽、K=4，导出时被摊平成 <strong>3 层 × 50 切片 × (W+b) = 300</strong> 个 <code>.bin</code> 加 4 个统计量，
-                <code>trained_Adam/</code> 实测 304 个文件；<code>trained_Original/</code> 多一份 <code>network.npz</code>。</li>
-            <li>输出是局部关节旋转 + 根位移，需经 FK 回到第 02 章的世界矩阵 <code>[F, J, 4, 4]</code>。</li>
-            <li>相位是「人从数据里量出来的」（<code>PhaseModule.cs</code> 用速度定周期、含镜像副本），
-                这条假设太贵，于是有了 LMP → DeepPhase → 码本的演进。</li>
+                <code>trained_Adam/</code> 实测 304 个文件；<code>trained_Original/</code> 多一份 <code>network.npz</code>。
+                论文 Table 1 的代价是 constant 125 MB、0.0008 s，cubic 10 MB、0.0018 s。</li>
+            <li>输出里的姿态要经 FK 回到第 02 章的世界矩阵 <code>[F, J, 4, 4]</code>。</li>
+            <li>相位是「人从数据里半自动标出来的」：速度阈值找接触 + 人工修正，右脚 0、左脚 π、再右脚 2π，站立段约 0.25 s 最小周期，
+                含镜像副本；这条假设太贵，于是有了 LMP → DeepPhase → 码本的演进。</li>
             <li>Python 重写版没有独立 PFNN 模型；相位活在 <code>Library/Manifolds.py</code>、
-                <code>Models/PeriodicAutoencoder.py</code>（第 10 章）与周期输入通道（第 12 章）里。</li>
-            <li>运行时只剩「查切片 + 三次矩阵乘」，控制信号整形与预测窗口属于 <code>Controller.cs</code>，详见第 15 章。</li>
+                <code>Models/PeriodicAutoencoder.py</code>（第 11 章）与周期输入通道（第 13 章）里。</li>
+            <li>运行时只剩「查切片 + 三次矩阵乘」，控制信号整形、轨迹混合与预测窗口属于 <code>Controller.cs</code>，详见第 16 章。</li>
         </ul>
 
         <div class="callout callout-info">
-            <p><strong>延伸阅读。</strong> 论文 M. Holden, T. Komura, J. Saito, <em>Phase-Functioned Neural Networks for Character Control</em>,
-                SIGGRAPH 2017（对应本地 <code>SIGGRAPH_2017/</code>）。配套的后续两代分别是
-                <em>Motion Matching by Linear Manifold Projection</em>（SIGGRAPH Asia 2018，第 09 章）与
-                <em>DeepPhase: Periodic Autoencoders for Learning Motion Phase Manifolds</em>（SIGGRAPH Asia 2022，第 10 章）。
-                代码侧建议按顺序读 <code>PFNN/PFNNParameter.py</code> → <code>PFNN/main.py</code> → 权重目录，
-                再回头看本章第三、四节，两相对照最容易建立手感。</p>
+            <p><strong>延伸阅读。</strong> 论文 Daniel Holden, Taku Komura, Jun Saito, <em>Phase-Functioned Neural Networks for Character Control</em>,
+                SIGGRAPH 2017（ACM TOG 36(4), Article 42；<a href="https://theorangeduck.com/media/uploads/other_stuff/phasefunction.pdf" target="_blank" rel="noopener">作者版 PDF</a>、
+                <a href="https://doi.org/10.1145/3072959.3073663" target="_blank" rel="noopener">DOI</a>；对应本地 <code>SIGGRAPH_2017/</code>）。
+                同一研究线的后续工作沿着两条展开：运动技能与场景交互线是 MANN（SIGGRAPH 2018，第 07 章）、NSM（SIGGRAPH Asia 2019，第 08 章）；
+                相位表示线是局部运动相位（SIGGRAPH 2020，第 09 章）与 DeepPhase（SIGGRAPH 2022，第 11 章）。
+                建议读法：先按第十节的三遍读法过一遍论文，再按 <code>PFNN/PFNNParameter.py</code> → <code>PFNN/main.py</code> → 权重目录的顺序读代码，
+                最后回头看本章第三、四、六节，两相对照最容易建立手感。</p>
         </div>
 
         <p>
-            PFNN 把一个周期信号塞进了权重，但整套方法仍假设「同一个运动族」——它的 φ 是单一圆，K 个控制点是手工定的。
+            PFNN 把一个周期信号塞进了权重，但整套方法仍假设「同一个运动族」——相位是单一圆，控制点数固定为 4。
             一旦场景里同时存在走、跑、跳好几种周期结构，问题就从「同一输入的多个解」升级为
             「该问哪个网络」：这正是门控（gating，门控机制）与专家混合（mixture of experts，混合专家）要处理的事，
             下一章 MANN 会把它讲成一个能跑的机制。

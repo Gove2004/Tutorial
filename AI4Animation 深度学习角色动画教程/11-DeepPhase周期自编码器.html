@@ -23,8 +23,8 @@
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
-        <a href="09-局部运动相位与神经动力.html">← 上一章</a>
-        <a href="11-码本匹配与离散潜空间.html">下一章 →</a>
+        <a href="10-神经动画分层与武术合成.html">← 上一章</a>
+        <a href="12-码本匹配与离散潜空间.html">下一章 →</a>
         <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
@@ -32,7 +32,7 @@
         <h1>周期自编码器：把相位画成一个圆</h1>
 
         <p class="intro">
-            前面九章里，相位一直是个标量。PFNN 把它当作一个 <code>[0,1)</code> 的特征喂进网络，
+            前面九章里，相位一直是个标量。PFNN 把归一化到 <code>[0,1)</code> 的相位当作调制每层权重的周期信号，
             LMP 把它当作一个差分出来的累加量，NDO 把它当作动力系统的自变量。它们都能工作，
             但都在同一个地方打补丁：周期这件事没有出现在表示里，只出现在数据处理里。
             本章讲的 DeepPhase（SIGGRAPH 2022）把补丁撤掉，改成一句话的设计决定——
@@ -536,7 +536,7 @@ for epoch in range(epochs):
             <code>Network.py:34-35</code> 给的参数是 <code>restart_period = 10</code>、
             <code>restart_mult = 2</code>、<code>policy="cosine"</code>。按倍增周期算，
             四个周期的 epoch 覆盖区间是 0–10、10–30、30–70、70–150——
-            第 13 章会用到这条曲线，这里只记结论：<strong>周期越往后越长，前期探索、后期精修。</strong>
+            第 14 章会用到这条曲线，这里只记结论：<strong>周期越往后越长，前期探索、后期精修。</strong>
             这套库自带的说明文档给出了选择它的理由（原文在
             <code>Library/AdamWR/README.md:4-5</code>）：每次重启让模型收敛到「一个可能不同的局部极小」，
             并且按重启周期长度归一化 weight decay 的有效值；与 PyTorch 标准调度器不同的是，
@@ -558,7 +558,7 @@ scheduler = CyclicLRWithRestarts(optimizer, batch_size, epoch_size, restart_peri
             循环学习率正好治这个——高温阶段把参数从平谷底冲出去，
             低温阶段让相位、频率、幅度三个量互相精修。
             这一句是机制推断，代码里没有对应的注释，请把它当作「为什么要读调度器」的理由而不是事实引用。
-            工程细节（周期怎么算、weight decay 怎么归一化）留给第 13 章。
+            工程细节（周期怎么算、weight decay 怎么归一化）留给第 14 章。
         </p>
 
         <p>
@@ -656,7 +656,7 @@ print(cyclic_distance(0.99, 0.01), np.hypot(0.99 - 0.01, 0))
         </details>
 
         <p>
-            把这条和第 11 章接上：CxM（码本匹配）在检索时要在潜空间做最近邻，
+            把这条和第 12 章接上：CxM（码本匹配）在检索时要在潜空间做最近邻，
             而 PAE 的潜空间是圆。圆上检索的正确代价是「用弦长或角度，不要用标量差」；
             一旦把 z 离散成码本，环绕这件事就被码本索引替掉了——
             这正是下一章存在的理由。另外 PAE 的 <code>learn()</code> 只返回一个损失
@@ -750,8 +750,16 @@ print(cyclic_distance(0.99, 0.01), np.hypot(0.99 - 0.01, 0))
             <code>Library/Utility.py:397</code>）——两条线的归一化位置不同，别互相抄。
             <strong>怎么查：</strong>推理时喂一条均值/方差明显偏离训练分布的序列，如果输出尺度直接跟着漂，
             说明统计量没被带过去。<strong>本章没有读 Unity 侧运行时文件，
-            相位特征导出维度与 C# 侧是否一致需要你在第 15 章自己核对。</strong>
+            相位特征导出维度与 C# 侧是否一致需要你在第 16 章自己核对。</strong>
         </p>
+
+        <h2>局限与代价</h2>
+        <ul>
+            <li><strong>周期假设不适用于一次性动作</strong>：随机跌倒、即兴反应、非周期交互没有稳定周期，强行用周期流形编码会损失细节或把动作平滑成周期模板。</li>
+            <li><strong>相位通道数要人工选择</strong>：通道太少会丢掉肢体细节，太多会产生冗余与相位分裂（同一动作被拆成多个通道），论文没有给出自动选通道的方法。</li>
+            <li><strong>学出来的相位语义是隐式的</strong>：它不像接触相位那样有直接物理解释，只能靠可视化或下游任务表现来确认每个通道对应什么；这增加了调试成本。</li>
+            <li><strong>与论文数字比较要注意实现范围</strong>：Python 重写版继承的是周期自编码器这一表示（并改动了幅度的参数化），不是 2022 整篇论文所有任务与训练流程的完整复现。</li>
+        </ul>
 
         <h2>本章小结</h2>
 
@@ -801,8 +809,8 @@ print(cyclic_distance(0.99, 0.01), np.hypot(0.99 - 0.01, 0))
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="09-局部运动相位与神经动力.html">← 上一章：局部运动相位与神经动力</a>
-            <a href="11-码本匹配与离散潜空间.html">下一章：码本匹配与离散潜空间 →</a>
+            <a href="10-神经动画分层与武术合成.html">← 上一章：神经动画分层与武术合成</a>
+            <a href="12-码本匹配与离散潜空间.html">下一章：码本匹配与离散潜空间 →</a>
         </nav>
     </footer>
 

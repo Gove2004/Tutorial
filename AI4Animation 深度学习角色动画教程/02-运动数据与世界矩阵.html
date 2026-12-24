@@ -152,7 +152,7 @@
                     <rect x="40" y="370" width="400" height="34" fill="var(--bg-soft)" stroke="var(--border)"/>
                     <text x="52" y="392" fill="var(--text-strong)">Frames[:, j]　→　[f, 4, 4]　「第 j 根骨的轨迹」</text>
 
-                    <text x="470" y="336" fill="var(--text-muted)">特征提取（第 12 章）走右边这条路：</text>
+                    <text x="470" y="336" fill="var(--text-muted)">特征提取（第 13 章）走右边这条路：</text>
                     <text x="470" y="356" fill="var(--text-muted)">一次取一批时间戳 × 一批骨骼，</text>
                     <text x="470" y="376" fill="var(--text-muted)">即 GetBoneTransformations 里的</text>
                     <text x="470" y="396" fill="var(--text-muted)">两次 fancy indexing。</text>
@@ -172,7 +172,7 @@
             <li><strong>距离、速度、接触都是一行代码</strong>。<code>GetBoneVelocities</code> 就是两个位置数组相减除以 <code>DeltaTime</code>（<code>Motion.py:141-157</code>），
                 <code>ContactModule</code> 把这个速度和一个阈值比一下就得到脚是否着地（<code>ContactModule.py:107-119</code>）。
                 如果存的是关节角，这三件事都要先做一遍 FK（正向运动学，forward kinematics）才能问。</li>
-            <li><strong>网络友好</strong>。第 12 章的特征几乎全是「某个骨在根空间里的位置 + 两个朝向向量」，
+            <li><strong>网络友好</strong>。第 13 章的特征几乎全是「某个骨在根空间里的位置 + 两个朝向向量」，
                 那就是直接读这个数组的 <code>[:, :, :3, 3]</code> 和第 1、2 列，不需要任何链式乘法。</li>
             <li><strong>批量与插值免费</strong>。<code>Frames</code> 的最内层是矩阵，于是第 03 章的
                 <code>Transform.TransformationTo</code> / <code>GetMirror</code> / <code>Normalize</code> 全部可以一次作用在 F×J 个元素上。</li>
@@ -267,7 +267,7 @@ def Normalize(tensor):
 
         <p>
             查询入口只有一个 <code>GetBoneIndices</code>，它同时接受名字、下标、以及三者的混合列表，
-            而且<em>保留你给的顺序</em>——这就是第 12 章里「特征顺序由 <code>FULL_BODY_NAMES</code> 列表顺序决定」的机制来源：
+            而且<em>保留你给的顺序</em>——这就是第 13 章里「特征顺序由 <code>FULL_BODY_NAMES</code> 列表顺序决定」的机制来源：
         </p>
 
 <pre><code class="language-python"># 文件：ai4animation/Animation/Hierarchy.py（第 26-40 行）
@@ -612,7 +612,7 @@ def ToMatrix(q):
                 <text x="60" y="90" fill="var(--text-muted)" font-size="12.5">因此 t × Framerate 的乘积本身带量化误差，「刚好半格」这种情况在真实数据里几乎不会出现，但值得知道规则。</text>
                 <text x="60" y="284" fill="var(--text-muted)" font-size="12.5">超出范围是「夹住」不是「取模」，也不是「回绕」——所以 demo 里循环播放必须自己写 Time.TotalTime % Motion.TotalTime。</text>
             </svg>
-            <figcaption>把越界处理成「停在首/末帧」而不是报错，是为了让网络采样窗口（第 12 章）可以随意问 t ± 0.5 s 而不用到处判边界</figcaption>
+            <figcaption>把越界处理成「停在首/末帧」而不是报错，是为了让网络采样窗口（第 13 章）可以随意问 t ± 0.5 s 而不用到处判边界</figcaption>
         </figure>
 
 <pre><code class="language-python"># 文件：ai4animation/Animation/Motion.py（第 69-76 行）
@@ -809,7 +809,7 @@ print(motion.Hierarchy.BoneNames[0], mm.Symmetry[0])</code></pre>
                 ]
             }
             </script>
-            <figcaption>同一根骨、同一段数据：91.37 秒里根骨高度起伏不到 12 cm（逐帧 min/max 为 0.781 / 0.899 m），而水平位移在 X 方向跨 2.79 m、Z 方向跨 3.98 m——角色是在几米见方的范围内来回走。速度曲线有明显的「慢速移动 → 静止 → 行走 → 停下」四段结构，高度曲线却看不出这四段。特征的物理意义来自差分，这一点在第 12 章会变成具体的维度表</figcaption>
+            <figcaption>同一根骨、同一段数据：91.37 秒里根骨高度起伏不到 12 cm（逐帧 min/max 为 0.781 / 0.899 m），而水平位移在 X 方向跨 2.79 m、Z 方向跨 3.98 m——角色是在几米见方的范围内来回走。速度曲线有明显的「慢速移动 → 静止 → 行走 → 停下」四段结构，高度曲线却看不出这四段。特征的物理意义来自差分，这一点在第 13 章会变成具体的维度表</figcaption>
         </figure>
 
         <h2>导入管线：从 GLB / BVH / FBX 到 <code>Frames</code></h2>
@@ -1311,7 +1311,7 @@ ASSETS_PATH = str(SCRIPT_DIR.parent.parent / "_ASSETS_/Cranberry")
                         <tr>
                             <td>导出：Unity 编辑器菜单跑 ExportPipeline，写 HDF5 / CSV</td>
                             <td><code>convert</code> CLI + <code>Dataset</code> / <code>DataSampler</code></td>
-                            <td>这一条才是第 12 章的入口</td>
+                            <td>这一条才是第 13 章的入口</td>
                         </tr>
                     </tbody>
                 </table>
@@ -1395,7 +1395,7 @@ ASSETS_PATH = str(SCRIPT_DIR.parent.parent / "_ASSETS_/Cranberry")
                     同一目录下的 <code>Biped/Program.py:63-64</code> 用的名字与磁盘上的
                     <code>Biped/PostProcessor.pt</code> 一致，问题只在 Quadruped。</p>
                 <p><strong>怎么办</strong>：本地先改名对齐代码（或改代码对齐文件名），别用 <code>git mv</code> 之外的一次性
-                    <code>mv</code> 做——大小写-only 的重命名在 git 里容易丢。长期看这是第 17 章「跨平台排错」的典型条目：
+                    <code>mv</code> 做——大小写-only 的重命名在 git 里容易丢。长期看这是第 18 章「跨平台排错」的典型条目：
                     <em>Windows 上跑通不等于路径正确</em>。</p>
             </div>
         </details>
@@ -1506,7 +1506,7 @@ for ts in (None, 0.5, [0.5], np.array([0.5, 0.6])):
                     <code>Instructions.txt</code>（本章 <code>convert</code> 用法就来自它们）</li>
                 <li><code>Demos/Actor/Program.py</code> —— 只加载模型不加载动作的最小例子，
                     看清楚 rest pose 从 <code>Model.glb</code> 到 <code>ZeroTransforms</code> 的那一步（第 18-21 行）</li>
-                <li><a href="12-特征工程与数据管线.html">第 12 章 · 特征工程与数据管线</a> —— 同一批世界矩阵如何被各 Module 消费、Unity 研究线的对应写法，
+                <li><a href="13-特征工程与数据管线.html">第 13 章 · 特征工程与数据管线</a> —— 同一批世界矩阵如何被各 Module 消费、Unity 研究线的对应写法，
                     以及特征维度量级的估算表</li>
             </ul>
         </div>

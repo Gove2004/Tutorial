@@ -32,7 +32,7 @@
  <h1>前向与逆向运动学：从关节角到末端位置，再倒回去</h1>
 
  <p class="intro">这一章只讲一句话：<strong>前向运动学（FK）是确定的、便宜的、可批量的；逆向运动学（IK）是多解的、迭代的、只能近似的。</strong>
- 上一章我们看到角色在场景里就是一堆 4×4 矩阵的行；本章要把这些矩阵<em>串起来</em>。这句话在第 14 章（可微 FK 当损失）和第 15 章（控制器最后三道修正）会各撞见一次。</p>
+ 上一章我们看到角色在场景里就是一堆 4×4 矩阵的行；本章要把这些矩阵<em>串起来</em>。这句话在第 15 章（可微 FK 当损失）和第 16 章（控制器最后三道修正）会各撞见一次。</p>
 
  <h2>先把两个词的分工钉死</h2>
 
@@ -42,7 +42,7 @@
  <table class="comparison">
  <thead><tr><th>前向运动学 FK</th><th>逆向运动学 IK</th></tr></thead>
  <tbody><tr>
- <td class="good">输入：每骨<em>局部</em>变换 + 根变换 → 输出：每骨<em>世界</em>变换<br>解唯一；<code>J</code> 次 4×4 乘法，批量维一次广播<br>可微、可训练（第 14 章直接当损失层）</td>
+ <td class="good">输入：每骨<em>局部</em>变换 + 根变换 → 输出：每骨<em>世界</em>变换<br>解唯一；<code>J</code> 次 4×4 乘法，批量维一次广播<br>可微、可训练（第 15 章直接当损失层）</td>
  <td class="bad">输入：某几根骨想要的<em>世界</em>位置 → 输出：整条链的局部旋转<br>通常 2 组甚至无穷多组解；只能迭代逼近<br>不求逆、不进训练，只在运行时后处理出现</td>
  </tr></tbody>
  </table>
@@ -558,7 +558,7 @@ def RestoreBoneAlignments(self, names_or_indices=None):
  <div class="step"><div class="step-number">5</div><div class="step-content"><strong><code>Actor.SyncToScene()</code></strong>：一次父先子后的逐行搬运，交给蒙皮渲染。</div></div>
  </div>
 
- <p>这条链的另一端通向第 14 章。做「姿态重建」的那个 demo 把 FK 直接写成网络的一层，并在送进 FK <em>之前</em>就把旋转正交化：</p>
+ <p>这条链的另一端通向第 15 章。做「姿态重建」的那个 demo 把 FK 直接写成网络的一层，并在送进 FK <em>之前</em>就把旋转正交化：</p>
 
 <pre><code class="language-python"># 文件：Demos/AI/Reconstruction/Program.py（第 55-70 行，节选）
 def forward(self, values):
@@ -637,7 +637,7 @@ foreach (GenericIK IK in IKComponents) {
     IK.Solve();
 }</code></pre>
  <p>目标不是手摆的，是从<code>ContactModule</code>的<em>接触标签</em>算出来的（<code>ComputeTarget</code>按射线取地面位置，再用
- <code>ContactChangeRatio</code>在「当前帧」与「一小段轨迹的均值」之间插值以抑制脚部抖动）。<strong>这和 Python 侧<code>LegIK.SolveAnkle(contact, ...)</code>是同一件事</strong>：数据里的接触概率当权重，把脚钉到该钉的位置。第 15 章会看到它在实时控制器里的最终形态。</p>
+ <code>ContactChangeRatio</code>在「当前帧」与「一小段轨迹的均值」之间插值以抑制脚部抖动）。<strong>这和 Python 侧<code>LegIK.SolveAnkle(contact, ...)</code>是同一件事</strong>：数据里的接触概率当权重，把脚钉到该钉的位置。第 16 章会看到它在实时控制器里的最终形态。</p>
  </div>
  </div>
 
@@ -702,15 +702,14 @@ foreach (GenericIK IK in IKComponents) {
  <li>FABRIK：一条链一个目标；进<code>Solve</code>的坐标一律是世界坐标，内部搬进<em>链首骨</em>的局部空间；两趟交替只动位置、只保<em>当前</em>骨长；<code>threshold</code>比平方距离，不可达时跑满<code>max_iterations</code>；唯一昂贵的<code>_assign</code>在循环外一次。</li>
  <li><code>_assign</code>的<code>FK=True</code>不是「跑一遍 ComputeFK」，而是「把每骨的后代按旧偏移重挂」；代价随骨架深度增长，所以运行时把趟数压到 1，省的是<em>写回</em>不是迭代。</li>
  <li>pole 的旋转轴是「链首→目标」这条链轴，Rodrigues 三项逐字可见，只作用于<code>BoneIndices[1:-1]</code>；两骨链没有中间关节，pole 自动失效。运行时把 pole 定义成「膝盖自己朝的前方」，作用是防翻转。</li>
- <li>FK 的第二身份是守卫：<code>RestoreBoneLengths</code>（改位置不改旋转）与<code>RestoreBoneAlignments</code>（改旋转不改位置、只处理独子骨）互为逆工序，同一份<code>ComputeFK</code>既是运行时的守卫也是第 14 章可微损失的最后一层。</li>
+ <li>FK 的第二身份是守卫：<code>RestoreBoneLengths</code>（改位置不改旋转）与<code>RestoreBoneAlignments</code>（改旋转不改位置、只处理独子骨）互为逆工序，同一份<code>ComputeFK</code>既是运行时的守卫也是第 15 章可微损失的最后一层。</li>
  </ul>
 
  <div class="callout callout-info">
  <strong>延伸阅读</strong>：<ul> <li><a href="https://facebookresearch.github.io/ai4animationpy/architecture/overview/" target="_blank">官方
  Architecture Overview</a>—Skeleton / Motion / Module 的官方分层说明</li> <li>
  <a href="https://facebookresearch.github.io/ai4animationpy/api/actor/" target="_blank">Actor API 参考</a>—<code>SyncToScene</code>、
- <code>SyncFromScene</code>的逐条接口</li> <li>Tolani, Varghese &amp; Badler, <em>Reach: An IK algorithm for long movement chains</em>, IJRR
- 2011 — FABRIK 原论文；本仓库<code>IK/FABRIK.py</code>是它的单目标、无可达性预投影的简化版</li> <li>本教程：第 03 章（数学层：批量维与角度制）、第 04 章（<code>Scene.Transforms</code>与实体生命周期）、第 14 章（可微 FK 当几何损失）、第 15 章（运行时后处理三道修正）</li> </ul>
+ <code>SyncFromScene</code>的逐条接口</li> <li>Andreas Aristidou, Joan Lasenby, <em>FABRIK: A Fast, Iterative Solver for the Inverse Kinematics Problem</em>, Graphical Models 73(5), 2011 — FABRIK 原论文；本仓库<code>IK/FABRIK.py</code>是它的单目标、无可达性预投影的简化版</li> <li>本教程：第 03 章（数学层：批量维与角度制）、第 04 章（<code>Scene.Transforms</code>与实体生命周期）、第 15 章（可微 FK 当几何损失）、第 16 章（运行时后处理三道修正）</li> </ul>
  </div>
 
  <p>到这里，「局部旋转 ⇄ 世界姿态」这条几何通路已经打通：正着走是<code>ComputeFK</code>，反着走是 FABRIK 的两趟交替，中间那条<code>ZeroTransforms</code>是两者共同的基准。下一章开始，问题变成<strong>谁来产生这些局部旋转</strong>——PFNN 用一个相位向量去问一组 MLP，每个 MLP

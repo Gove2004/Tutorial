@@ -2,96 +2,159 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <script src="assets/theme.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
     <title>角色动画生成的深度学习发展史 - 完整教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/theme-tech.css">
-    <link rel="stylesheet" href="assets/theme-dark.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
 </head>
 <body>
+    <div class="page-toolbar">
+        <a href="conclusion.html" style="margin-right: 0.85em;">课程总结</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
     <main>
         <h1>角色动画生成的深度学习发展史</h1>
-        <p class="intro">从动画师手 K 关键帧，到 AI 读懂一句话就生成一段自然动作——完整梳理"让虚拟角色动起来"这条技术线 20 年的演进脉络。</p>
+
+        <p class="intro">
+            从关键帧和动作捕捉，到运动流形、相位函数、文本生成与物理强化学习。
+            这门课不按论文逐篇复述，而是沿着一条主线回答：<strong>给定控制信号或文字，怎样让虚拟角色动得自然、可控、符合物理。</strong>
+            八章正文加一页课程总结，适合作为进入 AI4Animation、文生动作和物理角色控制之前的路线图。
+        </p>
+
+        <div class="version-info">
+            <p><strong>版本：</strong>2026-12-24 修订版。8 章正文 + 课程总结；统一双主题与 CSS 令牌；论文年份与会议信息按正式出版记录校订，预印本与正式版分列。</p>
+        </div>
 
         <div class="callout callout-info">
-            <strong>关于本教程</strong>：
-            <ul>
-                <li><strong>前置知识</strong>：有编程/游戏开发基础即可；本教程会从零解释每个关键概念，不需要深度学习的背景</li>
-                <li><strong>学习深度</strong>：系统掌握——不止列论文，还讲"为什么这样演进"和"每代方法的致命缺陷"</li>
-                <li><strong>主题风格</strong>：技术蓝（tech），适合计算机视觉/游戏开发方向的系统学习</li>
-                <li><strong>目标读者</strong>：准备进入"角色动画生成/三维重建"研究方向的学生、游戏开发者</li>
-            </ul>
+            <p><strong>一条主线：</strong>拼 → 学 → 控 → 生 → 物。</p>
+            <p>传统方法在“拼”已有的动作片段；Holden 2016 开始把动作压成可优化的流形；PFNN 用相位调制网络权重，解决实时控制；2022 年以后扩散模型与离散 token 把文字变成动作；物理强化学习则让角色在仿真器里真正站稳、受力和恢复平衡。五条线不是依次淘汰，而是从 2022 年起不断互相借用。</p>
         </div>
 
-        <div class="callout callout-tip">
-            <strong>学习建议</strong>：本教程建议按顺序阅读。前 3 章讲"AI 之前的世界"，第 4-7 章是深度学习演进的主线，第 8 章帮你把所有碎片拼成一张地图。每章末尾都有思考题，建议动手写一遍答案再继续。
-        </div>
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["传统拼接&lt;br&gt;Motion Graphs 2002&lt;br&gt;Motion Matching 2016"] --> B["流形与实时控制&lt;br&gt;Holden 2016 · PFNN 2017"]
+    B --> C["神经相位与分层控制&lt;br&gt;NSM 2019 · LMP 2020 · NAL 2021"]
+    C --> D["条件生成&lt;br&gt;T2M 2022 · MDM 2023&lt;br&gt;MLD 2023 · MotionGPT 2023"]
+    E["物理强化学习&lt;br&gt;DeepLoco 2017&lt;br&gt;DeepMimic 2018 · AMP 2021"] --> F["物理与生成合流&lt;br&gt;PhysDiff 2023 等"]
+    A -. "数据与匹配思想" .-> D
+    C -. "控制先验" .-> E
+    D --> F
+            </div>
+            <figcaption>课程地图。实线是主要历史推进，虚线是跨路线影响；年份指论文正式发表或预印本首次公开的年份。</figcaption>
+        </figure>
 
-        <h2>课程目录</h2>
+        <h2>章节</h2>
 
         <div class="chapter-list">
             <div class="chapter-item">
                 <span class="chapter-badge basic">基础</span>
-                <h3><a href="01-绪论-什么是角色动画生成.html">01 - 绪论：什么是角色动画生成</a></h3>
-                <p>一个定义、三个子问题、为什么这个方向值得研究，以及贯穿全教程的"主线地图"</p>
+                <h3><a href="01-绪论-什么是角色动画生成.html">01 · 绪论：什么是角色动画生成</a></h3>
+                <p>定义研究对象，拆出“表示、控制、生成、物理”四个问题；用一张时间线和五条路线建立全局坐标。</p>
             </div>
-
             <div class="chapter-item">
                 <span class="chapter-badge basic">基础</span>
-                <h3><a href="02-传统方法-关键帧与动作捕捉.html">02 - 传统方法（上）：关键帧与动作捕捉</a></h3>
-                <p>AI 之前，动画是怎么做出来的：关键帧、动捕、重定向，以及它们的成本痛点</p>
+                <h3><a href="02-传统方法-关键帧与动作捕捉.html">02 · 传统方法（上）：关键帧、动作捕捉与状态机</a></h3>
+                <p>关键帧、动作捕捉、重定向与混合树各自解决什么；为什么手工过渡会在状态数量增长后失控。</p>
             </div>
-
-            <div class="chapter-item">
-                <span class="chapter-badge basic">基础</span>
-                <h3><a href="03-传统方法-运动图与运动匹配.html">03 - 传统方法（下）：运动图与运动匹配</a></h3>
-                <p>从"搜索拼接"到 Motion Matching：为什么动作库再大也绕不开泛化难题</p>
-            </div>
-
             <div class="chapter-item">
                 <span class="chapter-badge intermediate">进阶</span>
-                <h3><a href="04-深度学习入场-动作流形学习.html">04 - 深度学习入场：动作流形学习</a></h3>
-                <p>Holden 2016 的里程碑工作：如何用自编码器把动作"压缩"进一个可计算、可编辑的空间</p>
+                <h3><a href="03-传统方法-运动图与运动匹配.html">03 · 传统方法（下）：Motion Graphs 与 Motion Matching</a></h3>
+                <p>把动作片段变成可搜索的图或数据库；Motion Matching 为什么在《For Honor》之后成为工业主流。</p>
             </div>
-
             <div class="chapter-item">
                 <span class="chapter-badge intermediate">进阶</span>
-                <h3><a href="05-实时控制-相位函数网络.html">05 - 实时控制：相位函数网络</a></h3>
-                <p>PFNN、Local Motion Phases、Neural Animation Layering——AI4Animation 系列的核心思想</p>
+                <h3><a href="04-深度学习入场-动作流形学习.html">04 · 深度学习入场：运动流形与卷积自编码器</a></h3>
+                <p>Holden 2016 如何用一维卷积自编码器学习动作流形，并把“表示”与“高层控制”拆成两个独立部分。</p>
             </div>
-
             <div class="chapter-item">
                 <span class="chapter-badge intermediate">进阶</span>
-                <h3><a href="06-生成模型时代-文本到动作.html">06 - 生成模型时代：文本到动作</a></h3>
-                <p>扩散模型与 GPT 路线如何统治动作生成：T2M、MDM、MotionDiffuse、T2M-GPT、MotionGPT</p>
+                <h3><a href="05-实时控制-相位函数网络.html">05 · 实时控制：PFNN 与局部运动相位</a></h3>
+                <p>相位不是输入，而是用来插值整套网络权重；从 PFNN 到 NSM、LMP、NAL 的实时控制谱系。</p>
             </div>
-
             <div class="chapter-item">
-                <span class="chapter-badge advanced">高级</span>
-                <h3><a href="07-物理与学习-强化学习路线.html">07 - 物理与学习：强化学习路线</a></h3>
-                <p>动作好看但违反物理怎么办：DeepMimic、AMP 与物理正确的角色控制</p>
+                <span class="chapter-badge advanced">前沿</span>
+                <h3><a href="06-生成模型时代-文本到动作.html">06 · 生成模型时代：文本到动作</a></h3>
+                <p>HumanML3D、T2M、扩散模型、潜空间扩散与离散 token；把 T2M、MDM、MLD、T2M-GPT、MotionGPT 放回各自位置。</p>
             </div>
-
             <div class="chapter-item">
-                <span class="chapter-badge advanced">高级</span>
-                <h3><a href="08-脉络总结-论文清单与学习路径.html">08 - 脉络总结：论文清单与学习路径</a></h3>
-                <p>全教程时间线总览、关键论文速查表、数据集/术语表，以及给新人的行动路线</p>
+                <span class="chapter-badge advanced">前沿</span>
+                <h3><a href="07-物理与学习-强化学习路线.html">07 · 物理与学习：DeepMimic、AMP 与生成先验</a></h3>
+                <p>为什么运动学生成的动作会脚滑、穿地；DeepMimic 和 AMP 如何用强化学习把动作放进物理仿真器。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">速查</span>
+                <h3><a href="08-脉络总结-论文清单与学习路径.html">08 · 脉络总结：论文清单、数据集与学习路径</a></h3>
+                <p>按年代整理核心论文、数据集、术语和链接，给出一条从读论文到动手复现的路径。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">总结</span>
+                <h3><a href="conclusion.html">课程总结 · 知识地图与复习卡</a></h3>
+                <p>一张知识地图、逐章复习卡、符号与术语速查、常见陷阱和进阶路线。</p>
             </div>
         </div>
 
-        <h2>学习资源</h2>
-        <ul>
-            <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank">AI4Animation：Bringing Characters to Life with Computer Brains in Unity</a></li>
-            <li><a href="https://github.com/humanmotion" target="_blank">Human Motion Diffusion Model (MDM) 官方仓库</a></li>
-            <li><a href="https://theorangeduck.com/" target="_blank">Daniel Holden（动作学习领域核心作者）个人主页</a></li>
-        </ul>
+        <h2>怎么读</h2>
 
-        <h2>本教程主线（先记住这一句）</h2>
-        <div class="definition">
-            <h4>一句话看懂 20 年演进</h4>
-            <p><strong>数据越来越大、条件越来越多、生成越来越自然</strong>——从"拼动作"（运动图/运动匹配）进化到"学动作"（自编码器/相位网络），再到"生成动作"（扩散模型/GPT），最后到"物理正确地生成动作"（强化学习）。</p>
+        <div class="steps">
+            <div class="step">
+                <span class="step-number">1</span>
+                <div class="step-content">
+                    <h4>先读第 1 章，建立时间线</h4>
+                    <p>记住五条路线和它们各自回答的问题，后面每章都能挂到这张地图上。</p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">2</span>
+                <div class="step-content">
+                    <h4>第 2–3 章看传统方法，不要跳</h4>
+                    <p>Motion Matching 至今仍是大量游戏的运行时基线。理解“检索 + 混合”的代价，才能看清深度学习真正改了什么。</p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">3</span>
+                <div class="step-content">
+                    <h4>第 4–5 章连着读</h4>
+                    <p>Holden 2016 把动作压成流形，PFNN 解决流形上的实时控制。两章共享同一个作者团队，问题意识是连续的。</p>
+                </div>
+            </div>
+            <div class="step">
+                <span class="step-number">4</span>
+                <div class="step-content">
+                    <h4>第 6–7 章按兴趣选读，最后用第 8 章和总结页查漏</h4>
+                    <p>做游戏运行时控制，优先 5 + 7；做文生动作，优先 6 + 7 的物理约束部分；做研究综述，全部读完后再看第 8 章的论文清单。</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="callout callout-tip">
+            <p><strong>记号约定：</strong>正文中的年份尽量采用论文正式发表年份；arXiv 预印本与期刊/会议正式版不一致时，写成“arXiv 年份 / 正式版年份”。例如 MotionDiffuse 写作 arXiv 2022 / TPAMI 2024。</p>
         </div>
     </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="01-绪论-什么是角色动画生成.html">开始阅读：第 1 章 →</a>
+            <a href="conclusion.html">课程总结 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
 </body>
 </html>

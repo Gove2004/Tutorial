@@ -27,9 +27,9 @@
     <main>
         <h1>AI4Animation 深度学习角色动画教程</h1>
         <p class="intro">
-            把两份代码库读成一门课：动捕数据如何变成网络能吃的特征，六代方法如何让程序合成出脚步与节奏，
+            把两份代码库读成一门课：动捕数据如何变成网络能吃的特征，六代代码方法加上 2021 年的 NAL 分层论文如何让程序合成出脚步、节奏与交互，
             训练好的模型如何每 33 毫秒吐出一帧全身姿态。主线用可直接运行的 Python 重写版，
-            对照 Unity / C# 的论文原始实现。
+            对照 Unity / C# 的论文原始实现，最后收在评估方法与研究前沿。
         </p>
 
         <div class="callout callout-info">
@@ -40,7 +40,7 @@
                 <li><strong>学习深度</strong>：系统掌握 + 能跑通。每章从「为什么这样设计」讲到「怎么调、哪里会翻车」，
                     代码片段全部取自本地真实文件并标注路径与行号</li>
                 <li><strong>讲解对象</strong>：
-                    <code>E:\Projects\Study\AI4Animation</code>（Unity / C# 研究线，2017–2024 六代技术，含训练权重与完整工具链）与
+                    <code>E:\Projects\Study\AI4Animation</code>（Unity / C# 研究线，2017–2024 六代代码线，外加 2021 年只有论文与视频的 NAL，含训练权重与完整工具链）与
                     <code>E:\Projects\Study\AI4AnimationPy</code>（Python 重写版，NumPy / PyTorch + raylib，几十行代码就能让骨骼动起来）</li>
                 <li><strong>主题风格</strong>：技术蓝。内容主体是算法、张量形状与渲染管线，蓝色调与代码高亮、Mermaid 流程图最协调，
                     长时间阅读眼睛负担也小</li>
@@ -77,49 +77,55 @@
         </p>
 
         <p>
-            六代技术就是在用六种办法回答同一个问题：<strong>怎么让网络知道自己处在周期的哪一相、处在哪种运动模式里</strong>。
+            六代代码技术是在用六种办法回答同一个问题：<strong>怎么让网络知道自己处在周期的哪一相、处在哪种运动模式里</strong>。
             从手工设计的相位变量，一路走到让网络自己学出周期结构、学出离散码本。
+            2021 年的 NAL 则换了提问方式：把「生成什么姿态」和「由谁决定怎么动」拆开，用轨迹接口处理动作组合。
         </p>
 
         <figure class="diagram">
-            <svg viewBox="0 0 860 300" role="img" aria-label="时间线：2017 PFNN 相位函数控制点，2018 MANN 门控网络混合专家，2019 NSM 场景交互编码，2020 LMP 局部运动相位，2022 DeepPhase 周期自编码器学习相位流形，2024 码本匹配用类别分布统一生成与控制">
-                <line x1="40" y1="150" x2="820" y2="150" stroke="var(--text-muted)" stroke-width="2"/>
-                <polygon points="820,144 832,150 820,156" fill="var(--text-muted)"/>
-                <text x="838" y="155" text-anchor="end" fill="var(--text-muted)" font-size="13">时间</text>
+            <svg viewBox="0 0 860 300" role="img" aria-label="时间线：2017 PFNN 相位函数控制点，2018 MANN 门控网络混合专家，2019 NSM 场景交互编码，2020 LMP 局部运动相位，2021 NAL 控制与生成解耦（仅论文），2022 DeepPhase 周期自编码器学习相位流形，2024 码本匹配用类别分布统一生成与控制">
+                <line x1="36" y1="150" x2="824" y2="150" stroke="var(--text-muted)" stroke-width="2"/>
+                <polygon points="824,144 836,150 824,156" fill="var(--text-muted)"/>
+                <text x="848" y="155" text-anchor="end" fill="var(--text-muted)" font-size="12">时间</text>
 
-                <circle cx="100" cy="150" r="6" fill="var(--primary)"/>
-                <line x1="100" y1="144" x2="100" y2="106" stroke="var(--border)" stroke-width="1.5"/>
-                <text x="100" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2017 PFNN</text>
-                <text x="100" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">相位函数插值权重</text>
+                <circle cx="78" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="78" y1="144" x2="78" y2="106" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="78" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2017 PFNN</text>
+                <text x="78" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">相位函数插值权重</text>
 
-                <circle cx="240" cy="150" r="6" fill="var(--primary)"/>
-                <line x1="240" y1="156" x2="240" y2="194" stroke="var(--border)" stroke-width="1.5"/>
-                <text x="240" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2018 MANN</text>
-                <text x="240" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">门控网络混合专家</text>
+                <circle cx="194" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="194" y1="156" x2="194" y2="194" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="194" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2018 MANN</text>
+                <text x="194" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">门控网络混合专家</text>
 
-                <circle cx="380" cy="150" r="6" fill="var(--primary)"/>
-                <line x1="380" y1="144" x2="380" y2="106" stroke="var(--border)" stroke-width="1.5"/>
-                <text x="380" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2019 NSM</text>
-                <text x="380" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">场景几何 + 状态机</text>
+                <circle cx="310" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="310" y1="144" x2="310" y2="106" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="310" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2019 NSM</text>
+                <text x="310" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">场景几何 + 状态机</text>
 
-                <circle cx="520" cy="150" r="6" fill="var(--primary)"/>
-                <line x1="520" y1="156" x2="520" y2="194" stroke="var(--border)" stroke-width="1.5"/>
-                <text x="520" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2020 LMP</text>
-                <text x="520" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">局部运动相位</text>
+                <circle cx="426" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="426" y1="156" x2="426" y2="194" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="426" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2020 LMP</text>
+                <text x="426" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">局部运动相位</text>
+
+                <circle cx="542" cy="150" r="6" fill="var(--callout-warning-bar)"/>
+                <line x1="542" y1="144" x2="542" y2="106" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="542" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2021 NAL</text>
+                <text x="542" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">控制与生成解耦</text>
 
                 <circle cx="660" cy="150" r="6" fill="var(--primary)"/>
-                <line x1="660" y1="144" x2="660" y2="106" stroke="var(--border)" stroke-width="1.5"/>
-                <text x="660" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2022 DeepPhase</text>
-                <text x="660" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">周期自编码器</text>
+                <line x1="660" y1="156" x2="660" y2="194" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="660" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2022 DeepPhase</text>
+                <text x="660" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">周期自编码器</text>
 
-                <circle cx="790" cy="150" r="6" fill="var(--callout-tip-bar)"/>
-                <line x1="790" y1="156" x2="790" y2="194" stroke="var(--border)" stroke-width="1.5"/>
-                <text x="790" y="212" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2024 CBM</text>
-                <text x="790" y="232" text-anchor="middle" fill="var(--text-muted)" font-size="12">类别码本匹配</text>
+                <circle cx="790" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="790" y1="144" x2="790" y2="106" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="790" y="88" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2024 CBM</text>
+                <text x="790" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="12">类别码本匹配</text>
 
-                <text x="430" y="278" text-anchor="middle" fill="var(--text-muted)" font-size="13">共同主线：如何让网络知道自己处在运动的哪个「相」上</text>
+                <text x="430" y="272" text-anchor="middle" fill="var(--text-muted)" font-size="13">共同主线：让网络知道自己处在运动的哪个「相」上；橙色节点 NAL 为论文专章，仓库无代码</text>
             </svg>
-            <figcaption>六代技术都在解同一道题——歧义消解。第 06 到 11 章按这条时间线展开</figcaption>
+            <figcaption>六代代码技术都在解同一道题——歧义消解；2021 的 NAL 从控制解耦角度给出另一种答案。第 06 到 12 章按这条时间线展开</figcaption>
         </figure>
 
         <h2>两份仓库，一条主线</h2>
@@ -132,17 +138,17 @@
 
         <figure class="diagram">
             <pre class="mermaid">
-flowchart LR
-    Q["想学会<br/>神经角色动画"] --> PY["AI4AnimationPy<br/>Python 重写版"]
-    Q --> UN["AI4Animation<br/>Unity / C# 研究线"]
-    PY --> P1["可读的特征/模型/训练代码<br/>几十行让骨骼动起来"]
-    PY --> P2["可微 FK、周期自编码器<br/>码本匹配的真实实现"]
-    UN --> U1["论文原始实现<br/>训练权重与数据"]
-    UN --> U2["动画师工具与<br/>游戏运行时接入"]
-    P1 --> SK["第一部分 01-05<br/>地基"]
+flowchart TB
+    Q["想学会神经角色动画"] --> PY["AI4AnimationPy（Python 版）"]
+    Q --> UN["AI4Animation（Unity / C#）"]
+    PY --> P1["可读的特征、模型、训练代码"]
+    PY --> P2["可微 FK、PAE、码本匹配"]
+    UN --> U1["论文原始实现、权重与数据"]
+    UN --> U2["动画师工具与游戏运行时"]
+    P1 --> SK["第一部分 01-05 地基"]
     P2 --> SK
-    U1 --> MK["第二部分 06-11<br/>六代方法谱系"]
-    U2 --> RK["第三/四部分 12-17<br/>数据、训练与落地"]
+    U1 --> MK["第二部分 06-12 方法谱系"]
+    U2 --> RK["第三至五部分 13-19 工程、落地与评估"]
     SK --> MK
     MK --> RK
             </pre>
@@ -166,7 +172,7 @@ flowchart LR
                 <tr>
                     <td>承载的东西</td>
                     <td class="good">数学层、特征模块、模型、训练循环、IK、运行时的<strong>干净可读实现</strong></td>
-                    <td class="good">六代论文的<strong>原始实现</strong>、训练好的权重、动画师工具、游戏侧接入</td>
+                    <td class="good">六代代码线的<strong>原始实现</strong>、训练好的权重、动画师工具、游戏侧接入（2021 NAL 仅论文与视频）</td>
                 </tr>
                 <tr>
                     <td>学习用途</td>
@@ -178,9 +184,10 @@ flowchart LR
 
         <p>
             所以课程结构是这样长出来的：<strong>第一部分</strong>把「数据—数学—运行时—运动学」这块地基一次打牢（Python 为主，Unity 对照）；
-            <strong>第二部分</strong>沿论文时间线讲六代方法如何一步步消解歧义；
+            <strong>第二部分</strong>沿论文时间线讲六代代码方法如何一步步消解歧义，并在第 10 章插入 2021 年 NAL 的控制解耦论文；
             <strong>第三部分</strong>把特征工程、训练循环和可微 FK 这些工程能力补齐；
-            <strong>第四部分</strong>回到运行时与实战，最后附一本排错手册。
+            <strong>第四部分</strong>回到运行时与实战，最后附一本排错手册；
+            <strong>第五部分</strong>收在评估方法与研究前沿，回答「怎么证明它更好、下一步做什么」。
         </p>
 
         <h2>课程目录</h2>
@@ -215,13 +222,13 @@ flowchart LR
             </div>
         </div>
 
-        <h3>第二部分 · 方法谱系：六代技术在解同一道题</h3>
-        <p>每章独立可读，顺序读能看清一个想法如何被下一代改进。只关心最新技术可以直接跳第 10、11 章。</p>
+        <h3>第二部分 · 方法谱系：六代代码 + 2021 NAL 论文</h3>
+        <p>每章独立可读，顺序读能看清一个想法如何被下一代改进。只关心最新代码方法可以直接跳第 11、12 章；想理解「控制与生成解耦」看第 10 章。</p>
         <div class="chapter-list">
             <div class="chapter-item">
                 <span class="chapter-badge intermediate">进阶</span>
                 <h3><a href="06-PFNN相位函数神经网络.html">06 - PFNN：相位函数神经网络（2017）</a></h3>
-                <p>开山之作。用 4 个控制点的三次插值把「相位」变成一组会呼吸的权重，从而解决同一个控制信号对应多个步态相位的问题。含 TensorFlow 训练代码与三次插值推导，以及 Python 版里它的后代。</p>
+                <p>开山之作。用 4 个控制点的三次插值把「相位」变成一组会呼吸的权重，从而解决同一个控制信号对应多个步态相位的问题。含 13 页论文逐节导读（§4.2 地形拟合与 §8 评估对照）、TensorFlow 训练代码与三次插值推导，以及 Python 版里它的后代。</p>
             </div>
             <div class="chapter-item">
                 <span class="chapter-badge intermediate">进阶</span>
@@ -239,14 +246,19 @@ flowchart LR
                 <p>运球、投篮这类左右手不同步的动作，一个全局相位压不住。2020 用检索加 K 份专家参数混合来估姿态，2022 把相位升格成可外部驱动的状态；本章到代码里逐条核对哪些说法站得住——包括那套在本地根本没有实现的「神经动力系统」。</p>
             </div>
             <div class="chapter-item">
-                <span class="chapter-badge advanced">高级</span>
-                <h3><a href="10-DeepPhase周期自编码器.html">10 - DeepPhase：周期自编码器学相位（2022）</a></h3>
-                <p>相位不再由人设计，而是网络自己从数据里学出来。并排读研究线 <code>PAE.py</code> 与重写版 <code>PeriodicAutoencoder.py</code>：把 φ 折成二维 z、周期性由结构（sin 与 [cos, −sin] 流形行）保证——损失其实只有 MSE，网上流传的「角度损失」在这两份代码里都不存在。</p>
+                <span class="chapter-badge advanced">论文</span>
+                <h3><a href="10-神经动画分层与武术合成.html">10 - NAL：神经动画分层与武术合成（2021）</a></h3>
+                <p>官方仓库没有这一代的代码目录，本章按论文精读。核心是把任务无关的 MoE 运动生成器冻结，让待机、移动、攻击、受击、缠抱等控制模块只输出未来关节轨迹，再用覆盖 / 叠加 / 混合三种算子组合轨迹。含时间窗口与输入通道图、重定向控制与接触约束矩阵、训练与部署成本、重建与泛化实验，以及旧稿中作者、会议与代码位置错误的更正。</p>
             </div>
             <div class="chapter-item">
                 <span class="chapter-badge advanced">高级</span>
-                <h3><a href="11-码本匹配与离散潜空间.html">11 - 码本匹配：离散潜空间与 Gumbel 采样（2024）</a></h3>
-                <p>用类别分布解决歧义：码本条目 + 格内索引，既能离散检索又能逐帧复现原动画。两套代码给出两种答案——研究线用硬 one-hot 与直通梯度，重写版 <code>CodebookLayer</code> 走 Gumbel 软概率。含 CxM 的结构差别与六代方法的收束表。</p>
+                <h3><a href="11-DeepPhase周期自编码器.html">11 - DeepPhase：周期自编码器学相位（2022）</a></h3>
+                <p>相位不再由人设计，而是网络自己从数据里学出来。并排读研究线 <code>PAE.py</code> 与重写版 <code>PeriodicAutoencoder.py</code>：把 φ 折成二维 z、周期性由结构（sin 与 [cos, −sin] 流形行）保证——损失其实只有 MSE，网上流传的「角度损失」在这两份代码里都不存在。本章最后补充了周期假设、通道数与隐式语义三项局限。</p>
+            </div>
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="12-码本匹配与离散潜空间.html">12 - 码本匹配：离散潜空间与 Gumbel 采样（2024）</a></h3>
+                <p>用类别分布解决歧义：码本条目 + 格内索引，既能离散检索又能逐帧复现原动画。两套代码给出两种答案——研究线用硬 one-hot 与直通梯度，重写版 <code>CodebookLayer</code> 走 Gumbel 软概率。含 CxM 的结构差别、六代方法的收束表，以及码本大小与全身覆盖带来的局限。</p>
             </div>
         </div>
 
@@ -255,17 +267,17 @@ flowchart LR
         <div class="chapter-list">
             <div class="chapter-item">
                 <span class="chapter-badge intermediate">进阶</span>
-                <h3><a href="12-特征工程与数据管线.html">12 - 特征工程与数据管线</a></h3>
+                <h3><a href="13-特征工程与数据管线.html">13 - 特征工程与数据管线</a></h3>
                 <p>运动模块家族（MotionModule / RootModule / ContactModule / MirrorModule / GuidanceModule）如何分层算出一条特征向量的各段、<code>FeedTensor</code> 与 <code>ReadTensor</code> 的顺序协议为什么是隐式合约、<code>DataSampler</code> 怎么拼出一个 batch、归一化统计量为什么要跟着模型走，并与 Unity 侧各代的 C# 特征模块（<code>Scripts/DataProcessing/Modules</code> 与 <code>Scripts/Animation/Modules</code>）逐项对照。</p>
             </div>
             <div class="chapter-item">
                 <span class="chapter-badge intermediate">进阶</span>
-                <h3><a href="13-训练循环与优化器.html">13 - 训练循环与优化器</a></h3>
+                <h3><a href="14-训练循环与优化器.html">14 - 训练循环与优化器</a></h3>
                 <p>从一个 100 行的 demo 讲清整个训练机器：<code>learn</code> 的三参数契约、生成器驱动的无限训练流、余弦退火与 AdamW、运行统计归一化、损失曲线绘制，以及 loss 不降时该看哪几个数。</p>
             </div>
             <div class="chapter-item">
                 <span class="chapter-badge advanced">高级</span>
-                <h3><a href="14-可微前向运动学与几何损失.html">14 - 可微前向运动学与几何损失</a></h3>
+                <h3><a href="15-可微前向运动学与几何损失.html">15 - 可微前向运动学与几何损失</a></h3>
                 <p>Python 版独有的能力：把骨骼装进计算图，让梯度穿过 FK。为什么只在特征上做 MSE 会让骨长漂移，怎么用几何损失修正，以及这套思路与相位/姿态分离的关系。</p>
             </div>
         </div>
@@ -274,22 +286,32 @@ flowchart LR
         <div class="chapter-list">
             <div class="chapter-item">
                 <span class="chapter-badge advanced">高级</span>
-                <h3><a href="15-实时角色控制器.html">15 - 实时角色控制器：从网络输出到每帧姿态</a></h3>
+                <h3><a href="16-实时角色控制器.html">16 - 实时角色控制器：从网络输出到每帧姿态</a></h3>
                 <p>模型训完了，怎么在一帧 16.7 毫秒里跑完：六代 Unity 控制器的责任搬家（232 → 41 → 861 行）、跳变的速度指令如何经 PID 平滑成控制特征、ONNX / Sentis 推理加载，以及 Python 侧 Actor 与 Biped demo 的对照读法。</p>
             </div>
             <div class="chapter-item">
                 <span class="chapter-badge advanced">高级</span>
-                <h3><a href="16-实战从动捕数据到可控角色.html">16 - 实战：用自己的动捕数据训练一个控制器</a></h3>
+                <h3><a href="17-实战从动捕数据到可控角色.html">17 - 实战：用自己的动捕数据训练一个控制器</a></h3>
                 <p>端到端走一遍：装环境、把 BVH / GLB 导成 npz、训练前先肉眼过一遍数据、定义特征（全章最贵的一步）、把配置降到能跑再挂上损失曲线、接入运行时，最后是一张既靠眼睛也靠几个能算的量的验收清单。每步给真实命令与返工成本。</p>
             </div>
             <div class="chapter-item">
                 <span class="chapter-badge advanced">高级</span>
-                <h3><a href="17-排错手册与性能剖析.html">17 - 排错手册与性能剖析</a></h3>
-                <p>症状 → 原因 → 解决的总表：维度对不上、训练不收敛、脚打滑、姿态抖动、模型加载失败、窗口起不来；再加上帧预算的测量方法与_profiler_的真实输出。</p>
+                <h3><a href="18-排错手册与性能剖析.html">18 - 排错手册与性能剖析</a></h3>
+                <p>症状 → 原因 → 解决的总表：维度对不上、训练不收敛、脚打滑、姿态抖动、模型加载失败、窗口起不来；再加上帧预算的测量方法与 <code>_profiler_</code> 的真实输出。</p>
+            </div>
+        </div>
+
+        <h3>第五部分 · 评估与研究前沿</h3>
+        <p>从「做得出来」走到「证明它有效、知道下一步往哪走」。</p>
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">综合</span>
+                <h3><a href="19-评估方法与研究前沿.html">19 - 评估方法与研究前沿：怎样证明它真的更好</a></h3>
+                <p>把评估拆成定量指标、用户研究与对照边界三面：重建 / 跟随误差、脚滑、稳定性、延迟与用户研究各自怎么测、容易怎么误读。含 NAL 泛化误差图、兼容数据集清单、运动学 / 扩散 / 文本 / 物理 RL 的技术版图、七个开放问题、四个可落地的研究切入点与七篇核心论文的完整信息。</p>
             </div>
             <div class="chapter-item">
                 <h3><a href="conclusion.html">课程总结 — 快速复习</a></h3>
-                <p>全课程知识地图、逐章要点浓缩、概念与 API 速查表、陷阱清单与进阶路径。单独打开即可复习整门课程。</p>
+                <p>全课程知识地图、19 章逐章要点浓缩、概念与 API 速查表、陷阱清单与进阶路径。单独打开即可复习整门课程。</p>
             </div>
         </div>
 
@@ -307,26 +329,26 @@ flowchart LR
                 <div class="step-number">2</div>
                 <div class="step-content">
                     <strong>别跳地基</strong>：第 02–05 章定义了后面所有张量的形状与空间约定。所有模型的输入输出都是这些矩阵和由它们派生的特征，
-                    跳过它，第 12 章之后的维度会一直「知其然不知其所以然」。
+                    跳过它，第 13 章之后的维度会一直「知其然不知其所以然」。
                 </div>
             </div>
             <div class="step">
                 <div class="step-number">3</div>
                 <div class="step-content">
-                    <strong>按代际读方法</strong>：第 06–11 章每章都能独立读，但顺序读能看清「相位」这个概念如何从手工变量变成网络自己学出来的流形。
+                    <strong>按代际读方法</strong>：第 06–12 章每章都能独立读，但顺序读能看清「相位」这个概念如何从手工变量变成网络自己学出来的流形；第 10 章 NAL 是论文专章，正好提供「控制解耦」这条支线。
                 </div>
             </div>
             <div class="step">
                 <div class="step-number">4</div>
                 <div class="step-content">
-                    <strong>动手训练一次</strong>：第 12–14 章讲特征与训练机器，第 15 章讲运行时，第 16 章带你把一份自己的数据走完全部流程。
-                    哪怕不训练大模型，也建议至少跑通第 13 章的玩具训练和第 16 章的小规模实验——看到角色动起来那一刻，前面所有公式会变得具体。
+                    <strong>动手训练一次</strong>：第 13–15 章讲特征、训练与可微 FK，第 16 章讲运行时，第 17 章带你把一份自己的数据走完全部流程。
+                    哪怕不训练大模型，也建议至少跑通第 14 章的玩具训练和第 17 章的小规模实验——看到角色动起来那一刻，前面所有公式会变得具体。
                 </div>
             </div>
             <div class="step">
                 <div class="step-number">5</div>
                 <div class="step-content">
-                    <strong>卡住时查手册</strong>：第 17 章是症状索引式的排错手册，最后用 <code>conclusion.html</code> 做整体复习。
+                    <strong>卡住时查手册</strong>：第 18 章是症状索引式的排错手册；读完主线后进第 19 章看评估方法与研究前沿，最后用 <code>conclusion.html</code> 做整体复习。
                 </div>
             </div>
         </div>
@@ -342,7 +364,8 @@ flowchart LR
             <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank">AI4Animation 官方仓库</a> — Unity / C# 研究线主页，含论文 PDF、视频与训练权重</li>
             <li><a href="https://github.com/facebookresearch/ai4animationpy" target="_blank">AI4AnimationPy</a> — Python 重写版本仓库，本教程主线代码所在</li>
             <li><a href="https://theorangeduck.com/media/uploads/other_stuff/phasefunction.pdf" target="_blank">PFNN 论文原文</a> — 第 06 章的原始出处</li>
-            <li><a href="https://www.ianxmason.com/posts/PAE/" target="_blank">周期自编码器补充说明</a> — DeepPhase 作者之一写的补充材料，对第 10 章很有帮助</li>
+            <li><a href="https://www.ipab.inf.ed.ac.uk/cgvu/starke2021.pdf" target="_blank">NAL 论文原文</a> — 第 10 章的原始出处；官方仓库 SIGGRAPH 2021 一节只提供论文与视频，没有代码</li>
+            <li><a href="https://www.ianxmason.com/posts/PAE/" target="_blank">周期自编码器补充说明</a> — DeepPhase 作者之一写的补充材料，对第 11 章很有帮助</li>
         </ul>
     </main>
 

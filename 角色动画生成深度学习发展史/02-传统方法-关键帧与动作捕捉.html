@@ -2,203 +2,195 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <script src="assets/theme.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>02 - 传统方法（上）：关键帧与动作捕捉 - 角色动画生成的深度学习发展史</title>
+    <meta name="color-scheme" content="light dark">
+    <title>02 - 传统方法（上）：关键帧、动作捕捉与状态机 - 角色动画生成的深度学习发展史</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/theme-tech.css">
-    <link rel="stylesheet" href="assets/theme-dark.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
 </head>
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
         <a href="01-绪论-什么是角色动画生成.html">← 上一章</a>
         <a href="03-传统方法-运动图与运动匹配.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
     <main>
-        <h1>传统方法（上）：关键帧与动作捕捉</h1>
+        <h1>关键帧、动作捕捉与状态机</h1>
 
-        <p>在深度学习出现之前，角色动画是怎么做出来的？这一章讲两个最"原始"的手段——<strong>关键帧动画</strong>和<strong>动作捕捉</strong>，以及它们共有的痛点。理解这些痛点，是理解后续一切深度学习方法的起点。</p>
+        <p class="intro">
+            在深度学习进入之前，游戏和影视已经有一套完整的动作生产与播放体系：动画师摆关键帧，演员做动作捕捉，程序按状态机把片段接起来。
+            这套体系今天仍然在用；理解它的成本和边界，才能判断后续每一篇论文到底改进了哪一环。
+        </p>
 
-        <h2>2.1 关键帧动画：动画师的手工时代</h2>
+        <h2>2.1 关键帧动画</h2>
 
-        <div class="definition">
-            <h4>关键帧（Keyframe）</h4>
-            <p>动画师在时间轴上设置若干"关键姿势"（key pose），软件自动插值出中间帧。一个"走路循环"可能只需要 4-8 个关键帧，中间帧由插值生成。</p>
-        </div>
+        <p>关键帧动画的基本单位是“姿态 + 时间”。动画师在时间轴上给少数关键帧摆好关节旋转，软件在关键帧之间插值，得到连续动作。曲线编辑器用来控制插值速度：匀速、缓入缓出、过冲，决定了动作的节奏和重量感。</p>
 
-        <p>这是最古老的动画技术，从二维动画继承而来。它的特点：</p>
-        <ul>
-            <li><strong>优点</strong>：完全可控，动画师想让它怎么动就怎么动，艺术表达最强</li>
-            <li><strong>缺点</strong>：极其昂贵。一个 AAA 游戏的角色，动画师可能要花数周手 K 一个复杂动作；动作库动辄数千个动画片段，人力成本惊人</li>
-            <li><strong>插值的坑</strong>：线性插值会导致关节角度"走捷径"（尤其旋转），所以需要贝塞尔曲线、样条插值等技巧——但插出来的动作仍然可能"机械感"很强</li>
-        </ul>
-
-        <h3>旋转插值的经典陷阱</h3>
-        <p>手 K 动画中最常见的技术细节：旋转不能简单线性插值。</p>
-
-<pre><code class="language-csharp">// 错误示范：欧拉角线性插值（会导致万向锁、走捷径）
-float yaw = Mathf.Lerp(a.eulerAngles.y, b.eulerAngles.y, t);
-
-// 正确做法：四元数球面插值
-Quaternion q = Quaternion.Slerp(a.rotation, b.rotation, t);
-</code></pre>
-
-        <div class="callout callout-info">
-            <strong>埋个伏笔</strong>：这个"旋转怎么表示"的问题，到了深度学习时代变成了"关节旋转用什么编码喂给网络"的问题——欧拉角、四元数、指数映射、位置+速度……不同的表示方法直接影响网络能不能学好。这是整个领域最基础也最容易被忽视的工程决策。
-        </div>
-
-        <h2>2.2 动作捕捉：让真人来演</h2>
-
-        <div class="definition">
-            <h4>动作捕捉（Motion Capture / MoCap）</h4>
-            <p>真人穿着动捕服（光学标记点 / 惯性传感器），在摄影棚里表演动作，系统记录每个关节的空间位置和旋转，再"映射"到虚拟角色上。</p>
-        </div>
-
-        <p>动作捕捉解决了关键帧最痛的"自然度"问题——真人怎么动，角色就怎么动，天然自然。</p>
-
-        <h3>动捕的完整流程</h3>
         <div class="steps">
             <div class="step">
                 <span class="step-number">1</span>
                 <div class="step-content">
-                    <h4>采集</h4>
-                    <p>演员表演，光学动捕用多台高速摄像机追踪反光标记点，惯性动捕用传感器记录肢体朝向。</p>
+                    <h4>设定关键姿态</h4>
+                    <p>确定角色在关键时间点的根位置、躯干朝向和四肢关节角度；复杂动作会先画分镜或手绘参考。</p>
                 </div>
             </div>
             <div class="step">
                 <span class="step-number">2</span>
                 <div class="step-content">
-                    <h4>清理</h4>
-                    <p>标记点丢失、抖动、遮挡都需要人工修复。这一步通常比采集还费时间。</p>
+                    <h4>调整插值曲线</h4>
+                    <p>动作的加速、减速、停顿由曲线斜率决定。同样的关键姿态，不同曲线会呈现完全不同的力度。</p>
                 </div>
             </div>
             <div class="step">
                 <span class="step-number">3</span>
                 <div class="step-content">
-                    <h4>重定向（Retargeting）</h4>
-                    <p>把动捕数据从演员的骨骼映射到目标角色的骨骼——因为角色可能是矮人、巨人、四足生物，骨骼比例完全不同。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">4</span>
-                <div class="step-content">
-                    <h4>打磨</h4>
-                    <p>动画师再手动调整，让动作符合角色性格和游戏风格。</p>
+                    <h4>修接触与穿模</h4>
+                    <p>脚是否踩实、手是否碰到道具、武器是否穿过身体，通常要在视口里逐帧检查和修。</p>
                 </div>
             </div>
         </div>
 
-        <h3>动捕的致命缺点</h3>
+        <p><strong>优势</strong>是控制精确、表演可以夸张、不依赖动作库；<strong>代价</strong>是高度依赖动画师经验，动作越长、交互越多，返工越重。关键帧本身不会自动泛化：换一个体型、换一种门的高度，往往要重做或重定向。</p>
+
+        <h2>2.2 动作捕捉</h2>
+
+        <p>动作捕捉把真人表演转换成骨架旋转和根轨迹。常见方案是光学标记点（多相机捕捉反光标记）和惯性动捕（穿戴式传感器），也有无标记点视频估计。无论哪种，原始数据都不能直接进游戏，通常要经过一条处理管线。</p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["演员表演&lt;br&gt;或动作数据库"] --> B["原始捕捉&lt;br&gt;标记点 / 惯性 / 视频"]
+    B --> C["清洗与修补&lt;br&gt;去噪 · 补缺帧 · 去抖"]
+    C --> D["重定向&lt;br&gt;统一骨架与比例"]
+    D --> E["切段与标注&lt;br&gt;动作名 · 事件 · 接触"]
+    E --> F["游戏运行时&lt;br&gt;状态机 / 混合树"]
+            </div>
+            <figcaption>动作捕捉的典型管线。真正耗时的往往不是“捕捉”本身，而是清洗、重定向、切段和事件标注。</figcaption>
+        </figure>
+
+        <p>动作捕捉的<strong>优势</strong>是细节真实：重心转移、手臂摆动、脚步节奏这些难以手工摆出的特征会自动保留。<strong>局限</strong>也同样明显：</p>
+        <ul>
+            <li>捕捉到的是固定表演，不能按玩家输入实时改变；要覆盖新方向、新速度，只能补录。</li>
+            <li>不同演员、不同骨架之间需要重定向；比例变化会改变脚步接触和动作观感。</li>
+            <li>标记点遮挡、脚底打滑、传感器漂移需要人工修补。</li>
+            <li>数据量增长很快，但“片段之间的过渡”不会因为数据多而自动变好。</li>
+        </ul>
+
+        <h2>2.3 运行时：状态机与混合树</h2>
+
+        <p>动作片段做好之后，游戏需要根据输入选择播放哪一段。最常见的结构是<strong>有限状态机</strong>：每个状态绑定一个动作或一组动作，状态之间的边表示允许的过渡，过渡上配置混合时间和条件。</p>
+
+        <p>当状态变多，手工维护会迅速膨胀。假设有 10 个移动状态，每个状态都可能转向另外 9 个状态；再叠加停止、起步、急转、受击，过渡边数量会接近平方增长。覆盖所有组合既不现实，也不可维护。于是有了<strong>混合树</strong>：用参数（速度、方向）连续混合多个片段，而不是为每种组合单独建状态。</p>
+
         <table>
             <thead>
-                <tr><th>痛点</th><th>说明</th></tr>
+                <tr><th>结构</th><th>适合</th><th>主要问题</th></tr>
             </thead>
             <tbody>
                 <tr>
-                    <td><strong>贵</strong></td>
-                    <td>光学动捕棚（几十台高速相机 + 场地 + 演员）成本极高，只有大厂用得起</td>
+                    <td>有限状态机</td>
+                    <td>动作语义清晰、状态数量少的交互，如开门、拾取、技能</td>
+                    <td>状态和过渡边随组合爆炸；新动作需要手工接边</td>
                 </tr>
                 <tr>
-                    <td><strong>慢</strong></td>
-                    <td>采集一天，清理一周。动捕数据不能直接用，要大量人工后期</td>
+                    <td>一维混合树</td>
+                    <td>按速度混合走、跑、冲刺</td>
+                    <td>只适合单一参数；方向变化需要再叠加维度</td>
                 </tr>
                 <tr>
-                    <td><strong>覆盖不全</strong></td>
-                    <td>动作库只包含"录过的动作"。玩家想做一个没录过的动作？没有。</td>
+                    <td>二维混合树</td>
+                    <td>速度和方向组合的移动</td>
+                    <td>片段在参数空间中的分布不均；边角区域容易脚滑或姿态塌陷</td>
                 </tr>
                 <tr>
-                    <td><strong>重定向损失</strong></td>
-                    <td>骨骼比例差太多时（比如人形→龙形），重定向后动作会变形、穿模</td>
+                    <td>分层混合</td>
+                    <td>下半身移动、上半身攻击或持枪</td>
+                    <td>上下半身的时间对齐和接触耦合需要额外处理</td>
                 </tr>
             </tbody>
         </table>
 
-        <div class="sidebar-note">
-            <strong>一个行业事实</strong>：动捕数据的"重定向"问题催生了一个专门的研究方向（motion retargeting），也是动作学习领域的经典子问题之一。到了深度学习时代，自编码器/潜空间的方法天然可以处理"不同骨骼间的动作迁移"——这是后话。
-        </div>
+        <h2>2.4 动作的数据表示</h2>
 
-        <h2>2.3 动作数据的表示：一个必须懂的基础</h2>
+        <p>不管用关键帧还是动捕，进入算法前都要统一成数值表示。一个常用约定是：</p>
 
-        <p>不管是手 K 还是动捕，最终都要把"动作"变成数据存下来。理解数据的表示方式，是后面理解一切算法的前提。</p>
-
-        <table>
-            <thead>
-                <tr><th>表示方式</th><th>是什么</th><th>优点</th><th>缺点</th></tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td><strong>欧拉角</strong></td>
-                    <td>每个关节存 (pitch, yaw, roll) 三个角度</td>
-                    <td>直观、省内存</td>
-                    <td>万向锁、插值走捷径——深度学习时代基本被淘汰</td>
-                </tr>
-                <tr>
-                    <td><strong>四元数</strong></td>
-                    <td>每个关节存 4 个数 (w, x, y, z)</td>
-                    <td>无万向锁、插值平滑</td>
-                    <td>4 个数有冗余（单位约束），网络直接回归可能输出非法四元数</td>
-                </tr>
-                <tr>
-                    <td><strong>指数映射</strong></td>
-                    <td>旋转轴×角度，3 个数</td>
-                    <td>3 维无约束，适合网络回归</td>
-                    <td>有奇点，角度 ±180° 附近不连续</td>
-                </tr>
-                <tr>
-                    <td><strong>位置+速度</strong></td>
-                    <td>存关节的世界坐标位置和线速度/角速度</td>
-                    <td>最"物理"、最容易加物理约束</td>
-                    <td>对全局位置敏感，需要额外处理</td>
-                </tr>
-            </tbody>
-        </table>
+        <ul>
+            <li><strong>骨架</strong>：关节按树形层级连接，根节点通常是骨盆；每个关节有局部旋转，根还有全局位置和朝向。</li>
+            <li><strong>帧</strong>：第 <code>t</code> 帧可以写成根状态加各关节旋转的集合，例如 <code>q_t = (r_t, θ_t^1, …, θ_t^J)</code>。</li>
+            <li><strong>片段</strong>：连续帧组成动作 <code>M = {q_0, q_1, …, q_T}</code>；训练时还会加上速度、脚部接触、根轨迹等派生特征。</li>
+            <li><strong>表示选择</strong>：用关节旋转还是关节位置、用全局坐标还是根相对坐标，会直接影响网络更容易学到什么。</li>
+        </ul>
 
         <div class="callout callout-warning">
-            <strong>重要直觉</strong>：动作数据不是"一张图"，而是一串<strong>时间步 × 关节 × 表示维度</strong>的高维序列。比如一个 60 帧、23 个关节、用 6D 旋转表示的动作，就是一个 (60, 23×6) 的矩阵。深度学习模型处理的就是这种结构——图像是 2D 网格，动作是 1D 时序 × 高维通道。
+            <p><strong>一个常见误区：</strong>“有了动作库，播放自然就自然了。”片段内部确实自然，但片段之间的过渡、根轨迹与玩家意图的偏差、脚底接触的重合，仍然需要程序修正。传统方法真正难的从来不是“播放”，而是“在正确的时间播放正确的片段，并让接缝看不出来”。</p>
         </div>
 
-        <h2>2.4 为什么传统方法"到头了"</h2>
+        <h2>2.5 三种传统手段的分工</h2>
 
-        <p>关键帧和动捕把动画质量做到了很高，但它们有一个共同的、无法回避的瓶颈：</p>
+        <table>
+            <thead>
+                <tr><th>手段</th><th>主要贡献</th><th>无法解决</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>关键帧</td>
+                    <td>精确表演、风格化、可控节奏</td>
+                    <td>生产慢；难以覆盖大量交互组合</td>
+                </tr>
+                <tr>
+                    <td>动作捕捉</td>
+                    <td>真实细节、大规模动作库</td>
+                    <td>固定表演；过渡仍需手工或算法处理</td>
+                </tr>
+                <tr>
+                    <td>状态机 / 混合树</td>
+                    <td>把片段组织成可交互的运行时系统</td>
+                    <td>组合爆炸；新动作需要重新接边；参数空间覆盖不均</td>
+                </tr>
+            </tbody>
+        </table>
 
-        <div class="definition">
-            <h4>覆盖度问题（Coverage Problem）</h4>
-            <p>动画库只能包含"已经做过的动作"。但游戏是开放的——玩家可以任意组合方向、速度、动作，场景也千变万化。动作库永远覆盖不了全部情况。</p>
-        </div>
+        <h2>2.6 留下的问题</h2>
 
-        <p>于是行业需要一种技术：<strong>用有限的动画片段，合成无限的新动作</strong>。下一章讲的运动图和 Motion Matching，就是"合成"的第一次尝试——但它们靠的是"搜索拼接"，而不是"学习生成"。</p>
+        <p>到 2010 年代中期，工业界面对的核心矛盾是：<strong>动作库越来越大，但把片段组织成连续响应仍然靠手工</strong>。玩家每推一次摇杆、每转一次镜头，理想的动作都可能落在两个已录片段之间。接下来的两章分别代表两种回答：</p>
 
-        <div class="callout callout-tip">
-            <strong>本章与后续的衔接</strong>：记住两个词——<strong>贵</strong>（人力成本）和<strong>覆盖不全</strong>（泛化失败）。深度学习方法的每一次登场，本质上都是在回答这两个问题之一。
-        </div>
+        <ul>
+            <li><strong>第 3 章 Motion Graphs / Motion Matching</strong>：不手工接边，把片段拆成帧或窗口，运行时按相似度搜索下一段，用数据本身组织过渡。</li>
+            <li><strong>第 4 章 运动流形</strong>：干脆不存片段，训练一个连续表示，让高层参数直接在流形上取姿态。</li>
+        </ul>
 
         <h2>本章小结</h2>
         <ul>
-            <li>关键帧：可控但昂贵，插值有旋转表示陷阱</li>
-            <li>动作捕捉：自然但更贵，且清理/重定向是重灾区</li>
-            <li>动作数据的表示（欧拉角/四元数/指数映射/位置速度）是后续一切算法的基础决策</li>
-            <li>传统方法的共同瓶颈：覆盖度问题——动作库永远跟不上开放世界的需求</li>
+            <li>关键帧强在精确与风格化，弱在生产效率；动捕强在真实细节，弱在固定表演与后续处理成本。</li>
+            <li>状态机和混合树把片段变成可交互系统，但过渡组合会随状态数增长而爆炸。</li>
+            <li>动作表示要统一骨架、根轨迹和帧率；后续所有学习方法的输入输出都建立在这套表示上。</li>
+            <li>传统体系的核心瓶颈不是“没有动作”，而是“怎样在任意输入下找到并接好下一段动作”。</li>
         </ul>
-
-        <h2>思考题</h2>
-        <ol>
-            <li>为什么欧拉角不适合做插值？用你熟悉的游戏引擎验证一下 <code>Lerp</code> 欧拉角会发生什么。</li>
-            <li>如果一个动作库只有"走路、跑步、跳跃、翻滚"四个片段，玩家从跑步切到翻滚时，游戏会发生什么？为什么？</li>
-            <li>搜索一下"motion retargeting 骨骼比例差异"，看看重定向在跨体型时具体会出什么问题。</li>
-        </ol>
     </main>
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
             <a href="01-绪论-什么是角色动画生成.html">← 上一章：绪论</a>
-            <a href="03-传统方法-运动图与运动匹配.html">下一章：传统方法（下）→</a>
+            <a href="03-传统方法-运动图与运动匹配.html">下一章：Motion Graphs 与 Motion Matching →</a>
         </nav>
     </footer>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
     <script src="assets/script.js"></script>
 </body>
 </html>

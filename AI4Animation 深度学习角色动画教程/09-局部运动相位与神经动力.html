@@ -24,7 +24,7 @@
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
         <a href="08-NSM神经状态机与场景交互.html">← 上一章</a>
-        <a href="10-DeepPhase周期自编码器.html">下一章 →</a>
+        <a href="10-神经动画分层与武术合成.html">下一章 →</a>
         <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
@@ -33,7 +33,7 @@
 
         <p>第 06 章的 PFNN 里，相位是一个<b>被反推出来的标量</b>：控制器输出速度，积分得到 <code>phase</code>，网络把 <code>(phase, speed, direction, root)</code> 映成姿态。第 08 章的 NSM 也只是让几个网络各自拿到同一个全局相位。到了 LMP（SIGGRAPH 2020）与 2022 的相位动力学这一支，问题被反过来了：<b>相位不再是谁的输出物，而是一条可以自己滚动、可以被外部吸引、可以被优化、可以按身体部位拆开的时间轴</b>。姿态则是这条时间轴的消费端。</p>
 
-        <p>本章把这一转折拆成三件事讲清楚，并且老实标出哪些能在本地仓库里看到代码、哪些只是论文里的想法、哪些是旧教程写错的路径。读完你会知道：为什么「先定相位再定姿态」会脚滑，为什么 2020 的姿态估计实际上是「8 份专家参数的凸组合」而不是「数据库 Top-K 帧的加权平均」，以及 2022 侧把相位搬进网络输入后，第 10 章的周期自编码器要接手什么活。</p>
+        <p>本章把这一转折拆成三件事讲清楚，并且老实标出哪些能在本地仓库里看到代码、哪些只是论文里的想法、哪些是旧教程写错的路径。读完你会知道：为什么「先定相位再定姿态」会脚滑，为什么 2020 的姿态估计实际上是「8 份专家参数的凸组合」而不是「数据库 Top-K 帧的加权平均」，以及 2022 侧把相位搬进网络输入后，第 11 章的周期自编码器要接手什么活。</p>
 
         <div class="callout callout-warning">
             <strong>本章的行号全部来自本轮实际读取</strong>
@@ -164,7 +164,7 @@ public float GetPhase(int function, float timestamp, bool mirrored) {
         Utility.SignedPhaseUpdate(...), 1f);
 }</code></pre>
 
-        <p>注意两件事：其一，<code>GetPhase</code> 的返回永远被 <code>Mathf.Repeat(..., 1f)</code> 折回 <code>[0,1)</code>（第 202 行），所以「相位越界」这类错误在结构上不可能发生；其二，镜像走 <code>GetSymmetricFunction()</code>，左右对称数据靠换函数指针而不是换符号——这是第 12 章特征工程会反复用到的手法。文件第 10 行还有个 <code>MaxIterations = 10</code>，配合第 83 行的 <code>f.PhaseVectors.Magnitudes().Max()</code>，说明每个通道的相位是被拟合出来的一条周期向量序列，而不是查表。</p>
+        <p>注意两件事：其一，<code>GetPhase</code> 的返回永远被 <code>Mathf.Repeat(..., 1f)</code> 折回 <code>[0,1)</code>（第 202 行），所以「相位越界」这类错误在结构上不可能发生；其二，镜像走 <code>GetSymmetricFunction()</code>，左右对称数据靠换函数指针而不是换符号——这是第 13 章特征工程会反复用到的手法。文件第 10 行还有个 <code>MaxIterations = 10</code>，配合第 83 行的 <code>f.PhaseVectors.Magnitudes().Max()</code>，说明每个通道的相位是被拟合出来的一条周期向量序列，而不是查表。</p>
 
         <h3>第二件事：姿态到底是「谁的」加权组合</h3>
 
@@ -361,7 +361,7 @@ def GetPointsOnSplineTransform(transforms, resolution):
 
         <div class="sidebar-note">
             <strong>「谁写 phase」的三种写法</strong>
-            <p>PFNN：控制器积分，<code>phase += speed * dt</code>，无惯性。本章示意：相位有自己的 <code>velocity</code>，被误差吸引，可滞后。第 10 章 DeepPhase：网络的<b>输入</b>里带相位通道，网络不再反推周期、只做残差修正。三者可叠加，但要知道叠加时谁是主、谁是从。</p>
+            <p>PFNN：控制器积分，<code>phase += speed * dt</code>，无惯性。本章示意：相位有自己的 <code>velocity</code>，被误差吸引，可滞后。第 11 章 DeepPhase：网络的<b>输入</b>里带相位通道，网络不再反推周期、只做残差修正。三者可叠加，但要知道叠加时谁是主、谁是从。</p>
         </div>
 
         <h3>这条相位序列是拟合出来的，不是查表出来的</h3>
@@ -412,7 +412,7 @@ def GetPointsOnSplineTransform(transforms, resolution):
             </tbody>
         </table>
 
-        <p>关键在最后一行之前的那一行：吸引式写法让「时间轴」进入代价函数。PFNN 那套里你优化的是控制输入，姿态是查表的下游；相位一旦可微，控制、姿态、接触就能同时在一个二阶目标里谈条件。<b>代价是它是个二阶系统</b>：需要维护 <code>velocity</code>，需要回绕处理误差（图 3 里的 <code>e</code>），需要在帧率不稳时做子步积分——这些正是第 15 章实时控制器要收的账。</p>
+        <p>关键在最后一行之前的那一行：吸引式写法让「时间轴」进入代价函数。PFNN 那套里你优化的是控制输入，姿态是查表的下游；相位一旦可微，控制、姿态、接触就能同时在一个二阶目标里谈条件。<b>代价是它是个二阶系统</b>：需要维护 <code>velocity</code>，需要回绕处理误差（图 3 里的 <code>e</code>），需要在帧率不稳时做子步积分——这些正是第 16 章实时控制器要收的账。</p>
 
         <div class="callout callout-warning">
             <strong>不要把「吸引」实现成低通滤波</strong>
@@ -421,7 +421,7 @@ def GetPointsOnSplineTransform(transforms, resolution):
 
         <h2>四、2022 的分工：GNN 管路由，PAE 管相位表示</h2>
 
-        <p>把 2022 侧的两个 PyTorch 文件放在一起看，数据流就清楚了，细节留到第 10 章：</p>
+        <p>把 2022 侧的两个 PyTorch 文件放在一起看，数据流就清楚了，细节留到第 11 章：</p>
 
         <div class="steps">
             <div class="step"><strong>1. PAE 离线拟合周期表示。</strong><code>SIGGRAPH_2022/PyTorch/PAE/PAE.py</code> 的 <code>Model</code>（第 8 行）用两层 <code>Conv1d</code> 把一段信号压成 <code>embedding_channels</code> 个通道（默认 5），再从潜表示里同时抽出四元组 <code>(p, f, a, b)</code>。</div>
@@ -527,7 +527,7 @@ def transform(self, phase, frequency, amplitude):
                 <button>那本章的代码还有用吗</button>
             </div>
             <div class="tab-content">
-                <p>Python 版换掉了 LMP 的两个前提。第一，它不做「检索数据库帧」这条路，也就不需要为检索提供路由；第二，它不训练 GAN，数据库就是导入的原始 BVH，扩库靠第 12 章的特征工程（镜像、平滑、噪声、power/shift 通道，见 <code>MotionModule.py:14-19</code> 的 <code>MAX_SMOOTHING</code> / <code>MIN_POWER</code> / <code>MAX_SHIFT</code> 常量）而不是靠生成。姿态多样性于是交给可微 FK 与码本匹配（第 11、14 章），专家混合没有留下动机。</p>
+                <p>Python 版换掉了 LMP 的两个前提。第一，它不做「检索数据库帧」这条路，也就不需要为检索提供路由；第二，它不训练 GAN，数据库就是导入的原始 BVH，扩库靠第 13 章的特征工程（镜像、平滑、噪声、power/shift 通道，见 <code>MotionModule.py:14-19</code> 的 <code>MAX_SMOOTHING</code> / <code>MIN_POWER</code> / <code>MAX_SHIFT</code> 常量）而不是靠生成。姿态多样性于是交给可微 FK 与码本匹配（第 11、14 章），专家混合没有留下动机。</p>
             </div>
             <div class="tab-content">
                 <p>有。两个文件仍然值得读：<code>ExpertWeights.get_NNweight</code> 是「用少量特征调制大网络」的最省实现的样本；<code>GNN/Network.py</code> 的 <code>(Y, W)</code> 双输出是运行时诊断路由的手术口。当你在 Python 版里遇到「同一条件多种合理输出」时，把它们俩抄成 PyTorch 的 <code>ExpertLinear</code>（只有 6 行）是成本最低的引入方式。</p>
@@ -536,7 +536,7 @@ def transform(self, phase, frequency, amplitude):
 
         <h2>六、把相位摆在圆上：混合、平均与差</h2>
 
-        <p>一旦相位变成多条独立的时间轴，立刻冒出一个新问题：<b>两条相位怎么平均？</b>这不是数学练习，检索式方法在相邻帧之间插值、混合两个风格、或者做镜像（第 12 章）时，每天都碰到它。算术平均是错的：<code>0.95</code> 与 <code>0.05</code> 的平均会得到 <code>0.5</code>，而正确的答案是 <code>0.0</code>——跨 0 的相位差必须沿圆走短弧。</p>
+        <p>一旦相位变成多条独立的时间轴，立刻冒出一个新问题：<b>两条相位怎么平均？</b>这不是形式化的数学题，检索式方法在相邻帧之间插值、混合两个风格、或者做镜像（第 13 章）时，每天都碰到它。算术平均是错的：<code>0.95</code> 与 <code>0.05</code> 的平均会得到 <code>0.5</code>，而正确的答案是 <code>0.0</code>——跨 0 的相位差必须沿圆走短弧。</p>
 
         <div class="definition">
             <h4>圆上差（signed circular difference）</h4>
@@ -637,6 +637,14 @@ def blend(a, b, t):                      # 圆上插值：沿短弧走 t
             <p><code>ComponentNN.py:104-105</code> 与 <code>ExpertWeights.py:64-65</code> 两套保存命名不同（<code>wc%0i%0i%0i_w.bin</code> 对 <code>cp%0i_a%0i.bin</code>）。它们是同一条导出链上的两个版本，运行时按哪套命名找文件，取决于你调用哪一个保存函数；混用会得到「目录非空但缺文件」。以你实际调用的那条路径为准，别两条都跑。</p>
         </div>
 
+        <h2>局限与代价</h2>
+        <ul>
+            <li><strong>局部相位依赖接触定义</strong>：每个肢体的相位从接触状态提取，非接触运动（腾空、挥手、缠斗）没有明确的接触切换，相位就无从定义；论文把这一点列为后续工作。</li>
+            <li><strong>控制方式一变就要重训</strong>：局部相位与专家混合没有把「控制生成」独立出来，想换一种交互或加一个任务仍要重新训练整套控制器；NAL 的生成器 / 控制模块解耦正是对这个成本的回应。</li>
+            <li><strong>接触标签质量直接影响相位</strong>：脚滑、接触阈值抖动或标注缺失会传给相位提取，造成相位漂移与步态切换故障。</li>
+            <li><strong>实现没有全部进入 Python 重写版</strong>：LMP 的专家混合与 GAN 增强在重写版中没有等价实现；重写版真正继承的是 2022 的周期自编码器表示，读代码时不要把两者混为一谈。</li>
+        </ul>
+
         <h2>本章小结</h2>
 
         <ul>
@@ -653,18 +661,18 @@ def blend(a, b, t):                      # 圆上插值：沿短弧走 t
 
         <div class="callout callout-info">
             <strong>延伸阅读</strong>
-            <p>论文：Zhao et al., <em>Local Motion Phases for Learning Multi-Character Character Controllers</em>（SIGGRAPH 2020）——局部相位与 MoE 姿态估计；Liu et al., <em>Advancing Mesh-Based Character Animation</em> / DeepPhase 与 2022 的相位动力学（PAE + GNN 双网络方案）；以及 PFNN（SIGGRAPH Asia 2018）作为对照，看清「相位谁积分」的差别。</p>
+            <p>论文：Sebastian Starke, Yiwei Zhao, Taku Komura, Kazi Zaman, <em>Local Motion Phases for Learning Multi-Contact Character Movements</em>（SIGGRAPH 2020，ACM TOG 39(4), Article 54）——局部相位与 MoE 姿态估计；<em>DeepPhase: Periodic Autoencoders for Learning Motion Phase Manifolds</em>（Starke, Mason, Komura，SIGGRAPH 2022，第 11 章）——周期自编码器与 PAE + GNN 双网络方案；以及 PFNN（Holden, Komura, Saito，SIGGRAPH 2017，第 06 章）作为对照，看清「相位谁积分」的差别。</p>
             <p>仓库入口：<code>SIGGRAPH_2020/DeepLearning/Models/ExpertModel/main.py</code>（先看特征切分再读组装）、<code>SIGGRAPH_2022/PyTorch/GNN/Network.py</code>（<code>__main__</code> 段就是一个完整训练循环，含 ONNX 导出）、<code>SIGGRAPH_2022/PyTorch/PAE/PAE.py</code>、<code>SIGGRAPH_2022/Unity/Assets/Projects/DeepPhase/</code>。</p>
         </div>
 
-        <p>现在时间轴已经是独立状态了，但它仍然只是一堆「从数据里量出来的角度」。下一章的问题是这个状态该怎么<b>表示成网络能学的形式</b>：把相位放进圆上、让网络预测频率与幅度、用重建损失逼它自己发现周期——也就是 <a href="10-DeepPhase周期自编码器.html">第 10 章：DeepPhase 与周期自编码器</a>。本章已经提前把它的接口摊开了：<code>PAE.py</code> 的四元组 <code>(p, f, a, b)</code> 与 <code>PeriodicAutoencoder.transform</code> 的 <code>manifold</code>。</p>
+        <p>现在时间轴已经是独立状态了，但这条「相位怎么表示」的线还没有走到终点。不过在进入 2022 年的学习式相位之前，2021 年还有一条把「控制」从生成网络里拆出去的支线：<a href="10-神经动画分层与武术合成.html">第 10 章：神经动画分层与武术合成</a>。它不显式用相位，而是让冻结的 MoE 生成器跟随未来轨迹；读完再回到 <a href="11-DeepPhase周期自编码器.html">第 11 章：DeepPhase 与周期自编码器</a>，可以看到同一时期团队对「歧义」的两种不同回答——一个靠轨迹接口绕开，一个把相位本身变成可学的表示。</p>
     </main>
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
             <a href="index.html">目录</a>
             <a href="08-NSM神经状态机与场景交互.html">上一章</a>
-            <a href="10-DeepPhase周期自编码器.html">下一章</a>
+            <a href="10-神经动画分层与武术合成.html">下一章</a>
         </nav>
     </footer>
 

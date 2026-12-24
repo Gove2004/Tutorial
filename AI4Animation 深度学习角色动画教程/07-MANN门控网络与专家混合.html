@@ -40,7 +40,7 @@
         </p>
 
         <p>
-            MANN（Mixture of Adaptive Neural Networks, SIGGRAPH 2018）的答案很干脆：
+            MANN（Mode-Adaptive Neural Networks, SIGGRAPH 2018）的答案很干脆：
             <strong>不要把「该用哪种步态」写死在代码里，把它变成一个可学习的软选择问题</strong>。
             本章按这个思路把 <code>SIGGRAPH_2018/TensorFlow/MANN/</code> 那份实现读透，
             再回头看它在可执行代码库里退化成了什么。
@@ -48,8 +48,8 @@
 
         <div class="callout callout-info">
             <p><strong>本章不讲运行时控制器。</strong>Unity 侧怎么逐帧拼输入、怎么把输出写回骨架，
-            是第 15 章的内容。本章只关心一件事：训练时那组权重是怎么被「混合」出来的。
-            第 15 章会再用到本章的门控输出，届时它只是一个张量。</p>
+            是第 16 章的内容。本章只关心一件事：训练时那组权重是怎么被「混合」出来的。
+            第 16 章会再用到本章的门控输出，届时它只是一个张量。</p>
         </div>
 
         <h2>从「加一个条件」到「学一个条件」</h2>
@@ -526,7 +526,7 @@ public Trajectory(int size, string[] styles) {
             第 174 行请求的是 <code>PostProcessor.pt</code>（大写 P）。这个 demo 目录里磁盘上的实际文件名
             大小写与它不一致（<code>Postprocessor.pt</code>）。
             <strong>Windows 文件系统不区分大小写，所以在本机跑得通；一旦搬到 Linux 容器或 CI，
-            这行会直接抛 <code>FileNotFoundError</code>。</strong>这类问题在第 17 章有整节，本章先登记在案。
+            这行会直接抛 <code>FileNotFoundError</code>。</strong>这类问题在第 18 章有整节，本章先登记在案。
         </p>
 
         <p>那步态选择在哪里？在一段手写的 if 里：</p>
@@ -724,7 +724,7 @@ for i, s in enumerate(probe):
                     <td class="bad">步频不对，狗像在慢动作滑行</td>
                     <td>帧间隔被当条件输入，但训练用 1/30、运行时用 1/60（或反过来），单位不一致</td>
                     <td class="good">统一约定：训练与运行时都换算成「秒」，或者都固定按训练帧率归一；
-                        写进第 12 章的特征文档里，别靠口头约定</td>
+                        写进第 13 章的特征文档里，别靠口头约定</td>
                 </tr>
                 <tr>
                     <td class="bad">把 softmax 的 <code>dim</code> 改掉后不报错但结果崩坏</td>
@@ -757,11 +757,19 @@ for i, s in enumerate(probe):
         <p>
             MANN 的门控给出的是一次<strong>软选择</strong>：<code>E</code> 个系数、和为 1、连续可微，
             样本可以停在两个专家之间。它的表达能力受限于「专家个数是固定的」——
-            你想加一种步态就得重训。第 11 章的码本匹配（Codebook Matching）走的是另一头：
+            你想加一种步态就得重训。第 12 章的码本匹配（Codebook Matching）走的是另一头：
             把运动离散成一组码字，用<strong>分布对齐</strong>而不是加权平均来选择，
             于是一个网络可以覆盖任意多的运动片段而不用预先指定类别数。
             把本章的门控分布和码本的离散分布并排看，就能理解后续章节为什么从「混合权重」转向「匹配检索」。
         </p>
+
+        <h2>局限与代价</h2>
+        <ul>
+            <li><strong>门控输入仍靠人工挑选</strong>：门控网络读哪些特征（足部速度、根轨迹、当前姿态等）由作者手工给出；数据量小时，网络很难自己从原始输入里发现该看什么。</li>
+            <li><strong>专家职责不可指定</strong>：训练时没有专家标签，哪个专家负责走、哪个负责跑只能训练后看可视化；训练不稳定时可能出现专家冗余或塌缩。</li>
+            <li><strong>主要验证在四足运动</strong>：MANN 的论文与演示以四足步态为主，迁移到人形需要重新定义控制输入与运动特征，不能照搬超参数。</li>
+            <li><strong>没有解决精确定位与场景交互</strong>：它处理的是「处在哪种运动模式」，不是「怎样够到具体的椅子、箱子或门」；后者由 NSM 接手。</li>
+        </ul>
 
         <h2>本章小结</h2>
 
@@ -792,7 +800,7 @@ for i, s in enumerate(probe):
             输入进来，门控决定用哪套权重，与角色站在哪里无关。第 08 章的 NSM（Neural State Machine）
             会把另一个轴加进来——<strong>场景</strong>：同一条指令在平地和障碍前应该产生不同的动作。
             那里的状态转移是显式的、可枚举的，正好和本章「一切交给 softmax」形成对照。
-            读第 08 章时留意：门控和状态机不是替代关系，运行时控制器（第 15 章）会同时用到两者。</p>
+            读第 08 章时留意：门控和状态机不是替代关系，运行时控制器（第 16 章）会同时用到两者。</p>
         </div>
 
     </main>

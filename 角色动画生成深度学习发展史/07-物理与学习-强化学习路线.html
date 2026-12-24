@@ -2,156 +2,160 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <script src="assets/theme.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>07 - 物理与学习：强化学习路线 - 角色动画生成的深度学习发展史</title>
+    <meta name="color-scheme" content="light dark">
+    <title>07 - 物理与学习：DeepMimic、AMP 与生成先验 - 角色动画生成的深度学习发展史</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/theme-tech.css">
-    <link rel="stylesheet" href="assets/theme-dark.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
 </head>
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
         <a href="06-生成模型时代-文本到动作.html">← 上一章</a>
         <a href="08-脉络总结-论文清单与学习路径.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
     <main>
-        <h1>物理与学习：强化学习路线</h1>
+        <h1>物理与学习：DeepMimic、AMP 与生成先验</h1>
 
-        <p>前面所有方法有一个共同的"作弊"：它们生成的是<strong>运动学（kinematic）动作</strong>——只管姿态好看，不管力从哪来。所以动作可能脚滑、失衡、被撞了没反应。这一章看另一条并行发展的重要路线：<strong>强化学习（RL）让角色在物理仿真里学会动作</strong>。它和生成路线并行推进，近年开始合流。</p>
+        <p class="intro">
+            前六章的动作基本都是“运动学”的：网络输出关节角度或位置，画面看起来对就算完成。但角色一旦被推、踩到不平地面或需要真正发力，运动学动作就会暴露问题。
+            物理路线让角色在仿真器里通过强化学习自己学会控制关节，再评价动作是否自然、是否完成了任务。
+        </p>
 
-        <h2>7.1 两条路线的根本区别</h2>
+        <h2>7.1 为什么需要物理</h2>
+
+        <p>运动学方法可以精确控制每一帧姿态，但它不回答“这一帧需要多大的关节力矩才能做到”“被撞一下之后重心能不能收回来”。在游戏和具身智能里，这些问题不能靠后期修脚滑解决。物理强化学习把角色建模成受重力、接触力和关节驱动约束的刚体，策略网络输出关节目标或力矩，仿真器负责计算下一状态。</p>
+
+        <p>早期物理角色控制依赖手工状态机、轨迹优化或专门设计的控制器（例如 SIMBICON 一类步行控制），能完成特定任务，但每换一种技能都要重新设计。深度强化学习提供了一种通用接口：把任务写成奖励函数，让策略在大量试错中学会控制。</p>
+
+        <h2>7.2 DeepLoco 与 DeepMimic</h2>
+
+        <p><strong>DeepLoco（Peng et al., SIGGRAPH 2017，ACM TOG 36(4)）</strong>用分层强化学习训练动态行走与跑步：高层策略选择步态和落脚点，低层策略控制关节跟踪，让角色能在复杂地形上移动。它证明了分层 RL 可以处理动态平衡，但策略仍是任务导向的，动作风格不一定像动捕。</p>
+
+        <p><strong>DeepMimic（Peng、Abbeel、Levine、van de Panne，SIGGRAPH 2018，ACM TOG 37(4)）</strong>把动捕参考动作引入强化学习。给定一段参考动作 <code>{q̂_t}</code>，策略在仿真器里学习复现它，奖励由<strong>模仿奖励</strong>（关节姿态、速度、末端位置与参考的差异）和<strong>任务奖励</strong>（如按指定方向移动、命中目标）组成。状态里包含参考动作的相位变量，用来告诉策略当前进行到动作的哪一步；策略输出 PD 控制器的目标关节朝向，由仿真器执行。</p>
+
+        <p>DeepMimic 的里程碑意义在于：同一套 RL 方法可以从少量参考片段学会行走、跑酷、翻跟头、武术、投掷等多种高动态技能，并且在被扰动后表现出恢复行为。它不是“第一次把动捕与物理连起来”，早期已有物理角色模仿工作；但它是第一个把深度 RL、参考动作模仿和多技能控制结合得足够完整、影响足够广的工作。</p>
+
+        <h2>7.3 AMP：从“跟踪参考”到“对抗风格先验”</h2>
+
+        <p><strong>AMP（Peng、Ma、Abbeel、Levine、Kanazawa，SIGGRAPH 2021，ACM TOG 40(4)）</strong>指出 DeepMimic 的一个限制：每个技能都要指定参考片段，复合动作还需要手工选择当前模仿哪一段。AMP 用一个<strong>判别器</strong>代替逐帧参考：判别器学习区分“动作库里的真实动作”与“策略在仿真器里产生的动作”，策略得到的风格奖励来自判别器，再加上任务奖励。</p>
+
+        <p>这样做的好处是动作库可以是非结构化的：不需要按技能切分、不需要手工安排模仿时间表。策略在完成任务的同时，会自动从数据中组合出合理的步态与过渡。AMP 论文展示了行走、跑步、转向、背包、蹲伏等风格化技能，动作质量接近跟踪式方法。</p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    subgraph DM["DeepMimic：参考动作跟踪"]
+        R["参考动作片段&lt;br&gt;q̂_t 与相位"] --> S1["状态 s_t"]
+        S1 --> P1["策略 π"]
+        P1 --> A1["PD 目标"]
+        A1 --> SIM1["物理仿真器"]
+        SIM1 --> S1
+        R --> RW1["模仿奖励 + 任务奖励"]
+        SIM1 --> RW1
+        RW1 --> P1
+    end
+    subgraph AM["AMP：对抗运动先验"]
+        DS["动作数据集"] --> D["判别器 D(s, s')"]
+        P2["策略 π + 任务目标"] --> A2["关节目标"]
+        A2 --> SIM2["物理仿真器"]
+        SIM2 --> D
+        D --> RW2["风格奖励"]
+        T["任务奖励"] --> RW2
+        RW2 --> P2
+    end
+            </div>
+            <figcaption>DeepMimic 显式跟踪参考动作；AMP 用判别器把动作数据变成风格奖励，不再为每一步指定参考姿态。</figcaption>
+        </figure>
 
         <table>
             <thead>
-                <tr><th>维度</th><th>运动学路线（前 4-6 章）</th><th>物理路线（本章）</th></tr>
+                <tr><th>维度</th><th>DeepMimic（2018）</th><th>AMP（2021）</th></tr>
             </thead>
             <tbody>
                 <tr>
-                    <td><strong>动作来源</strong></td>
-                    <td>网络直接输出姿态</td>
-                    <td>策略网络输出力/扭矩，物理引擎算出姿态</td>
+                    <td>动作先验</td>
+                    <td>显式参考动作片段，逐步跟踪</td>
+                    <td>判别器学习的风格奖励，来自非结构化动作库</td>
                 </tr>
                 <tr>
-                    <td><strong>是否"物理正确"</strong></td>
-                    <td>不保证（可能脚滑、穿模）</td>
-                    <td>天然物理正确（由仿真保证）</td>
+                    <td>奖励设计</td>
+                    <td>模仿奖励 + 任务奖励</td>
+                    <td>风格奖励 + 任务奖励</td>
                 </tr>
                 <tr>
-                    <td><strong>可交互性</strong></td>
-                    <td>弱（被推了就崩）</td>
-                    <td>强（被推了会踉跄、会恢复平衡）</td>
+                    <td>技能组合</td>
+                    <td>需要选择或混合多个参考片段</td>
+                    <td>策略在任务目标下自动组合数据中的动作</td>
                 </tr>
                 <tr>
-                    <td><strong>训练难度</strong></td>
-                    <td>监督学习，相对简单</td>
-                    <td>强化学习，训练不稳定、慢</td>
+                    <td>优势</td>
+                    <td>目标明确，可精确复现高动态动作</td>
+                    <td>适配大规模数据，减少人工安排，风格可控</td>
                 </tr>
                 <tr>
-                    <td><strong>落地</strong></td>
-                    <td>游戏引擎直接可用</td>
-                    <td>训练成本高，实时性/稳定性是坎</td>
+                    <td>局限</td>
+                    <td>依赖高质量参考；多技能切换需要额外机制</td>
+                    <td>判别器训练不稳定；奖励权重难调；仍受仿真环境限制</td>
                 </tr>
             </tbody>
         </table>
 
-        <div class="callout callout-info">
-            <strong>一句话</strong>：运动学路线追求"动作像人"，物理路线追求"动作符合力学"。游戏里两者都要——大部分时候用运动学（便宜），关键时刻（被击飞、攀爬边缘、跌倒起身）用物理。
+        <h2>7.4 生成与物理的结合</h2>
+
+        <p>2022 年以后，文本到动作模型已经能生成视觉上很像样的运动学动作，但物理错误（漂浮、脚滑、穿地）成为主要瓶颈。一个直接思路是把物理约束放进生成过程，而不是生成完再后处理。</p>
+
+        <p><strong>PhysDiff（Yuan et al., ICCV 2023）</strong>是一个代表性例子：在扩散模型的每一步去噪之后，用一个<strong>基于物理的运动投影模块</strong>把当前估计的动作投到仿真器里，通过运动模仿策略让物理角色复现该动作，得到物理上可行的版本；这个版本再作为下一步去噪的条件。论文报告在多个数据集上大幅提升物理合理性。它的意义不在于“扩散模型又加了一个模块”，而在于把生成先验和物理控制器放进了同一个迭代循环。</p>
+
+        <p>另一条线是把 AMP 式运动先验扩展为<strong>可复用的技能隐空间</strong>：先在大规模动作数据上学习一个技能嵌入，再让下游任务策略在隐空间里选择技能。这样物理角色不必为每个任务从零训练，动作数据也不只服务于单一技能。</p>
+
+        <div class="callout callout-warning">
+            <p><strong>不要把“物理合理”等同于“动作好看”。</strong>物理仿真保证受力自洽，但策略可能学会一种别扭但能完成任务的动作；风格、自然度和表现力仍然需要动作先验、参考数据或艺术控制。AMP 与 DeepMimic 的分歧，本质上就是“风格从哪里来”：来自显式参考，还是来自数据分布的判别器。</p>
         </div>
 
-        <h2>7.2 里程碑：DeepMimic（2018）</h2>
-
-        <div class="definition">
-            <h4>Peng, Abbeel, Levine, van de Panne. "DeepMimic: Example-Guided Deep Reinforcement Learning of Physics-Based Character Skills." SIGGRAPH Asia 2018</h4>
-            <p>让一个物理仿真的角色，通过强化学习<strong>模仿动捕参考动作</strong>：奖励函数 = 姿态相似度 + 任务目标。训练后，角色能物理正确地完成走路、跑步、翻滚、后空翻等动作。</p>
-        </div>
-
-        <h3>核心机制拆解</h3>
-        <div class="steps">
-            <div class="step">
-                <span class="step-number">1</span>
-                <div class="step-content">
-                    <h4>参考动作（Reference Motion）</h4>
-                    <p>一段动捕数据作为"模仿对象"，给训练提供"什么是正确动作"的监督信号。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">2</span>
-                <div class="step-content">
-                    <h4>奖励设计</h4>
-                    <p>每一帧比较"角色当前姿态"和"参考动作对应帧的姿态"，越接近奖励越高。外加任务奖励（前进速度、跳跃高度）。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">3</span>
-                <div class="step-content">
-                    <h4>策略学习</h4>
-                    <p>PPO 等强化学习算法，让角色试错出"如何施加力才能跟上参考动作"。</p>
-                </div>
-            </div>
-        </div>
-
-        <h3>为什么它是里程碑</h3>
-        <ul>
-            <li>第一次把"动捕数据"和"物理仿真"用强化学习桥接：<strong>动捕提供"动作风格"，物理提供"力学约束"</strong></li>
-            <li>证明了角色可以"学会"后空翻这种复杂技能，且每次落地都物理真实</li>
-            <li>成为后续所有物理角色学习工作的参照系</li>
-        </ul>
-
-        <h2>7.3 下一步：AMP（2021）——动作先验</h2>
-
-        <div class="definition">
-            <h4>Peng et al. "AMP: Adversarial Motion Priors for Stylized Physics-Based Character Control." SIGGRAPH 2021</h4>
-            <p>DeepMimic 需要"每帧对参考动作"（要逐帧对齐，动作必须和参考高度同步）。AMP 改用<strong>对抗学习</strong>：判别器区分"角色动作像不像真实动捕数据"，策略只要让判别器分不清就赢了。这样角色不需要逐帧对齐某个参考，可以自由探索任务，同时保持动作风格自然。</p>
-        </div>
-
-        <p>意义：</p>
-        <ul>
-            <li><strong>摆脱逐帧对齐</strong>：角色可以执行任意任务（比如"走到目标点"），只要动作风格"像人"就行</li>
-            <li><strong>动作先验（Motion Prior）</strong>：把"什么样算自然动作"变成一个可学习的先验，是 2021 年后物理角色的标准组件</li>
-            <li><strong>和生成路线合流</strong>：这个"判别器"思想和 GAN 一模一样——你在生成模型章节学到的对抗训练，在这里是物理控制的骨架</li>
-        </ul>
-
-        <h2>7.4 近年趋势：两条路线开始合流</h2>
-
-        <p>2022 年以后，最强的方向不是"纯生成"或"纯物理"，而是<strong>结合</strong>：</p>
+        <h2>7.5 代价与边界</h2>
 
         <ul>
-            <li><strong>用生成模型做"运动先验"</strong>：扩散模型/GPT 学到的动作分布，作为物理角色 RL 的奖励来源（比手工奖励更自然）</li>
-            <li><strong>运动学 → 物理的"残差"</strong>：先生成运动学动作，再用 RL 加一个"物理校正项"，兼顾质量与稳定</li>
-            <li><strong>可控物理角色</strong>：让物理角色跟随文本/轨迹指令，同时保持平衡——"能听懂话的物理人"</li>
+            <li><strong>训练成本</strong>：策略需要在仿真器里做大量交互；复杂技能的训练时间和算力远高于运动学网络。</li>
+            <li><strong>奖励工程</strong>：任务奖励、风格权重、终止条件都会显著影响学到的行为；奖励设计错了，策略会钻空子。</li>
+            <li><strong>仿真到现实</strong>：摩擦、质量、延迟、传感器噪声与真实世界不一致；从仿真迁移到机器人还是开放问题。</li>
+            <li><strong>动作覆盖</strong>：DeepMimic 依赖参考片段，AMP 依赖动作库；数据没覆盖的技能仍然学不好。</li>
+            <li><strong>可控性</strong>：物理策略对突然的目标变化、近距离交互和工具使用的响应仍然脆弱。</li>
         </ul>
-
-        <div class="sidebar-note">
-            <strong>对你做游戏开发的启发</strong>：物理角色短期内难以直接进 3A 游戏（训练贵、实时不稳），但"跌倒/被击飞/攀爬边缘"这类<strong>短时物理响应</strong>已经在很多游戏里用 RL 或混合方案做了。如果你之后想做个"被击飞会自然翻滚落地"的角色，这条线就是你要的技术。
-        </div>
 
         <h2>本章小结</h2>
         <ul>
-            <li>运动学 vs 物理：一个管"像人"，一个管"符合力学"，游戏里两者都需要</li>
-            <li>DeepMimic（2018）：RL + 动捕参考，物理角色学会复杂技能</li>
-            <li>AMP（2021）：对抗式动作先验，摆脱逐帧对齐，任务自由</li>
-            <li>趋势：生成模型与物理 RL 合流——生成提供"自然"，物理提供"真实"</li>
+            <li>物理强化学习让角色在仿真器里通过关节控制完成动作，解决运动学方法无法处理的受力与恢复问题。</li>
+            <li>DeepMimic（2018）把参考动作模仿与任务奖励结合，是里程碑式工作；状态里的相位变量提示当前动作进度。</li>
+            <li>AMP（2021）用判别器从非结构化动作库学习风格奖励，减少对显式参考和手工技能调度的依赖。</li>
+            <li>PhysDiff（2023）把物理投影放进扩散去噪循环，代表生成先验与物理控制的合流。</li>
+            <li>物理路线仍然受训练成本、奖励设计、仿真差异和技能覆盖的限制。</li>
         </ul>
-
-        <h2>思考题</h2>
-        <ol>
-            <li>为什么 DeepMimic 的逐帧对齐限制很大？想一个它做不了的动作类型。</li>
-            <li>AMP 的"判别器分不清"和 GAN 的生成器-判别器博弈，本质上是不是同一件事？</li>
-            <li>如果让你给一个"物理角色"设计奖励，除了"像参考动作"，你还会加哪些项让它更鲁棒？</li>
-        </ol>
     </main>
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="06-生成模型时代-文本到动作.html">← 上一章：文本到动作</a>
-            <a href="08-脉络总结-论文清单与学习路径.html">下一章：脉络总结 →</a>
+            <a href="06-生成模型时代-文本到动作.html">← 上一章：文本到动作的生成模型</a>
+            <a href="08-脉络总结-论文清单与学习路径.html">下一章：论文清单与学习路径 →</a>
         </nav>
     </footer>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
     <script src="assets/script.js"></script>
 </body>
 </html>

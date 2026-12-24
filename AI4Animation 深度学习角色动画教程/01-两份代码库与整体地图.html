@@ -32,7 +32,7 @@
 
         <p class="intro">
             在写第一行训练代码之前，先花一章时间把「谁是谁」弄清楚：
-            一份是 2017 到 2024 六篇 SIGGRAPH 论文的原始实现（Unity / C#），一份是把同一条流水线搬到 NumPy / PyTorch 的重写版。
+            一份是 2017 到 2024 六代有代码实现的 SIGGRAPH 论文（Unity / C#），外加 2021 年只有论文与视频的 NAL；一份是把同一条流水线搬到 NumPy / PyTorch 的重写版。
             本章不推导任何公式，只解决三件事：怎么把环境装好、第一个程序怎么跑起来、以后遇到问题该去哪个文件找。
         </p>
 
@@ -97,7 +97,7 @@ pipeline). Everything runs on NumPy or PyTorch.
 
         <p>
             那 240 分钟是怎么烧掉的？在 Unity 里做一次数据导出，要等编辑器编译脚本、等资产重导入，特征本身是运行游戏时的 C# 代码顺手写盘的
-            （第 12 章会拆两套特征代码）。Python 版把这条路径压缩成「一段几十行的脚本 + 一个多进程批量转换命令行」。
+            （第 13 章会拆两套特征代码）。Python 版把这条路径压缩成「一段几十行的脚本 + 一个多进程批量转换命令行」。
             反过来，Python 版目前没有动画师可用的可视化编辑器、没有物理仿真、没有音频（<code>README.md:96-98</code> 把这三项标成未实现），
             要交付一个真正的游戏角色仍然得回 Unity。
         </p>
@@ -111,7 +111,7 @@ pipeline). Everything runs on NumPy or PyTorch.
             </ul>
         </div>
 
-        <h2>六代技术与两份仓库的对应关系</h2>
+        <h2>六代代码、一篇论文与两份仓库的对应关系</h2>
 
         <p>
             研究线目录是按论文年份组织的，这带来一个初学者常踩的坑：<strong>同一个概念在三个年代目录里有三份互不兼容的实现</strong>。
@@ -136,21 +136,15 @@ pipeline). Everything runs on NumPy or PyTorch.
                 </tr>
                 <tr>
                     <td><code>SIGGRAPH_2018</code></td>
-                    <td class="good">MANN 运动自适应神经网络</td>
+                    <td class="good">MANN 模式自适应神经网络</td>
                     <td>多运动模式（走 / 跑 / 踱 / 跳）不该手工切换——门控网络混合专家</td>
                     <td><a href="07-MANN门控网络与专家混合.html">07</a></td>
                 </tr>
                 <tr>
                     <td><code>SIGGRAPH_Asia_2019</code></td>
-                    <td class="good">NSM 神经运动转向</td>
-                    <td>角色要和场景互动（坐下、搬箱、进门）——长程 / 中程 / 短程分层</td>
+                    <td class="good">NSM 神经状态机</td>
+                    <td>角色要和场景互动（坐下、搬箱、进门）——目标导向的分层控制</td>
                     <td><a href="08-NSM神经状态机与场景交互.html">08</a></td>
-                </tr>
-                <tr>
-                    <td><code>README.md:173-174</code>（有论文，<strong>无代码目录</strong>）</td>
-                    <td>Neural Animation Layering（武术动作分层）</td>
-                    <td>把上半身动作「叠」在走路之上——分层混合</td>
-                    <td>只在 <a href="15-实时角色控制器.html">15</a> 章作为分层后处理的动机提及</td>
                 </tr>
                 <tr>
                     <td><code>SIGGRAPH_2020</code></td>
@@ -159,16 +153,22 @@ pipeline). Everything runs on NumPy or PyTorch.
                     <td><a href="09-局部运动相位与神经动力.html">09</a></td>
                 </tr>
                 <tr>
+                    <td><code>README.md</code> SIGGRAPH 2021（有论文，<strong>无代码目录</strong>）</td>
+                    <td>NAL 神经动画分层（武术动作）</td>
+                    <td>控制与生成解耦——冻结的 MoE 生成器 + 未来轨迹接口</td>
+                    <td><a href="10-神经动画分层与武术合成.html">10</a>（论文精读）</td>
+                </tr>
+                <tr>
                     <td><code>SIGGRAPH_2022</code></td>
                     <td class="good">DeepPhase 周期自编码（PAE）</td>
                     <td>相位靠人设计——让网络自己学出周期流形</td>
-                    <td><a href="10-DeepPhase周期自编码器.html">10</a></td>
+                    <td><a href="11-DeepPhase周期自编码器.html">11</a></td>
                 </tr>
                 <tr>
                     <td><code>SIGGRAPH_2024</code></td>
                     <td class="good">码本匹配（类别 VQ）</td>
                     <td>用离散码 + 分布匹配统一「生成」与「控制」</td>
-                    <td><a href="11-码本匹配与离散潜空间.html">11</a></td>
+                    <td><a href="12-码本匹配与离散潜空间.html">12</a></td>
                 </tr>
             </tbody>
         </table>
@@ -183,7 +183,7 @@ pipeline). Everything runs on NumPy or PyTorch.
 
         <h3>把两份仓库画在一张图上</h3>
 
-        <p>下图回答「这个概念在哪份仓库的哪个目录」，后面 16 章的每一次跳转都以它为准。</p>
+        <p>下图回答「这个概念在哪份仓库的哪个目录」，后面 18 章的每一次跳转都以它为准。</p>
 
         <figure class="diagram">
             <pre class="mermaid">
@@ -240,7 +240,7 @@ setup(
             两个细节值得停下来：<code>python_requires="&gt;=3.12.12"</code> 是<strong>相当具体的小版本号</strong>，低版本的解释器装不上，
             报错信息通常是 <code>ERROR: Package 'ai4animation' requires a different Python</code>；
             <code>console_scripts</code> 则注册了一个命令行工具 <code>convert</code>，指向
-            <code>ai4animation.Import.BatchConverter:main</code>——批量转换动捕文件的入口（第 12 章会细读它的参数与并行逻辑）。
+            <code>ai4animation.Import.BatchConverter:main</code>——批量转换动捕文件的入口（第 13 章会细读它的参数与并行逻辑）。
         </p>
 
         <pre><code class="language-python"># 文件：setup.py（第 20-36 行，节选）
@@ -295,7 +295,7 @@ setup(
                 </tr>
                 <tr>
                     <td><code>matplotlib</code></td>
-                    <td>训练曲线与损失图（独立窗口，见第 13 章）</td>
+                    <td>训练曲线与损失图（独立窗口，见第 14 章）</td>
                     <td>画图相关调用报错</td>
                 </tr>
                 <tr>
@@ -496,13 +496,13 @@ def main():
             </thead>
             <tbody>
                 <tr><td><code>Math/</code></td><td>NumPy / PyTorch 双后端数学层：Tensor、Vector3、Rotation、Quaternion、Transform、Spline</td><td><a href="03-数学层变换四元数与样条.html">03</a></td></tr>
-                <tr><td><code>Animation/</code></td><td>Hierarchy（骨骼层级）、Skeleton（FK 与 rest pose）、Motion（世界矩阵序列）、特征模块、Dataset 与采样</td><td><a href="02-运动数据与世界矩阵.html">02</a>、<a href="05-前向与逆向运动学.html">05</a>、<a href="12-特征工程与数据管线.html">12</a></td></tr>
+                <tr><td><code>Animation/</code></td><td>Hierarchy（骨骼层级）、Skeleton（FK 与 rest pose）、Motion（世界矩阵序列）、特征模块、Dataset 与采样</td><td><a href="02-运动数据与世界矩阵.html">02</a>、<a href="05-前向与逆向运动学.html">05</a>、<a href="13-特征工程与数据管线.html">13</a></td></tr>
                 <tr><td><code>Components/</code></td><td>Actor（骨架 + 蒙皮网格）、Camera、GUI（手柄与滑杆）、MotionEditor（时间线组件）、Transform2</td><td><a href="04-场景与运行时实体组件与绘制.html">04</a></td></tr>
-                <tr><td><code>Core/</code></td><td>RuntimeProfiler 等与运行相关的基础设施（时间、输入）</td><td><a href="17-排错手册与性能剖析.html">17</a></td></tr>
-                <tr><td><code>Import/</code></td><td>GLB / BVH / FBX 导入器、<code>BatchConverter</code>（<code>convert</code> 命令的实现）</td><td><a href="02-运动数据与世界矩阵.html">02</a>、<a href="16-实战从动捕数据到可控角色.html">16</a></td></tr>
+                <tr><td><code>Core/</code></td><td>RuntimeProfiler 等与运行相关的基础设施（时间、输入）</td><td><a href="18-排错手册与性能剖析.html">18</a></td></tr>
+                <tr><td><code>Import/</code></td><td>GLB / BVH / FBX 导入器、<code>BatchConverter</code>（<code>convert</code> 命令的实现）</td><td><a href="02-运动数据与世界矩阵.html">02</a>、<a href="17-实战从动捕数据到可控角色.html">17</a></td></tr>
                 <tr><td><code>Export/</code></td><td>GLB 导出（把改好的动作写回可视化的资产）</td><td><a href="02-运动数据与世界矩阵.html">02</a></td></tr>
                 <tr><td><code>IK/</code></td><td>FABRIK 求解器、pole constraint、骨长与朝向恢复</td><td><a href="05-前向与逆向运动学.html">05</a></td></tr>
-                <tr><td><code>AI/</code></td><td>Models（MLP、Autoencoder、PeriodicAutoencoder、CodebookMatching）、Library（网络层与流形）、Optimizers、DataSampler、FeedTensor / ReadTensor、Plotting</td><td><a href="11-码本匹配与离散潜空间.html">11</a>、<a href="13-训练循环与优化器.html">13</a>、<a href="14-可微前向运动学与几何损失.html">14</a></td></tr>
+                <tr><td><code>AI/</code></td><td>Models（MLP、Autoencoder、PeriodicAutoencoder、CodebookMatching）、Library（网络层与流形）、Optimizers、DataSampler、FeedTensor / ReadTensor、Plotting</td><td><a href="12-码本匹配与离散潜空间.html">12</a>、<a href="14-训练循环与优化器.html">14</a>、<a href="15-可微前向运动学与几何损失.html">15</a></td></tr>
                 <tr><td><code>Standalone/</code></td><td>raylib 窗口、延迟渲染管线、图元库、绘制 API、录屏</td><td><a href="04-场景与运行时实体组件与绘制.html">04</a></td></tr>
                 <tr><td><code>AI4Animation.py</code> / <code>Scene.py</code> / <code>Entity.py</code> / <code>Time.py</code></td><td>主循环、场景数组、实体、全局时间——整个框架的骨架</td><td><a href="04-场景与运行时实体组件与绘制.html">04</a></td></tr>
             </tbody>
@@ -574,7 +574,7 @@ convert --input_dir path/to/motions --output_dir path/to/output</code></pre>
         <p>
             官方列出的可用数据集包括 Cranberry、100Style retargeted、Ubisoft LaFan 系列、ZeroEggs / Motorica retargeted，
             以及研究线自带的 NSM（Anubis 人形）与 MANN（狗）动捕包（<code>README.md:125-134</code>，每行都给了 BVH / FBX 下载链接）。
-            第 16 章的实战会真的下一个数据集走完流程；只想试跑的话，<code>Demos/_ASSETS_</code> 下三份内置资产已经够用。
+            第 17 章的实战会真的下一个数据集走完流程；只想试跑的话，<code>Demos/_ASSETS_</code> 下三份内置资产已经够用。
         </p>
 
         <div class="callout callout-warning">
@@ -614,7 +614,7 @@ convert --input_dir path/to/motions --output_dir path/to/output</code></pre>
                 <tr>
                     <td>训练循环</td>
                     <td>训练脚本在 <code>TensorFlow/</code> 或 <code>PyTorch/</code> 目录，与 Unity 靠文件 / 流通信</td>
-                    <td><code>learn(...)</code> 方法 + <code>AI/Optimizers/</code>，可视化在同一进程（<a href="13-训练循环与优化器.html">第 13 章</a>）</td>
+                    <td><code>learn(...)</code> 方法 + <code>AI/Optimizers/</code>，可视化在同一进程（<a href="14-训练循环与优化器.html">第 14 章</a>）</td>
                 </tr>
                 <tr>
                     <td>推理 / 模型格式</td>
@@ -624,7 +624,7 @@ convert --input_dir path/to/motions --output_dir path/to/output</code></pre>
                 <tr>
                     <td>反向传播穿过运行时</td>
                     <td class="bad">做不到（推理与训练分属两个进程）</td>
-                    <td class="good">可以——可微 FK 与模型都在同一张 PyTorch 图里（<a href="14-可微前向运动学与几何损失.html">第 14 章</a>）</td>
+                    <td class="good">可以——可微 FK 与模型都在同一张 PyTorch 图里（<a href="15-可微前向运动学与几何损失.html">第 15 章</a>）</td>
                 </tr>
                 <tr>
                     <td>动画师工具</td>
@@ -646,7 +646,7 @@ convert --input_dir path/to/motions --output_dir path/to/output</code></pre>
         <ul>
             <li>两份仓库是同一条流水线的两种落地：<strong>Unity / C# 研究线</strong>承载论文原始实现、权重与动画师工具；<strong>Python 可执行线</strong>承载可读、可改、可训练的实现。概念只学一遍</li>
             <li>重写的收益是迭代成本（官方对照表：数据生成与实验搭建从小时级降到分钟级，<code>README.md:72-79</code>）；代价是暂无物理、路径规划、音频与成熟编辑器（<code>README.md:96-98</code>）</li>
-            <li>六代技术的目录名就是年代名，<strong>同一概念在不同目录里有互不兼容的多份实现</strong>；2021 的神经动画分层<strong>有论文无代码目录</strong></li>
+            <li>六代代码的目录名就是年代名，<strong>同一概念在不同目录里有互不兼容的多份实现</strong>；2021 的 NAL<strong>有论文无代码目录</strong>，已作为第 10 章论文专章纳入本教程</li>
             <li>环境要求写在 <code>setup.py</code>：<code>python_requires&gt;=3.12.12</code>；<code>raylib</code> 决定能不能开窗口，<code>torch</code> 决定能不能训练，<code>pygltflib</code> 决定能不能读 GLB；<code>convert</code> 是注册的批量转换命令</li>
             <li><code>Demos/Empty/Program.py</code> 给出全部约定：一个普通类 + <code>Start</code> / <code>Update</code> / <code>Draw</code> / <code>GUI</code>（+ 可选 <code>Standalone</code>）</li>
             <li><code>AI4Animation(...)</code> 的构造函数<strong>阻塞跑完整循环</strong>：STANDALONE 走窗口循环，HEADLESS 是无退出条件的 <code>while True</code>（Ctrl+C 停），MANUAL 什么都不做、由你手动调 <code>Update</code></li>

@@ -23,8 +23,8 @@
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
-        <a href="11-码本匹配与离散潜空间.html">← 上一章</a>
-        <a href="13-训练循环与优化器.html">下一章 →</a>
+        <a href="12-码本匹配与离散潜空间.html">← 上一章</a>
+        <a href="14-训练循环与优化器.html">下一章 →</a>
         <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
@@ -80,7 +80,7 @@
                     <td>把 style 固定在训练均值上（专家会塌成一个）</td>
                 </tr>
                 <tr>
-                    <td>码本匹配（第 11 章）</td>
+                    <td>码本匹配（第 12 章）</td>
                     <td>离散码字索引 / 连续潜向量</td>
                     <td>整段可重建的姿态特征（量化器要能还原）</td>
                     <td>只留根轨迹（编码器无从区分动作内容）</td>
@@ -91,7 +91,7 @@
         <p>
             最右列才是真正的工程含义：特征是<strong>删出来的</strong>。
             你把某列喂进网络，就等于宣布「这个量由网络负责预测」；你不删它，网络就学会抄它。
-            第 15 章的实时控制器之所以要用根位移历史而不是根位移本身，就是这个道理的最直白例子。
+            第 16 章的实时控制器之所以要用根位移历史而不是根位移本身，就是这个道理的最直白例子。
         </p>
 
         <div class="callout callout-info">
@@ -709,7 +709,7 @@ public abstract class Module : ScriptableObject {
                 <tr><td><code>Modules/RootModule.cs</code></td><td><code>Animation/RootModule.py:21</code></td><td class="good">同名同职</td></tr>
                 <tr><td><code>Modules/ContactModule.cs</code></td><td><code>Animation/ContactModule.py:13</code></td><td>C# 另有 <code>Utility/BakedContacts.cs</code> 预烘焙；Python 侧未见同名预烘焙工具</td></tr>
                 <tr><td><code>Modules/TimeSeriesModule.cs</code></td><td><code>Animation/TimeSeries.py:9</code>（<code>Sample</code> 在 <code>:83</code>）</td><td class="bad">Python 的 TimeSeries 是「一组采样时刻」这个数据结构，不是 Module 子类：第 09 章的局部相位窗口就靠它（<code>Program.py:140</code>）</td></tr>
-                <tr><td><code>Modules/PhaseModule.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>相位在 Python 里由 demo/模型侧构造，不是一个挂载模块（回链第 09/10 章）</td></tr>
+                <tr><td><code>Modules/PhaseModule.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>相位在 Python 里由 demo/模型侧构造，不是一个挂载模块（回链第 09/11 章）</td></tr>
                 <tr><td><code>Modules/StyleModule.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>第 07 章的 style 潜向量在 MANN 的模型代码里，不在 <code>Animation/</code></td></tr>
                 <tr><td><code>Modules/GoalModule.cs</code></td><td>部分由 <code>Animation/GuidanceModule.py:17</code> 承担</td><td>Guidance 还会把自身结果写成 <code>.npz</code>（<code>:202</code>）</td></tr>
                 <tr><td><code>Modules/{HeightMap, DepthMap, CylinderMap, CuboidMap, SphereMap, DistanceMap}Module.cs</code></td><td class="bad">Python 侧暂无等价物</td><td>我在 <code>ai4animation</code> 全包检索类定义，<code>Animation/</code> 下的 Module 子类只有 Motion / Root / Contact / Mirror / Guidance 五个，没有任何空间占据图模块</td></tr>
@@ -723,7 +723,7 @@ public abstract class Module : ScriptableObject {
         <div class="callout callout-info">
             <p>
                 读这张表的正确方式：不是「Python 少了 8 个模块」，而是<strong>占据图类特征（heightmap / depthmap / 各类 map）与依赖重缩放类增强，在这条可执行线上还没有实现</strong>。
-                想做第 15 章那种「落地形成立方体约束」的控制器，Python 侧要么补模块，要么在 demo 的特征函数里直接算——后者更贴近现有风格，因为它不动资产格式。
+                想做第 16 章那种「落地形成立方体约束」的控制器，Python 侧要么补模块，要么在 demo 的特征函数里直接算——后者更贴近现有风格，因为它不动资产格式。
             </p>
         </div>
 
@@ -866,7 +866,7 @@ public abstract class Module : ScriptableObject {
 
         <p>
             现在你手里有了一个能吐出 <code>(xBatch, yBatch)</code> 的迭代器，也知道了这两个张量的每个数字从哪来。
-            下一章 <a href="13-训练循环与优化器.html">训练循环与优化器</a> 接着处理它的下游：
+            下一章 <a href="14-训练循环与优化器.html">训练循环与优化器</a> 接着处理它的下游：
             <code>Program.py:120-130</code> 那十行训练循环里，<code>learn(..., epoch == 1)</code> 的惰性初始化、优化器的学习率调度，以及为什么统计量的 <code>Update</code> 必须和梯度步同步。
         </p>
     </main>
@@ -874,8 +874,8 @@ public abstract class Module : ScriptableObject {
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
             <a href="index.html">目录</a>
-            <a href="11-码本匹配与离散潜空间.html">← 上一章</a>
-            <a href="13-训练循环与优化器.html">下一章 →</a>
+            <a href="12-码本匹配与离散潜空间.html">← 上一章</a>
+            <a href="14-训练循环与优化器.html">下一章 →</a>
         </nav>
     </footer>
 

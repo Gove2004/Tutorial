@@ -2,213 +2,158 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <script src="assets/theme.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>03 - 传统方法（下）：运动图与运动匹配 - 角色动画生成的深度学习发展史</title>
+    <meta name="color-scheme" content="light dark">
+    <title>03 - 传统方法（下）：Motion Graphs 与 Motion Matching - 角色动画生成的深度学习发展史</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/theme-tech.css">
-    <link rel="stylesheet" href="assets/theme-dark.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
 </head>
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
         <a href="02-传统方法-关键帧与动作捕捉.html">← 上一章</a>
         <a href="04-深度学习入场-动作流形学习.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
     <main>
-        <h1>传统方法（下）：运动图与运动匹配</h1>
+        <h1>Motion Graphs 与 Motion Matching</h1>
 
-        <p>上一章说了传统方法的瓶颈是"覆盖度问题"。这一章看行业的两波自救尝试——<strong>运动图（Motion Graphs）</strong>和<strong>运动匹配（Motion Matching）</strong>。它们代表了一个重要的思维范式：<strong>不生成新动作，而是把已有动作"拼"起来</strong>。理解为什么"拼"到头了，才能理解为什么后来要"学"。</p>
+        <p class="intro">
+            这两项工作代表传统路线的巅峰：不再让动画师预先指定每个过渡，而是把动作数据本身变成可检索的结构。
+            它们今天仍然重要——很多游戏的运行时动画系统就是 Motion Matching 的直接后裔。
+        </p>
 
-        <h2>3.1 运动图（Motion Graphs, 2002）</h2>
+        <h2>3.1 Motion Graphs（2002）</h2>
 
-        <div class="definition">
-            <h4>运动图</h4>
-            <p>把动作库中的每个片段看作图的一个节点，把"可以无缝衔接的两个片段"用边连接起来，构成一张图。运行时根据用户输入，在图上搜索一条"动作路径"，依次播放节点上的片段。</p>
-        </div>
+        <p>Kovar、Gleicher 和 Pighin 在 SIGGRAPH 2002 提出 Motion Graphs，把动作数据库组织成有向图：图中的<strong>节点是动作帧或短窗口</strong>，边表示两个节点之间能否自然过渡。判断能否连边，主要看两点：</p>
 
-        <p>核心论文：<strong>Kovar, Gleicher, Pighin. "Motion Graphs." SIGGRAPH 2002</strong>。</p>
-
-        <h3>它怎么工作</h3>
-        <div class="steps">
-            <div class="step">
-                <span class="step-number">1</span>
-                <div class="step-content">
-                    <h4>离线：构建图</h4>
-                    <p>对动作库里的所有片段做两两比较，找出"结束姿势和开始姿势足够接近"的片段对，用过渡帧把它们连起来，形成图的边。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">2</span>
-                <div class="step-content">
-                    <h4>离线：定义边权重</h4>
-                    <p>给每条边打分（过渡自然度、是否满足用户意图），方便在线搜索时选路。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">3</span>
-                <div class="step-content">
-                    <h4>在线：搜索路径</h4>
-                    <p>玩家摇杆输入后，在当前可达节点里搜索一条"最符合输入 + 过渡最自然"的路径，逐段播放。</p>
-                </div>
-            </div>
-        </div>
-
-        <h3>它的致命缺陷</h3>
-        <table class="comparison">
-            <thead>
-                <tr><th>问题</th><th>后果</th></tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td class="bad"><strong>只能走图里的路径</strong></td>
-                    <td>动作组合受限于图结构，玩家自由度被"路线"限制</td>
-                </tr>
-                <tr>
-                    <td class="bad"><strong>过渡质量参差</strong></td>
-                    <td>两个片段"姿势接近"不代表过渡自然，会产生奇怪的小碎步/滑步</td>
-                </tr>
-                <tr>
-                    <td class="bad"><strong>构建成本高</strong></td>
-                    <td>两两比较片段需要定义"接近度"度量，参数调起来是玄学</td>
-                </tr>
-                <tr>
-                    <td class="bad"><strong>仍是"搜索"而非"生成"</strong></td>
-                    <td>图里没有的动作，永远生成不出来——覆盖度问题没有根治</td>
-                </tr>
-            </tbody>
-        </table>
-
-        <div class="callout callout-warning">
-            <strong>一个深刻教训</strong>：运动图暴露了"拼接派"的哲学缺陷——<strong>动作是连续空间，片段是离散采样</strong>。你在有限片段上做文章，永远只能逼近、不能覆盖。这为后来的"连续动作流形"思想埋下了伏笔。
-        </div>
-
-        <h2>3.2 运动匹配（Motion Matching, 2016）</h2>
-
-        <div class="definition">
-            <h4>运动匹配</h4>
-            <p>不预先建图。每一帧，把"当前角色状态 + 目标状态（用户输入导致的期望位移/朝向）"作为查询，在动作库中实时搜索"下一段最匹配的片段"播放。代表作：EA 的 <strong>Clavet, "Motion Matching and The Road to Next Gen Animation" (GDC 2016)</strong>。</p>
-        </div>
-
-        <p>你熟悉的游戏里，《对马岛之魂》、《艾尔登法环》（部分）、育碧的很多开放世界都用过或演化自这套思路。</p>
-
-        <h3>它怎么工作</h3>
-        <div class="steps">
-            <div class="step">
-                <span class="step-number">1</span>
-                <div class="step-content">
-                    <h4>数据准备</h4>
-                    <p>动捕片段按固定间隔切成短 clip，每个 clip 抽出一组特征：根节点速度、朝向、脚的位置、关节姿态向量……</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">2</span>
-                <div class="step-content">
-                    <h4>在线查询</h4>
-                    <p>每一帧计算"当前姿态 + 期望未来姿态"的特征向量，在数据库里做最近邻搜索，找出最匹配的 clip。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">3</span>
-                <div class="step-content">
-                    <h4>播放 + 迭代</h4>
-                    <p>播放该 clip，下一帧再搜索下一个。因为每帧都在重搜，角色会自然"追随"用户输入。</p>
-                </div>
-            </div>
-        </div>
-
-        <h3>为什么它比运动图好</h3>
         <ul>
-            <li><strong>实现简单粗暴</strong>：没有复杂的建图，核心就是一个"最近邻搜索"（KD-tree / 暴力搜索），工程上好落地</li>
-            <li><strong>质量上限高</strong>：每一帧都从原始动捕数据里找，不做插值拼接，自然度接近原始数据</li>
-            <li><strong>可控性强</strong>：特征里可以直接编码"想往左转 30°"，搜索直接响应</li>
+            <li><strong>姿态相似度</strong>：过渡点两帧的关节姿态要接近，否则会跳变。</li>
+            <li><strong>运动连续性</strong>：不仅姿态要像，关节速度、根运动方向也要匹配，否则接上去会突然刹车或反向。</li>
         </ul>
 
-        <h3>它的瓶颈（非常重要）</h3>
-        <table>
-            <thead>
-                <tr><th>瓶颈</th><th>说明</th></tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td><strong>内存/搜索成本</strong></td>
-                    <td>数据库动辄数小时动捕数据、数百万 clip 特征。主机内存和 CPU 都要扛不住，需要降采样、剪枝、LOD</td>
-                </tr>
-                <tr>
-                    <td><strong>覆盖度天花板仍在</strong></td>
-                    <td>动作库没有的动作，Motion Matching 也变不出来。想让角色"跳舞 + 拿武器 + 上坡 + 向左转"，组合空间爆炸，数据量指数增长</td>
-                </tr>
-                <tr>
-                    <td><strong>特征工程玄学</strong></td>
-                    <td>特征怎么选、权重怎么配，全靠调参经验</td>
-                </tr>
-            </tbody>
-        </table>
+        <p>图建好后，用户给出起点、终点或路径约束，系统在图上搜索一条代价最小的路径，再把路径上的片段拼接播放。过渡处通常做短时间混合，或者用运动变形（motion warping）对齐根轨迹。</p>
 
-        <div class="sidebar-note">
-            <strong>行业视角</strong>：Motion Matching 是"传统路线的最后巅峰"——它把搜索拼接做到了极致，至今仍是很多 3A 游戏的主力方案。但也正因为它"以数据量换质量"的天花板，学术界开始思考：能不能让模型<strong>学会动作的分布</strong>，而不是存一个巨大的动作库？
+        <p>Motion Graphs 的意义在于第一次清楚地把“动作合成”转化为“图上的路径搜索”。但它有两个工程上的硬伤：</p>
+        <ul>
+            <li>图规模大：每一帧都可能是节点，边数随数据库增长迅速膨胀；在线搜索和内存开销高。</li>
+            <li>图的构建依赖人工设计的相似度函数和阈值；阈值紧了过渡少，松了会出现不自然的跳转。</li>
+        </ul>
+
+        <h2>3.2 Motion Matching（2016）</h2>
+
+        <p>Motion Matching 由 Ubisoft Montreal 的 Simon Clavet 在 GDC 2016 演讲中系统介绍，并在《For Honor》中投入生产使用。它的核心变化是：<strong>不预先建图，运行时每帧在动作数据库里直接搜索最匹配的下一帧</strong>。</p>
+
+        <p>每个更新时刻，系统构造一个查询，通常包含三部分：</p>
+
+        <ul>
+            <li><strong>当前姿态</strong>：当前骨架的关节位置和速度，保证接得上。</li>
+            <li><strong>期望轨迹</strong>：未来零点几秒到一两秒内角色应该到达的位置和朝向，由玩家输入和相机方向决定。</li>
+            <li><strong>事件约束</strong>：例如脚落地、攻击命中、武器挥砍的时机；有些事件在候选片段中必须匹配。</li>
+        </ul>
+
+        <p>数据库里的每一帧都有对应的姿态特征和轨迹特征。系统用代价函数给候选帧打分，选代价最低的一帧，把播放位置跳到那里，并在接缝处做短混合。姿态项保证“看起来连续”，轨迹项保证“跟着玩家走”，事件项保证“动作语义对”。</p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["玩家输入&lt;br&gt;期望速度 / 方向"] --> D
+    B["当前姿态&lt;br&gt;关节位置与速度"] --> D
+    C["场景与事件&lt;br&gt;落脚 · 攻击 · 交互"] --> D["构造查询特征"]
+    D --> E["数据库检索&lt;br&gt;姿态代价 + 轨迹代价 + 事件代价"]
+    E --> F["最佳候选帧"]
+    F --> G["短混合 / 轨迹修正&lt;br&gt;惯性化 · 根运动对齐"]
+    G --> H["输出给动画系统"]
+    H -. "下一帧继续查询" .-> B
+            </div>
+            <figcaption>Motion Matching 的运行时循环。检索是逐帧或每隔几帧进行的；候选片段本身来自预先标注好的动作库。</figcaption>
+        </figure>
+
+        <div class="callout callout-warning">
+            <p><strong>两个容易写错的细节：</strong>第一，Motion Matching 不是“每帧硬切、不做插值”。运行时仍会在切换点做短混合或惯性化（inertialization），也常需要根轨迹修正；它省掉的是<strong>手工为每对片段编写过渡</strong>。第二，它最初由 Ubisoft 的 Simon Clavet 在《For Honor》项目中推进，不是 EA 的技术。</p>
         </div>
 
-        <h2>3.3 从"拼"到"学"的思维转变</h2>
+        <h2>3.3 两种方法的对比</h2>
 
-        <p>运动图和 Motion Matching 的共同点：<strong>先有数据，再检索数据</strong>。它们都是"记忆派"。</p>
-
-        <p>深度学习的到来改变了一个根本假设：</p>
-
-        <table class="comparison">
+        <table>
             <thead>
-                <tr><th>传统拼接派</th><th>深度学习生成派</th></tr>
+                <tr><th>维度</th><th>Motion Graphs（2002）</th><th>Motion Matching（2016）</th></tr>
             </thead>
             <tbody>
                 <tr>
-                    <td>动作 = 库里片段的组合</td>
-                    <td>动作 = 一个连续分布/流形上的采样</td>
+                    <td>数据结构</td>
+                    <td>预先构建的图，节点是帧/窗口，边是可行过渡</td>
+                    <td>平铺的动作数据库，运行时做最近邻检索</td>
                 </tr>
                 <tr>
-                    <td>查询：搜最近邻</td>
-                    <td>查询：网络前向传播</td>
+                    <td>查询方式</td>
+                    <td>按约束在图上搜索路径</td>
+                    <td>每帧按当前姿态、期望轨迹和事件打分</td>
                 </tr>
                 <tr>
-                    <td>覆盖度 = 数据量</td>
-                    <td>覆盖度 = 模型的泛化能力</td>
+                    <td>过渡来源</td>
+                    <td>建图时决定的边</td>
+                    <td>运行时动态选择候选帧，再做短混合</td>
                 </tr>
                 <tr>
-                    <td>内存开销随数据线性增长</td>
-                    <td>模型参数固定，内存不随数据增长</td>
+                    <td>优点</td>
+                    <td>全局路径可规划；理论清晰</td>
+                    <td>响应快；不需要维护庞大过渡图；新增动作只需入数据库</td>
+                </tr>
+                <tr>
+                    <td>局限</td>
+                    <td>图构建和搜索成本高；阈值敏感</td>
+                    <td>依赖数据库覆盖；代价函数和特征工程仍需人工设计；只能重组已有动作</td>
                 </tr>
             </tbody>
         </table>
 
+        <h2>3.4 为什么 Motion Matching 能成为工业主流</h2>
+
+        <p>它同时满足三个工程条件：</p>
+        <ul>
+            <li><strong>响应快</strong>：现代硬件上，特征降维、分块和 KD-tree 等加速结构可以把每帧检索压到毫秒级。</li>
+            <li><strong>可扩展</strong>：新动作只需清洗、标注、加入数据库，不必为每一对旧片段补过渡边。</li>
+            <li><strong>动作质量高</strong>：输出始终来自真实动捕片段，不会出现神经网络回归常见的姿态模糊或关节抖动。</li>
+        </ul>
+
+        <p>但它的天花板也很清楚：所有输出都是数据库里已有姿态的重新组合，<strong>无法生成真正的新动作</strong>；数据库没覆盖的情况，例如从未录过的受伤步态或特殊地形，系统只能退化到最接近的片段。另一个问题是内存：高质量动作库越大，检索和存储成本越高。</p>
+
         <div class="callout callout-tip">
-            <strong>下一章的伏笔</strong>：如果动作能被压缩进一个<strong>低维连续空间</strong>（流形），那么"合成新动作"就变成了"在流形上取点/插值"——这就是 Holden 2016 做的事情，也是整个深度学习路线的起点。
+            <p><strong>和深度学习的连接点：</strong>Motion Matching 可以看作“离散最近邻检索 + 手工特征”。后续神经方法替换的正是这两块：用学习到的潜空间表示代替手工特征，用连续生成或离散码本检索代替最近邻。这个对照会在第 4、5 章反复出现。</p>
         </div>
 
         <h2>本章小结</h2>
         <ul>
-            <li>运动图（2002）：建图 + 图上搜索，首次让动作库"可组合"</li>
-            <li>运动匹配（2016）：每帧最近邻搜索，把拼接派做到极致，至今仍是 3A 主力</li>
-            <li>拼接派的天花板：覆盖度由数据量决定，内存/成本爆炸，组合空间无法穷举</li>
-            <li>根本转变：从"记忆 + 检索"到"学习 + 生成"</li>
+            <li>Motion Graphs 把动作片段组织成图，用姿态相似度和运动连续性建边，再在图上搜索路径。</li>
+            <li>Motion Matching 不建图，运行时每帧在数据库里按姿态、期望轨迹和事件检索最佳候选，再做短混合与轨迹修正。</li>
+            <li>Motion Matching 是工业主流，因为它响应快、可扩展、动作质量高；但它不能生成数据库之外的新动作。</li>
+            <li>真正的下一步是：让机器自己学习动作表示，并能在表示空间里连续生成或编辑，而不是只做最近邻。</li>
         </ul>
-
-        <h2>思考题</h2>
-        <ol>
-            <li>Motion Matching 的"特征向量"至少应该包含哪些信息？如果漏掉"脚与地面的接触状态"会出什么问题？</li>
-            <li>为什么说 Motion Matching 的"覆盖度天花板"是数据量决定的？举一个具体的游戏场景说明。</li>
-            <li>假设你手上有 10 小时的动捕数据，你会怎么设计 Motion Matching 的索引结构来压低搜索延迟？</li>
-        </ol>
     </main>
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="02-传统方法-关键帧与动作捕捉.html">← 上一章：关键帧与动作捕捉</a>
-            <a href="04-深度学习入场-动作流形学习.html">下一章：深度学习入场 →</a>
+            <a href="02-传统方法-关键帧与动作捕捉.html">← 上一章：关键帧、动作捕捉与状态机</a>
+            <a href="04-深度学习入场-动作流形学习.html">下一章：运动流形与卷积自编码器 →</a>
         </nav>
     </footer>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
     <script src="assets/script.js"></script>
 </body>
 </html>

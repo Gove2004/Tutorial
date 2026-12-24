@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>评估方法与研究前沿：怎样证明它真的更好 - AI4Animation 深度学习角色动画教程</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="18-排错手册与性能剖析.html">← 上一章</a>
+        <a href="conclusion.html">总结 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>评估方法与研究前沿：怎样证明它真的更好</h1>
+
+        <p class="intro">
+            前十八章解决的是「怎么做出来」：数据怎么进网络、六代方法怎么演化、控制器怎么在 16.7 ms 里跑完、出问题怎么查。
+            最后一章换一个方向：<strong>怎么证明一个角色动画系统真的更好</strong>，
+            以及在这条路之外，角色运动生成还有哪些没解决、值得投入的问题。
+            这一章不引入新代码，但会把散落在七篇论文里的评估口径、数据集、技术边界与开放问题收成一张可以带走的表。
+        </p>
+
+        <h2>一、评估不是一个小节，而是一组对照实验</h2>
+
+        <p>
+            角色动画最容易犯的评估错误，是放一段好看的演示视频就宣布有效。
+            视频能说明「存在好样本」，却回答不了三个问题：这种情况在数据集上平均发生吗？
+            换一个网络或去掉一个模块会差多少？它有没有牺牲脚滑、稳定性或响应速度来换观感？
+            严肃的工作通常同时报告<strong>定量指标、运行条件、消融对比</strong>，需要时再补<strong>用户研究</strong>。
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    E["角色动画系统评估"]
+    E --> Q["定量指标"]
+    E --> U["观感与可用性"]
+    E --> B["对照与边界"]
+    Q --> Q1["运动质量<br/>脚滑 / 关节抖动 / 接触"]
+    Q --> Q2["控制跟随<br/>位置 / 朝向 / 根轨迹"]
+    Q --> Q3["重建精度<br/>关节位置 / 旋转误差"]
+    Q --> Q4["系统开销<br/>延迟 / 显存 / 帧率"]
+    U --> U1["盲评 A/B 偏好"]
+    U --> U2["可控性与响应"]
+    U --> U3["动画师工作流成本"]
+    B --> B1["消融：去掉模块 / 换结构"]
+    B --> B2["分布内 / 分布外 / 新组合"]
+    B --> B3["滚动推理 / 多种子 / 多角色"]
+</pre>
+            <figcaption>图 19-1　评估的五个面。定量指标回答「差多少」，用户研究回答「人能不能接受」，对照与边界回答「结论在哪种条件下成立」</figcaption>
+        </figure>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>指标</th><th>怎么算</th><th>它暴露什么</th><th>常见误读</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>姿态重建误差</td>
+                    <td>自回归生成姿态与真值之间，按关节平均位置误差（cm）与旋转误差（°）计算；旋转误差要注意四元数双覆盖与参考坐标系</td>
+                    <td>网络对给定参考轨迹的跟踪能力；适合做消融的主指标</td>
+                    <td>只在训练集上测、或只用单帧 teacher-forcing，会漏掉误差累积</td>
+                </tr>
+                <tr>
+                    <td>脚滑 Foot Skating</td>
+                    <td>在接触标签为支撑的帧上，统计足端在水平面的速度或位移；或者统计不满足接触约束的帧比例</td>
+                    <td>「平均化」与相位错位最直接的后果；比总误差更接近观众观感</td>
+                    <td>只对全身关节求平均会被大关节误差稀释；接触阈值不同也不可横比</td>
+                </tr>
+                <tr>
+                    <td>轨迹跟随误差</td>
+                    <td>根位置与朝向对目标控制序列的偏差；分层系统要分别测根、手脚、关键关节</td>
+                    <td>控制是否真的生效，尤其是转向、加减速与目标点</td>
+                    <td>把「网络能复现参考片段」当成「网络能跟随实时控制」</td>
+                </tr>
+                <tr>
+                    <td>稳定性与抖动</td>
+                    <td>长时滚动推理下的误差曲线、关节加速度/加加速度、是否出现接触开关频繁翻转或发散</td>
+                    <td>自回归模型的漂移与高频噪声；实时控制器是否会在边界状态抖动</td>
+                    <td>只跑 2–3 秒演示，错过长时间后的漂移或极限状态崩溃</td>
+                </tr>
+                <tr>
+                    <td>响应延迟与开销</td>
+                    <td>控制输入到姿态输出的端到端延迟、每帧推理时间、内存/显存、模型体积</td>
+                    <td>系统能不能进游戏帧预算；控制平滑（如 PID）与推理各占多少</td>
+                    <td>只报「网络前向耗时」，漏掉 IK、后处理、渲染与输入缓冲</td>
+                </tr>
+                <tr>
+                    <td>用户研究与可控性</td>
+                    <td>同一任务下盲评 A/B、配对偏好、可控性评分、让动画师按指定意图完成任务的时间</td>
+                    <td>定量指标看不到的自然度、风格与工作流可用性</td>
+                    <td>样本少、观看者知道方法、或把「更像原片」误当成「更适合控制」</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-danger">
+            <strong>三个会让结论失效的实验设计错误</strong>
+            <ul>
+                <li><strong>用 teacher-forcing 代替滚动推理</strong>：训练时每帧喂真值，推理时喂自己的输出，误差分布完全不同。运动控制器必须在滚动推理下测，最好同时报告 5 秒、30 秒与数分钟的长度。</li>
+                <li><strong>只报一个总数</strong>：快动作、慢动作、转向、接触、分布外组合的误差可能差一个量级。总误差会掩盖真正的失败模式，也不利于定位模块。</li>
+                <li><strong>不做分布切片</strong>：把训练集内、训练集外和从未见过的组合混在一起，只会得到一个「看起来还行」的平均数；分开报才能说明模型到底泛化到哪一层。</li>
+            </ul>
+        </div>
+
+        <h3>一个可以照抄的报表示例：NAL 的两张表</h3>
+
+        <p>
+            第 10 章的 NAL 论文把「分布内重建」和「分布外泛化」拆成了两张表，这是运动生成论文里比较清楚的一种报告方式。
+            第一张表横向对比 MoE / LSTM / MLP，纵向按动作类别切开；第二张表只在生成器上做切片，
+            把未见轨迹按「同类新实例 / 技能之间新组合 / 完全分布外」分成三档。
+            第 10 章已给出完整数字，这里只把第二张表画成图，顺便看清泛化误差的走势。
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="nal-generalization-spec" style="height:360px">
+                <div class="chart-fallback">
+                    NAL 运动生成器在未见轨迹上的平均误差：分布内 5.1 cm / 11.8°，技能之间 6.7 cm / 13.2°，分布外 9.8 cm / 18.0°。
+                    数据取自论文 Table 2；分布外组已出现接触缺失等可见伪影。
+                </div>
+            </div>
+            <script type="application/json" id="nal-generalization-spec">
+{
+    "title": { "text": "未见轨迹上的跟踪误差（越低越好）" },
+    "tooltip": { "trigger": "axis" },
+    "legend": { "data": ["位置误差 (cm)", "旋转误差 (°)"] },
+    "grid": { "left": 70, "right": 74, "bottom": 62, "top": 72 },
+    "xAxis": { "type": "category", "data": ["分布内 Within", "技能之间 Between", "分布外 Outside"] },
+    "yAxis": [
+        { "type": "value", "name": "位置误差 (cm)", "min": 0, "max": 12 },
+        { "type": "value", "name": "旋转误差 (°)", "min": 0, "max": 24 }
+    ],
+    "series": [
+        { "name": "位置误差 (cm)", "type": "bar", "yAxisIndex": 0, "data": [5.1, 6.7, 9.8], "label": { "show": true, "position": "top" } },
+        { "name": "旋转误差 (°)", "type": "bar", "yAxisIndex": 1, "data": [11.8, 13.2, 18.0], "label": { "show": true, "position": "top" } }
+    ]
+}
+            </script>
+            <figcaption>图 19-2　同一生成器在三种分布上的误差。注意两张纵轴刻度不同，只用于看趋势：从分布内到分布外，位置误差接近翻倍，旋转误差上升约一半</figcaption>
+        </figure>
+
+        <p>
+            这张图比单看「4.8 cm」有信息得多：它告诉你模型不是对任意轨迹都稳定，
+            而是在训练分布附近表现最好、在技能之间尚可插值、出了分布就靠「投影回流形」硬撑。
+            如果你自己训练模型，至少应该复制这种切片方式：<strong>把训练集内、训练集外、未见组合分开报告</strong>，
+            并附一段分布外失败的视频或截图，而不是只放最好的一段。
+        </p>
+
+        <h2>二、可以直接上手的数据集</h2>
+
+        <p>
+            AI4AnimationPy 的文档整理了一批与框架兼容的公开或半公开数据，角色与文件格式各不相同。
+            它们不是「下载就能直接喂进任意模型」的统一基准：骨骼命名、帧率、关节定义、是否带脚部接触标签、许可证都不同，
+            使用前需要先对到某个 <code>Definitions.py</code> 或做重定向。下表按文档所列整理，具体可得性与许可请以原发布页为准。
+        </p>
+
+        <table>
+            <thead>
+                <tr><th>数据集</th><th>角色</th><th>格式</th><th>适合拿来做什么</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Cranberry</td><td>Cranberry</td><td>FBX / GLB</td><td>2024 码本匹配配套动作集，适合复现三点追踪到全身动作</td></tr>
+                <tr><td>100Style（重定向）</td><td>Geno</td><td>BVH / FBX</td><td>多风格 locomation 与风格条件实验</td></tr>
+                <tr><td>LaFan</td><td>Ubisoft LaFan</td><td>BVH</td><td>移动、变向与多种运动技能的通用测试</td></tr>
+                <tr><td>LaFan resolved</td><td>Geno</td><td>BVH / FBX</td><td>把 LaFan 重定向到统一骨架后的版本</td></tr>
+                <tr><td>ZeroEggs（重定向）</td><td>Geno</td><td>BVH / FBX</td><td>较大规模的人类动作，适合训练数据管线与基础控制器</td></tr>
+                <tr><td>Motorica（重定向）</td><td>Geno</td><td>BVH / FBX</td><td>另一套人类动捕分布，可用于跨数据集泛化测试</td></tr>
+                <tr><td>NSM</td><td>Anubis</td><td>BVH</td><td>场景交互（坐、搬箱、开门）的复现数据</td></tr>
+                <tr><td>MANN</td><td>Dog</td><td>BVH</td><td>四足运动与步态切换</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <strong>自己搭评测集时的最小建议</strong>：从同一角色、同一帧率、同一接触定义出发，留出三段互不重叠的测试集——
+            同分布新片段、跨动作组合、极限或未见姿态。把这三段写进数据清单，后面所有模型都在同一口径下比较；
+            否则换一个旋转误差实现或接触阈值，数字就会漂。
+        </div>
+
+        <h2>三、技术版图：AI4Animation 在哪里，边界在哪里</h2>
+
+        <p>
+            AI4Animation 这条线属于<strong>运动学、数据驱动、实时控制</strong>：
+            网络直接回归姿态或控制量，不显式求解肌肉力矩与接触力，因此动作质量高、模型紧凑、容易实时，
+            但没有物理仿真那种天然的接触与受力保证。把其他路线放进来，能看清它适合什么问题、不适合什么问题。
+        </p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TB
+    Field["角色运动生成与控制"]
+    Field --> K1["传统：状态机 / 混合树 / 匹配"]
+    K1 --> K2["本课主线：PFNN → 码本"]
+    K2 --> K3["控制解耦：NAL 2021"]
+    K3 --> K4["扩散控制：CAMDM 2024"]
+    Field --> P1["强化学习：力矩控制"]
+    P1 --> P2["运动学参考 + 物理校正"]
+    Field --> T1["文本到动作（离线 / 长时）"]
+</pre>
+            <figcaption>图 19-3　角色运动生成的技术版图。颜色由主题自动注入；本课主线只覆盖「运动学 + 学习」这一支，其他分支的边界见下表</figcaption>
+        </figure>
+
+        <table class="comparison">
+            <thead>
+                <tr><th>路线</th><th>优势</th><th>代价与边界</th><th>与本课的关系</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="good">AI4Animation 式运动学网络</td>
+                    <td>实时、动作质量高、模型紧凑；六代工作覆盖移动、场景交互、多接触、相位学习与稀疏追踪</td>
+                    <td>依赖动作覆盖；不显式保证物理；分布外靠投影回流形；精确接触仍需 IK 或约束</td>
+                    <td>本课 06–12 章的主线，Python 重写版可逐行读</td>
+                </tr>
+                <tr>
+                    <td>传统运动匹配</td>
+                    <td>直接复用动捕，细节保真；实现直观；数据库更新即获得新动作</td>
+                    <td>内存/检索成本随数据量增长；拼接靠特征距离，缺少连续生成能力</td>
+                    <td>与码本匹配同构：一个按距离选候选，一个按概率选码；对比见第 12 章与 Motion Matching 教程</td>
+                </tr>
+                <tr>
+                    <td>扩散控制器（如 CAMDM 2024）</td>
+                    <td>显式建模多模态，缓解一对多平均；生成动作细节丰富</td>
+                    <td>采样步数多，实时性与控制精度要专门设计；需要条件引导才能跟控制</td>
+                    <td>第 12 章码本匹配的另一条多模态答案，可作为对照基线</td>
+                </tr>
+                <tr>
+                    <td>文本到动作生成</td>
+                    <td>开放语言输入、动作覆盖广、适合离线创作与预演</td>
+                    <td>实时精确控制弱；长时时间对齐与物理接触不稳</td>
+                    <td>与本课的实时控制器互补，不是替代</td>
+                </tr>
+                <tr>
+                    <td>物理 + 强化学习</td>
+                    <td>接触与受力可信；在仿真环境里可交互、可泛化到扰动</td>
+                    <td>训练与奖励设计困难；动作风格贴近动捕的成本高；仿真到现实有差距</td>
+                    <td>可与本课的运动学输出组合：网络给参考，物理或 IK 层做校正</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>四、七篇论文留下的开放问题</h2>
+
+        <p>
+            把 2017 到 2024 的七项工作（含 NAL 这篇无代码的论文）的 future work 和局限放在一起看，能发现几个反复出现、
+            至今没有统一答案的问题。它们不是「作者顺手写的客套」，而是被实验暴露出来的真实缺口。
+        </p>
+
+        <ul>
+            <li><strong>非周期、非接触的动作</strong>：局部相位（2020）按接触定义，非接触的运动覆盖不足；DeepPhase（2022）把相位学成周期流形，但完全一次性、即兴的动作仍然不适用；NAL 的轨迹接口虽然不显式用相位，但同样依赖控制轨迹的表达能力。</li>
+            <li><strong>运动学与物理的结合</strong>：本课主线不求解接触力，脚滑、穿透与分布外接触缺失只能靠 IK、约束矩阵或后处理修补。如何以一个可接受的成本把物理一致性引入实时运动学控制器，仍是开放工程问题。</li>
+            <li><strong>多角色与复杂交互</strong>：NSM 解决了角色与场景物体，NAL 用接触矩阵处理双人贴身，但需要配对数据、假设角色比例相同；大规模多人交互的数据、同步与评测协议都不成熟。</li>
+            <li><strong>数据效率与分布外泛化</strong>：六代方法都依赖成规模、高质量动捕；PFNN 依赖人工相位，MANN 依赖手工选择的输入子集，DeepPhase 的通道数要手调，NAL 生成器要训练约一个月。少样本、跨角色、跨数据集迁移仍缺少普适方案。</li>
+            <li><strong>长时高层规划与语义控制</strong>：当前控制器擅长秒级反应与短时组合；分钟级的任务编排、目标分解与意图理解，需要与高层规划或语言模型结合，而接口与评估都还没定型。</li>
+            <li><strong>控制层与分层参数的自动设计</strong>：NAL 的覆盖、叠加、混合以及各控制模块的参数仍需按角色与招式手工配置；如何从意图或语言直接推断「改哪条通道、叠多大幅度、混合权重」，并把结果约束在可行流形内，还没有通用方法。</li>
+            <li><strong>评估口径不统一</strong>：不同论文的接触阈值、旋转表示、测试集与滚动推理长度都不同，复现时很容易得到「趋势一致、数字对不上」的结果；公开共同的评测协议本身就是有价值的工作。</li>
+        </ul>
+
+        <h2>五、可以落地的研究切入点</h2>
+
+        <p>
+            如果要从这套代码与论文里找一个能在一到两个月内启动的题目，优先选「变量可控、基线清晰、能直接复用框架」的方向。
+            下面四个方向按实施成本从低到高排列，每个都明确了一个可证伪的问题，而不是泛泛的「结合 A 与 B」。
+        </p>
+
+        <div class="steps">
+            <div class="step"><span class="step-number">1</span><div class="step-content">
+                <h4>自动相位替换：PAE 相位能否达到人工相位的控制质量</h4>
+                <p>用 DeepPhase 的周期自编码器在你自己的数据上无监督学出相位，替换 PFNN 或 MANN 的人工相位 / 手工输入子集，
+                在同一控制信号与同一滚动推理长度下比较姿态误差、脚滑与步态切换成功率。变量只有「相位来源」，基线清晰。</p>
+            </div></div>
+            <div class="step"><span class="step-number">2</span><div class="step-content">
+                <h4>码本匹配与扩散控制器的统一评估</h4>
+                <p>在同一角色、同一数据划分、同一控制输入下，对比码本匹配与扩散控制器（如 CAMDM）在控制跟随、脚滑、多样性与推理延迟上的取舍。
+                现有论文各报各的指标，缺少同口径比较；结论无论哪边赢都有参考价值。</p>
+            </div></div>
+            <div class="step"><span class="step-number">3</span><div class="step-content">
+                <h4>运动学输出 + 轻量物理/IK 后校正</h4>
+                <p>以训练好的运动学网络输出为参考，用接触感知 IK 或简化物理层修正足端滑动与穿透，量化「接触约束强度」与「动作保真度」之间的取舍。
+                第 15 章的可微 FK 与几何损失、第 16 章的运行时管线都可以直接作为起点。</p>
+            </div></div>
+            <div class="step"><span class="step-number">4</span><div class="step-content">
+                <h4>稀疏追踪的敏感度与最优布点</h4>
+                <p>延续 2024 年的三点追踪设定，系统变化追踪点数量、位置与噪声水平，测全身姿态误差与接触质量，
+                回答「最少需要几个点、放在哪、才能支撑跑跳与下蹲」。对 VR / 具身化身与数字孪生都是实际问题。</p>
+            </div></div>
+        </div>
+
+        <h2>六、核心论文清单</h2>
+
+        <p>
+            下面按年份列出本课七项工作的完整信息，方便直接查原文。注意 2021 的 NAL 官方只发布论文与视频，仓库中没有代码目录；
+            2022 的 DeepPhase 获 SIGGRAPH 2022 Technical Papers Best Paper Award。
+        </p>
+
+        <table>
+            <thead>
+                <tr><th>年份</th><th>论文与作者</th><th>发表</th><th>仓库 / 代码</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>2017</td>
+                    <td><em>Phase-Functioned Neural Networks for Character Control</em><br>Daniel Holden, Taku Komura, Jun Saito</td>
+                    <td>SIGGRAPH 2017<br>ACM TOG 36(4), Article 42</td>
+                    <td><code>SIGGRAPH_2017/</code></td>
+                </tr>
+                <tr>
+                    <td>2018</td>
+                    <td><em>Mode-Adaptive Neural Networks for Quadruped Motion Control</em><br>He Zhang, Sebastian Starke, Taku Komura, Jun Saito</td>
+                    <td>SIGGRAPH 2018<br>ACM TOG 37(4), Article 145</td>
+                    <td><code>SIGGRAPH_2018/</code></td>
+                </tr>
+                <tr>
+                    <td>2019</td>
+                    <td><em>Neural State Machine for Character-Scene Interactions</em><br>Sebastian Starke, He Zhang, Taku Komura, Jun Saito</td>
+                    <td>SIGGRAPH Asia 2019<br>ACM TOG 38(6), Article 178</td>
+                    <td><code>SIGGRAPH_Asia_2019/</code></td>
+                </tr>
+                <tr>
+                    <td>2020</td>
+                    <td><em>Local Motion Phases for Learning Multi-Contact Character Movements</em><br>Sebastian Starke, Yiwei Zhao, Taku Komura, Kazi Zaman</td>
+                    <td>SIGGRAPH 2020<br>ACM TOG 39(4), Article 54</td>
+                    <td><code>SIGGRAPH_2020/</code></td>
+                </tr>
+                <tr>
+                    <td>2021</td>
+                    <td><em>Neural Animation Layering for Synthesizing Martial Arts Movements</em><br>Sebastian Starke, Yiwei Zhao, Fabio Zinno, Taku Komura</td>
+                    <td>SIGGRAPH 2021<br>ACM TOG 40(4), Article 92</td>
+                    <td>无代码目录（论文与视频）</td>
+                </tr>
+                <tr>
+                    <td>2022</td>
+                    <td><em>DeepPhase: Periodic Autoencoders for Learning Motion Phase Manifolds</em><br>Sebastian Starke, Ian Mason, Taku Komura</td>
+                    <td>SIGGRAPH 2022<br>ACM TOG 41(4), Article 136<br>Technical Papers Best Paper</td>
+                    <td><code>SIGGRAPH_2022/PyTorch/PAE</code><br><code>GNN/</code>、<code>Unity/</code></td>
+                </tr>
+                <tr>
+                    <td>2024</td>
+                    <td><em>Categorical Codebook Matching for Embodied Character Controllers</em><br>Sebastian Starke, Paul Starke, Nicky He, Taku Komura, Yuting Ye</td>
+                    <td>SIGGRAPH 2024<br>ACM TOG 43(4), Article 142</td>
+                    <td><code>SIGGRAPH_2024/</code></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>七、把评估写进你的实验记录</h2>
+
+        <p>
+            读完这章，不要求你立刻做出新的控制器，但要求你以后报告任何结果时按同样顺序自问一遍：
+            数据集怎么划？在哪种推理模式下测？滚动多长？按哪些动作类别切开？脚滑和接触怎么算？
+            延迟包含哪些部分？有没有做跨角色的泛化测试？如果这些答案在论文或报告里写不出来，
+            那么数字就只是「某次运行的结果」，还称不上评估。
+        </p>
+
+        <div class="callout callout-info">
+            <strong>一份最小可复现记录</strong>
+            <ul>
+                <li><strong>数据</strong>：角色与骨架版本、帧率、训练/验证/测试划分，以及分布外切片（within / between / outside）。</li>
+                <li><strong>推理</strong>：自回归滚动长度、随机种子、接触阈值、旋转误差定义、是否包含 IK 与后处理。</li>
+                <li><strong>结果</strong>：总量与分类别分开报告；同时给均值与失败案例，不只给最好的视频。</li>
+                <li><strong>成本</strong>：训练数据规模、训练时长、模型大小、每帧延迟与测试硬件。</li>
+                <li><strong>对照</strong>：至少一个去掉关键模块的消融，或一个同数据同口径的基线。</li>
+            </ul>
+        </div>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>
+            <ul>
+                <li><a href="https://aiganimation.github.io/CAMDM/">CAMDM：扩散模型角色控制（SIGGRAPH 2024）</a>——多模态实时控制器的另一条路线。</li>
+                <li><a href="https://github.com/sebastianstarke/AI4Animation">AI4Animation 官方仓库</a>——七项工作的论文、视频、代码与数据入口。</li>
+                <li><a href="https://github.com/facebookresearch/ai4animationpy">AI4AnimationPy 仓库</a>——本课 Python 重写版的文档与兼容数据集列表。</li>
+                <li><a href="https://www.sebastian-starke.com/">作者主页</a>——全部论文、演讲与项目页。</li>
+            </ul>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>评估至少覆盖五面：重建/跟随精度、脚滑与接触、稳定性与抖动、系统延迟与开销、用户与工作流；结论要建立在滚动推理和分类别切片上。</li>
+            <li>NAL 的两张表给出了一个可照抄的范式：横向比结构（MoE / LSTM / MLP），纵向切动作类别；再单独用 within / between / outside 三档测泛化。</li>
+            <li>AI4Animation 处在「运动学 + 学习 + 实时控制」路线，与传统运动匹配、扩散控制器、文本生成、物理强化学习各有明确边界。</li>
+            <li>七个持续开放的问题：非周期/非接触运动、动力学与物理结合、多角色交互、数据效率与泛化、长时高层规划、控制层与分层参数自动设计、统一评估口径。</li>
+            <li>四个可落地的切入点：PAE 自动相位替换、码本与扩散的同口径对比、运动学输出 + 轻量 IK/物理校正、稀疏追踪布点敏感度。</li>
+            <li>七项工作的核心论文信息已在表中；2021 NAL 只有论文与视频，2022 DeepPhase 为 SIGGRAPH 最佳论文。</li>
+        </ul>
+
+        <p>
+            至此，整套课程的方法线、工程线与评估线都讲完了。下一步可以打开
+            <a href="conclusion.html">总结页</a>，用知识地图和逐章卡片做一次闭卷回忆；
+            也可以回到 <a href="index.html">目录</a>，挑一个研究切入点，从第 17 章的实战流程开始改。
+        </p>
+    </main>
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="18-排错手册与性能剖析.html">← 上一章：排错手册与性能剖析</a>
+            <a href="conclusion.html">总结复习 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

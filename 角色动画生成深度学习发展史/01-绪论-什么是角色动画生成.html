@@ -2,177 +2,206 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <script src="assets/theme.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
     <title>01 - 绪论：什么是角色动画生成 - 角色动画生成的深度学习发展史</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/theme-tech.css">
-    <link rel="stylesheet" href="assets/theme-dark.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
 </head>
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
         <a href="02-传统方法-关键帧与动作捕捉.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
     <main>
         <h1>绪论：什么是角色动画生成</h1>
 
-        <p>在开始讲"发展史"之前，先把研究对象本身定义清楚。这一章解决三个问题：<strong>这个方向到底在做什么、它要解决什么子问题、为什么它值得你花几个月去研究</strong>。</p>
+        <p class="intro">
+            这门课讨论的不是“怎样让模型画得像人”，而是“怎样让一组随时间变化的骨架姿态满足输入条件”。
+            先把研究对象、评价标准和五条技术路线对齐，后面每一章才有位置可放。
+        </p>
 
-        <h2>1.1 一个定义</h2>
+        <h2>1.1 定义与边界</h2>
 
         <div class="definition">
             <h4>角色动画生成（Character Animation Synthesis）</h4>
-            <p>给定一段"条件"（用户输入、运动控制信号、文字描述、音乐节奏……），用算法自动生成一段<strong>自然、流畅、符合物理直觉</strong>的虚拟角色动作序列。</p>
+            <p>给定控制信号、轨迹、场景约束或文字描述，生成一段由骨骼关节表示的、时序连续的角色动作；动作需要同时满足<strong>自然性</strong>、<strong>可控性</strong>与<strong>物理合理性</strong>。</p>
         </div>
 
-        <p>注意关键词：</p>
+        <p>这个定义里有三个容易被混在一起的词：</p>
         <ul>
-            <li><strong>条件驱动</strong>：不是凭空生成，而是"你给什么，它动什么"。这个条件可以是玩家摇杆输入、一段文字"向前走然后挥拳"、或者一段音乐节拍</li>
-            <li><strong>自然流畅</strong>：生成的动作要像真人做的，不能机械、不能抖、不能脚滑</li>
-            <li><strong>符合物理直觉</strong>：动作可以夸张（游戏风格），但不能违反基本物理——腿不会穿模进地板，转身不会瞬移</li>
+            <li><strong>自然性</strong>：动作分布接近真人，不能抖动、关节反折或出现不合理的姿态跳变。</li>
+            <li><strong>可控性</strong>：用户改变方向、速度、目标或文字时，输出要跟着变，而不是只会播放固定片段。</li>
+            <li><strong>物理合理性</strong>：脚不能长期穿地或打滑，重心、接触力和动量变化要自洽；纯运动学方法可以逼近外观，但受到外力时通常无法恢复平衡。</li>
         </ul>
 
-        <h2>1.2 三个子问题</h2>
+        <h2>1.2 四个子问题</h2>
 
-        <p>整个领域可以拆成三个递进的子问题，后续每一章其实都是在回答其中一个：</p>
+        <p>文献里方法很多，但基本都在回答下面四个问题之一。后面章节的归属也按这四个问题划分。</p>
 
         <table>
             <thead>
-                <tr><th>子问题</th><th>问的是什么</th><th>典型代表</th></tr>
+                <tr><th>子问题</th><th>要解决什么</th><th>典型输出</th><th>代表工作</th></tr>
             </thead>
             <tbody>
                 <tr>
-                    <td><strong>① 动作怎么表示</strong></td>
-                    <td>一段动作在计算机里长什么样？关节旋转用欧拉角还是四元数？要不要存位置和速度？</td>
-                    <td>骨骼系统、SMPL 人体模型、AMASS 数据集</td>
+                    <td><strong>表示</strong></td>
+                    <td>一帧姿态和一段动作怎样参数化；用关节旋转、位置、速度还是接触标签</td>
+                    <td>骨架姿态、根轨迹、特征向量、潜变量</td>
+                    <td>Holden 2016 的卷积自编码器；HumanML3D 的 263 维动作表示</td>
                 </tr>
                 <tr>
-                    <td><strong>② 动作怎么生成</strong></td>
-                    <td>给定条件，如何输出一段新动作？是搜索拼接，还是训练一个网络直接生成？</td>
-                    <td>运动图 → 自编码器 → 相位网络 → 扩散模型/GPT</td>
+                    <td><strong>检索与拼接</strong></td>
+                    <td>已有动作库里，怎样找到下一段并自然过渡</td>
+                    <td>动作片段索引、过渡点、混合权重</td>
+                    <td>Motion Graphs 2002；Motion Matching 2016</td>
                 </tr>
                 <tr>
-                    <td><strong>③ 动作怎么控制</strong></td>
-                    <td>生成的动作如何实时响应玩家输入、如何与场景交互、如何物理正确？</td>
-                    <td>PFNN → Local Motion Phases → DeepMimic/AMP</td>
+                    <td><strong>控制与生成</strong></td>
+                    <td>高层输入（轨迹、目标、文字）怎样映射到低层姿态；如何缓解一对多歧义</td>
+                    <td>下一帧姿态、动作序列、多模态候选</td>
+                    <td>PFNN 2017；T2M 2022；MDM 2023</td>
+                </tr>
+                <tr>
+                    <td><strong>物理一致性</strong></td>
+                    <td>动作在受力、碰撞和扰动下能否成立；控制器如何产生关节力矩</td>
+                    <td>物理仿真中的关节动作、平衡策略</td>
+                    <td>DeepLoco 2017；DeepMimic 2018；AMP 2021</td>
                 </tr>
             </tbody>
         </table>
 
-        <div class="sidebar-note">
-            <strong>和"图像生成"做个类比（帮助你建立直觉）</strong>：图像生成是"输入一段文字/一张草图 → 输出一张像素图"；角色动画生成就是"输入一段文字/控制信号 → 输出一帧帧关节姿态"。图像是 2D 网格上的像素，动作是一串随时间变化的 3D 关节角度。你在图像领域学到的扩散模型、Transformer、CLIP 对齐，几乎都能平移过来——只是数据模态从"像素"换成了"姿态"。
+        <h2>1.3 动作数据为什么特殊</h2>
+
+        <p>把动作当成“另一种视频”会踩坑。它与图像/音频相比有几个结构性差异：</p>
+
+        <table>
+            <thead>
+                <tr><th>维度</th><th>图像/视频</th><th>角色动作</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>数据几何</td>
+                    <td>像素网格，局部邻接关系固定</td>
+                    <td>骨架树 + 时间轴；关节有运动学层级，根节点还带全局轨迹</td>
+                </tr>
+                <tr>
+                    <td>一对多歧义</td>
+                    <td>同一标签可对应多张图，通常靠生成模型覆盖</td>
+                    <td>同一速度/方向可能对应左脚在前或右脚在前；直接回归会得到“平均姿态”</td>
+                </tr>
+                <tr>
+                    <td>时序误差</td>
+                    <td>单帧误差不一定累积成结构错误</td>
+                    <td>自回归预测会漂移；接触状态一错，后续步态会持续脚滑</td>
+                </tr>
+                <tr>
+                    <td>物理约束</td>
+                    <td>像素本身不受牛顿定律约束</td>
+                    <td>接触、摩擦、惯性和平衡必须成立；运动学合理不等于受力合理</td>
+                </tr>
+                <tr>
+                    <td>数据获取</td>
+                    <td>互联网规模图像容易获得</td>
+                    <td>高质量动捕昂贵；不同骨架、帧率和标注体系需要重定向与统一</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>1.4 五条路线</h2>
+
+        <p>下面这张图是课程的总地图。五条路线不是严格替代关系，而是不同约束下的技术选择：游戏运行时关心延迟和可控性，离线内容生产关心多样性和文字对齐，物理仿真关心受力与恢复。</p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    Root["角色动画生成"] --> A["传统拼接&lt;br&gt;Motion Graphs · Motion Matching"]
+    Root --> B["运动流形&lt;br&gt;Holden 2016"]
+    Root --> C["实时神经控制&lt;br&gt;PFNN · NSM · LMP · NAL"]
+    Root --> D["条件生成&lt;br&gt;T2M · MDM · MLD · T2M-GPT · MotionGPT"]
+    Root --> E["物理强化学习&lt;br&gt;DeepLoco · DeepMimic · AMP"]
+    B --> C
+    A -. "检索与匹配" .-> C
+    C -. "控制先验" .-> E
+    D -. "动作先验" .-> E
+    E -. "物理约束" .-> D
+            </div>
+            <figcaption>五条路线及其交叉影响。箭头表示方法或问题被后续工作继承，不表示严格的时间先后。</figcaption>
+        </figure>
+
+        <h2>1.5 时间线</h2>
+
+        <figure class="diagram">
+            <div class="mermaid">
+timeline
+    title 角色动画生成的重要节点
+    2002 : Motion Graphs
+    2016 : Motion Matching 在 GDC 公开 : Holden 等发表卷积自编码器运动流形
+    2017 : PFNN 实时相位控制 : DeepLoco 分层强化学习
+    2018 : DeepMimic 运动模仿
+    2019 : AMASS 动作数据集 : Neural State Machine 场景交互
+    2020 : Local Motion Phases 多接触动作
+    2021 : Neural Animation Layering 武术分层 : AMP 对抗运动先验
+    2022 : HumanML3D 与 T2M : MotionDiffuse 预印本 : TEMOS 多样性生成
+    2023 : MDM · MLD · T2M-GPT · MotionGPT : PhysDiff 物理引导扩散
+            </div>
+            <figcaption>只列课程会展开的节点。正式发表年份与预印本年份不一致时，正文会分别注明。</figcaption>
+        </figure>
+
+        <div class="callout callout-info">
+            <p><strong>怎么记这条时间线：</strong>2002–2016 是“在已有片段里找”；2016–2018 是“把动作压进网络并控制”；2019–2021 是“多接触、场景交互和物理先验”；2022 以后是“用文字和生成模型产生新动作”，同时开始把物理约束重新接回来。</p>
         </div>
 
-        <h2>1.3 为什么这个方向值得研究</h2>
+        <h2>1.6 一个贯穿全文的例子</h2>
 
-        <h3>① 游戏工业的刚需</h3>
-        <p>游戏里角色动得自不自然，直接决定游戏体验。传统做法（手 K + 动捕 + Blend Tree）的成本极高：一个 AAA 游戏的动画资产可能占整个开发预算的 20%-30%。AI 生成动画的目标就是"用更少的资产、更少的动画师，产出更丰富的动作"。</p>
+        <p>假设任务始终是同一个：<strong>让角色从房间中间走到门口，伸手推门，再停下</strong>。五条路线的处理方式完全不同：</p>
 
-        <h3>② 数据模态的独特性</h3>
-        <p>动作数据不同于图像/文本：它是<strong>高维时序</strong>的（一帧几十个关节 × 每个关节 3 个旋转分量），且有<strong>强物理约束</strong>（人体骨骼的连接、平衡、惯性）。这意味着不能直接照搬图像模型——很多在图像上 work 的方法，搬到动作上会生成"鬼畜"结果。这种独特性正是学术产出的空间。</p>
+        <ul>
+            <li><strong>传统拼接</strong>：准备行走、伸手、推门、停步几段动捕，手工标出过渡点；门的位置变了就要补新片段或改混合树。</li>
+            <li><strong>Motion Matching</strong>：把大量行走、转身、伸手片段放进数据库，每帧根据当前姿态、期望轨迹和门把手事件检索最合适的下一帧，再做短混合与轨迹修正。</li>
+            <li><strong>Holden 2016</strong>：训练一个动作流形，把“沿地形曲线前进”“手到达某个目标”作为高层参数输入，在流形上解码出整段动作；编辑时在潜空间做约束优化。</li>
+            <li><strong>PFNN</strong>：把行走周期拆成相位，用相位插值四组网络权重；输入当前轨迹、上一步姿态和地形，直接回归下一帧姿态与脚接触。它不显式存片段，但相位推进决定当前处在步态的哪一步。</li>
+            <li><strong>文本生成与物理路线</strong>：文本模型根据“走到门口并推门”生成整段运动；物理路线则把这段运动当作参考或风格先验，在仿真器里学习能抵抗碰撞、保持平衡的策略。</li>
+        </ul>
 
-        <h3>③ 从"实验室"到"游戏引擎"的落地通道短</h3>
-        <p>这是最现实的一点：图像生成落地难（像素最终要进入产品管线），但动作生成可以直接在 Unity/UE 里跑。你老师推荐的 AI4Animation 就是在 Unity 里实时生成角色动画——<strong>研究成果可以直接变成游戏功能</strong>，这对读研做工程/专硕方向的学生非常友好。</p>
-
-        <div class="callout callout-warning">
-            <strong>一个诚实的提醒</strong>：这个方向也有一体两面。它既有非常工程化的一面（游戏落地），也有非常学术化的一面（发论文需要创新点）。如果你的目标是"少写论文、多做工程"，这个方向可以；但如果你想"彻底不碰深度学习理论"，那不行——<strong>这个方向的根基就是深度学习，绕不开</strong>。
-        </div>
-
-        <h2>1.4 贯穿全教程的主线地图</h2>
-
-        <p>把整个发展史浓缩成一张时间线地图，后续每一章就是地图上的一个路段：</p>
-
-        <div class="timeline">
-            <div class="timeline-item">
-                <span class="year">~2002-2015</span>
-                <h4>传统时代：拼动作</h4>
-                <p>关键帧手 K、动作捕捉、运动图（Motion Graphs）、Motion Matching。核心思路：<strong>搜索 + 拼接</strong>现有动作片段。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2015-2016</span>
-                <h4>转折点：学动作</h4>
-                <p>Holden 2016：用自编码器学习"动作流形"，第一次证明动作可以被压缩、插值、编辑。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2017-2020</span>
-                <h4>实时控制：相位函数</h4>
-                <p>PFNN → Local Motion Phases → Neural Animation Layering。深度学习真正进入实时游戏控制，AI4Animation 系列。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2021-2023</span>
-                <h4>生成时代：条件生成爆发</h4>
-                <p>文本→动作（T2M/TEMOS）、扩散模型（MDM/MotionDiffuse/MLD）、GPT 路线（T2M-GPT/MotionGPT）。"你说什么，它生成什么"。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2018-至今</span>
-                <h4>物理分支：强化学习</h4>
-                <p>DeepMimic、AMP：让生成的动作物理正确、可交互。与生成路线并行发展。</p>
-            </div>
-        </div>
-
-        <div class="callout callout-tip">
-            <strong>记忆口诀</strong>：<strong>"拼 → 学 → 控 → 生 → 物"</strong>。拼动作（运动图）→ 学动作（自编码器）→ 实时控制（相位网络）→ 条件生成（扩散/GPT）→ 物理正确（强化学习）。把这五个字记住，你就有了整张地图。
-        </div>
-
-        <h2>1.5 学习路径建议</h2>
-
-        <div class="steps">
-            <div class="step">
-                <span class="step-number">1</span>
-                <div class="step-content">
-                    <h4>先建"数据直觉"</h4>
-                    <p>找一段动捕数据的可视化（B 站搜"三维重建 角色动画 动捕"），知道"动作数据长什么样"再谈算法。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">2</span>
-                <div class="step-content">
-                    <h4>读本教程第 2-3 章</h4>
-                    <p>理解传统方法的痛点——因为<strong>每一代深度学习方法的出现，都是为了解决上一代方法的具体痛点</strong>。不知道痛点，就不知道为什么论文要这么做。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">3</span>
-                <div class="step-content">
-                    <h4>再读第 4-7 章</h4>
-                    <p>按时间线理解深度学习各阶段的代表方法，每章关注"解决了什么、引入了什么新问题"。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">4</span>
-                <div class="step-content">
-                    <h4>最后用第 8 章查漏补缺</h4>
-                    <p>论文清单、术语表、数据集——作为你之后啃论文/看 AI4Animation 源码时的速查手册。</p>
-                </div>
-            </div>
-        </div>
+        <p>这个例子也解释了为什么本领域没有单一赢家：离线生成可以慢慢采样，游戏运行时要求毫秒级响应；纯运动学方法视觉自然，物理方法能应对扰动但训练成本高。后续每一章都会回到“它在这个例子里负责哪一段”。</p>
 
         <h2>本章小结</h2>
         <ul>
-            <li>角色动画生成 = 条件驱动的自然动作合成，核心是"表示、生成、控制"三个子问题</li>
-            <li>它既是游戏工业刚需，又有独特的数据模态（高维时序 + 物理约束），学术与工程空间都大</li>
-            <li>整个发展史的主线：<strong>拼 → 学 → 控 → 生 → 物</strong></li>
+            <li>角色动画生成的核心约束是<strong>自然、可控、物理合理</strong>，三者经常互相拉扯。</li>
+            <li>四个子问题：表示、检索与拼接、控制与生成、物理一致性。</li>
+            <li>动作数据与图像的本质差异在于骨架结构、时序误差累积和接触/动力学约束。</li>
+            <li>课程主线：<strong>拼 → 学 → 控 → 生 → 物</strong>；五条路线在 2022 年以后开始交叉。</li>
         </ul>
 
-        <h2>思考题</h2>
-        <ol>
-            <li>为什么"动作数据"不能直接套用图像数据的处理方式？至少说出两个本质区别。</li>
-            <li>如果你是游戏主程，动画预算砍半，你第一时间会想到用 AI 解决哪个环节？为什么？</li>
-            <li>查一下你熟悉的游戏（任意一款），它的角色动画大概是用什么方式做的？</li>
-        </ol>
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>先看传统方法。关键帧、动作捕捉和状态机解决了“怎样把已知动作播放得自然”，也留下了两个难题：新动作的生产成本，以及过渡组合的爆炸。</p>
+        </div>
     </main>
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
             <a href="index.html">← 返回目录</a>
-            <a href="02-传统方法-关键帧与动作捕捉.html">下一章：传统方法（上）→</a>
+            <a href="02-传统方法-关键帧与动作捕捉.html">下一章：关键帧、动作捕捉与状态机 →</a>
         </nav>
     </footer>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
     <script src="assets/script.js"></script>
 </body>
 </html>

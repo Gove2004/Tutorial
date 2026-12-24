@@ -23,8 +23,8 @@
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
-        <a href="13-训练循环与优化器.html">← 上一章</a>
-        <a href="15-实时角色控制器.html">下一章 →</a>
+        <a href="14-训练循环与优化器.html">← 上一章</a>
+        <a href="16-实时角色控制器.html">下一章 →</a>
         <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
@@ -32,7 +32,7 @@
         <h1>可微前向运动学：把骨骼放进计算图</h1>
 
         <p class="intro">
-            到这里你已经会训练了：第 13 章把优化器、学习率、统计量都理顺了。但那一章的损失仍然是
+            到这里你已经会训练了：第 14 章把优化器、学习率、统计量都理顺了。但那一章的损失仍然是
             <code>MSE(pred, target)</code>——网络输出局部旋转，你就在旋转空间里比数值。
             本章要把一件事说透：<strong>人眼和物理都不在旋转空间里工作</strong>。观众看到的是脚有没有打滑、
             手有没有穿模、身体有没有飘；这些量是关节位置、接触、穿透深度。
@@ -385,7 +385,7 @@ def learn(self, features, update_statistics):
 
         <p>
             这一小段有三个值得抄的写法：损失项以<em>名字字典</em>返回（<code>{"MSE Loss": loss}</code>，
-            和第 13 章的 <code>LossHistory</code> 对接）；统计量在图外更新、但归一化在图内做，
+            和第 14 章的 <code>LossHistory</code> 对接）；统计量在图外更新、但归一化在图内做，
             所以 <code>Normalize</code> 是可微的（均值方差是常量，减法除法有梯度）；
             <code>reconstruct</code> 和 <code>forward</code> 复用同一条链，不额外前向。
         </p>
@@ -716,7 +716,7 @@ inputs.Feed(Transform.GetAxisY(transforms))</code></pre>
             配合 Dataset 里的 <code>MirrorModule</code>（<code>Animation/MirrorModule.py:14</code>）
             做左右翻倍。镜像用的 <code>Transform.GetMirror</code>（<code>:193</code>）只是若干元素取负，
             完全可微——所以「镜像一致性」这种损失在 Python 侧是免费的，在 Unity 侧要预处理时算好。</li>
-            <li><code>TimeSeries(-window/2, window/2, 10)</code> 是随机时间窗（第 02/12 章讲过窗口机制）。
+            <li><code>TimeSeries(-window/2, window/2, 10)</code> 是随机时间窗（第 02/13 章讲过窗口机制）。
             同一个窗口参数一路传到根变换，保证目标和输入在时间支撑上一致。</li>
         </ul>
 
@@ -788,7 +788,7 @@ flowchart TD
         <h2>七、与序列预测对照：把未来 k 帧的位置误差写进损失</h2>
 
         <p>
-            第 06-11 章的网络都是「给历史预测下一帧」。这类模型的通病是自回归误差累积：
+            第 06-12 章的网络都是「给历史预测下一帧」。这类模型的通病是自回归误差累积：
             单帧 MSE 很漂亮，rollout 到 60 帧就飘出地面、脚在原地滑。
             <code>Demos/AI/SequencePrediction/Program.py</code> 的训练目标就是一帧一步的映射，
             误差只在一步尺度上被度量，<em>累积过程完全在损失之外</em>。
@@ -797,7 +797,7 @@ flowchart TD
         <p>
             FK 进了图以后，多出来一种之前做不到的做法：<em>让网络自己 rollout k 帧，
             把 rollout 出来的关节位置直接和目标位置比</em>。因为 FK 可微，
-            k 步展开的梯度能一路回传到第一个时间步的权重上。真实机制靠第 02/12 章的两件东西：
+            k 步展开的梯度能一路回传到第一个时间步的权重上。真实机制靠第 02/13 章的两件东西：
             <code>Animation/Dataset.py:10</code> 的多窗口取帧与 <code>Animation/TimeSeries.py</code> 的窗口定义
             （demo 里那个 <code>TimeSeries(-window/2, window/2, 10)</code> 就是它的最小用法），
             以及 <code>GuidanceModule.py:17</code> 这类「未来目标」特征。
@@ -830,7 +830,7 @@ def multistep_geo_loss(model, history, future_features, k):
             什么时候别这么做：多步展开的训练成本约是单步的 k 倍（k 次 FK + k 次 backward），
             而且 k 大了以后梯度方差爆炸、早期收敛很差。工程上的常规做法是
             <em>先单步预训练、再 k=4~8 的几何损失微调</em>，并且给接触/穿透这类附加项配一个
-            随训练进度上升的权重（第 13 章的学习率调度旁边挂一条 loss 调度即可）。
+            随训练进度上升的权重（第 14 章的学习率调度旁边挂一条 loss 调度即可）。
         </p>
 
         <h2>八、两版对照：Unity 管线为什么做不到</h2>
@@ -928,7 +928,7 @@ public class ContactFeature : Module {
         </p>
 
         <div class="sidebar-note">
-            <p><strong>读第 11 章时的伏笔在这里回收。</strong>
+            <p><strong>读第 12 章时的伏笔在这里回收。</strong>
             码本匹配、CxM 这些模型工作在 latent / codebook 空间，它们的损失是「码本距离」而不是几何距离。
             一旦 FK 可微，这些模型也能追加一条「解码回姿态之后」的位置损失——
             这正是 <code>QuantizedAutoencoder</code> 的量化步骤需要 straight-through 估计的原因，
@@ -1061,7 +1061,7 @@ public class ContactFeature : Module {
         <p>
             第三部分到此结束：我们现在有了一个能讲物理的损失、一个会把梯度送回骨骼的网络权重。
             下一章换个方向——训练好的网络怎么在每一帧被真实角色<em>驱动</em>：
-            第 15 章《实时角色控制器》会打开 Actor、Controller 与 MotionEditor 那条线，
+            第 16 章《实时角色控制器》会打开 Actor、Controller 与 MotionEditor 那条线，
             看推理时这些几何量反过来变成约束和目标（脚底锁、引导点、根运动校正），
             也就是本章可微 FK 的另一副面孔：不是损失，是运行时的 IK。
         </p>
@@ -1070,10 +1070,10 @@ public class ContactFeature : Module {
 <footer class="chapter-footer">
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
-        <a href="13-训练循环与优化器.html">← 上一章</a>
-        <a href="15-实时角色控制器.html">下一章 →</a>
+        <a href="14-训练循环与优化器.html">← 上一章</a>
+        <a href="16-实时角色控制器.html">下一章 →</a>
     </nav>
-    <p>AI4Animation 深度学习角色动画教程 · 第三部分：可微几何 · 第 14 章</p>
+    <p>AI4Animation 深度学习角色动画教程 · 第三部分：可微几何 · 第 15 章</p>
 </footer>
 </body>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>

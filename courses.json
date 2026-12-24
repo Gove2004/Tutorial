@@ -2,14 +2,8 @@
   {
     "dir": "AI4Animation 深度学习角色动画教程",
     "title": "AI4Animation 深度学习角色动画教程 - 目录",
-    "chapters": 17,
-    "updated": "2026-11-26"
-  },
-  {
-    "dir": "AI4Animation教程",
-    "title": "AI4Animation 深度教程 - 数据驱动角色动画与神经运动控制",
-    "chapters": 14,
-    "updated": "2026-11-18"
+    "chapters": 19,
+    "updated": "2026-12-24"
   },
   {
     "dir": "MANN论文精读教程",
@@ -87,6 +81,6 @@
     "dir": "角色动画生成深度学习发展史",
     "title": "角色动画生成的深度学习发展史 - 完整教程",
     "chapters": 8,
-    "updated": "2026-11-18"
+    "updated": "2026-12-24"
   }
 ]

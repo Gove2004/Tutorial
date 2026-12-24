@@ -23,8 +23,8 @@
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
-        <a href="14-可微前向运动学与几何损失.html">← 上一章：可微前向运动学与几何损失</a>
-        <a href="16-实战从动捕数据到可控角色.html">下一章：实战：从动捕数据到可控角色 →</a>
+        <a href="15-可微前向运动学与几何损失.html">← 上一章：可微前向运动学与几何损失</a>
+        <a href="17-实战从动捕数据到可控角色.html">下一章：实战：从动捕数据到可控角色 →</a>
         <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
@@ -32,7 +32,7 @@
         <h1>实时角色控制器：一帧里发生了什么</h1>
 
         <p>
-            前十四章把方法谱系（06–11）、数据管线（12）、训练循环（13）和可微几何损失（14）讲完了。
+            前十五章把方法谱系（06–12）、数据管线（13）、训练循环（14）和可微几何损失（15）讲完了。
             但一个能玩起来的角色不是「模型文件」，而是<strong>一段必须在 16.7 毫秒内跑完的确定性代码</strong>。
             本章把镜头从训练脚本移到运行时：先给出 Unity 研究线六个 SIGGRAPH 年代里控制器文件的真实路径与真实行数，
             再用 Python 重写版的 demo 做对照——包括一个反例：<code>Demos/Actor/Program.py</code> 里根本没有网络，
@@ -534,8 +534,8 @@ public class ONNXNetwork : NeuralNetwork {
         <p>为什么研究线<strong>必须</strong>走 ONNX，而 Python 重写版可以直接留 PyTorch：</p>
 
         <ul>
-            <li>Unity 没有 Python 运行时；导出这一步把计算图变成静态权重，代价是丢掉自动求导——第 14 章的可微 FK 在 Unity 侧无法复现。</li>
-            <li>静态图要求输入 shape 固定，于是 <code>GetFeedSize()</code> 这种「按模型反推长度」的接口成了控制器的隐式契约：特征顺序一改，运行时不报错，只输出鬼动作（第 12 章的坑）。</li>
+            <li>Unity 没有 Python 运行时；导出这一步把计算图变成静态权重，代价是丢掉自动求导——第 15 章的可微 FK 在 Unity 侧无法复现。</li>
+            <li>静态图要求输入 shape 固定，于是 <code>GetFeedSize()</code> 这种「按模型反推长度」的接口成了控制器的隐式契约：特征顺序一改，运行时不报错，只输出鬼动作（第 13 章的坑）。</li>
             <li>Python 侧 <code>torch.load(..., weights_only=False)</code> 拿到的是可调用模块，因此能把 <code>iterations</code> 这类参数在运行时传进模型：<code>Biped/Program.py:290-291</code> 的 <code>self.Model(inputs.GetTensor().reshape(1, -1), iterations=self.NetworkIterations)</code>，其中 <code>NetworkIterations = 3</code>（<code>:71</code>）。</li>
             <li>代价是方向相反的：Python 权重「代码 + 参数」不可跨语言分发；Unity 权重纯参数但不能在运行时改结构。2024 把类型换成 <code>SentisNetwork</code>（<code>MotionController.cs:529</code>）正是为了在新后端上拿回一点灵活性。</li>
         </ul>
@@ -599,7 +599,7 @@ def Animate(self):
             接触预测走的是<strong>第二个网络</strong>，这一点常被漏掉：<code>:63-66</code> 用 <code>torch.load</code> 载入 <code>PostProcessor.pt</code> 并 <code>eval()</code>，
             <code>:341</code> 按 <code>self.PostProcessor.input_dim()</code> 组输入，<code>:370</code> 拿到接触 logits，
             <code>:374</code> 用 <code>Tensor.Pow(Tensor.Clamp(contacts, 0, 1), CONTACT_POWER)</code> 把 0–1 的接触概率「压尖」——
-            这是纯后处理的锐化技巧，第 08/11 章的方法里都没有它。
+            这是纯后处理的锐化技巧，第 08/12 章的方法里都没有它。
         </p>
 
         <pre><code class="language-python"># 文件：Demos/Locomotion/Biped/Program.py（Predict 节选）
@@ -652,7 +652,7 @@ stateDiagram-v2
             </thead>
             <tbody>
                 <tr><td>推理后端</td><td>Barracuda（2022 <code>ONNXNetwork.cs</code>）→ Sentis（2024 <code>SentisNetwork</code>）</td><td class="good">原生 PyTorch，<code>torch.load(..., weights_only=False)</code> 直接调用</td></tr>
-                <tr><td>可微性</td><td class="bad">导出后消失，无法在运行时反传</td><td class="good">保留，第 14 章的几何损失能原地复现</td></tr>
+                <tr><td>可微性</td><td class="bad">导出后消失，无法在运行时反传</td><td class="good">保留，第 15 章的几何损失能原地复现</td></tr>
                 <tr><td>时钟</td><td class="good"><code>Time.fixedDeltaTime</code> 由控制器钉死（2022 <code>:21</code>），<code>FixedUpdate</code> 驱动控制</td><td><code>Time.DeltaTime</code> 驱动积分、<code>Time.TotalTime</code> 驱动预测窗口</td></tr>
                 <tr><td>物理</td><td class="good">引擎自带刚体与碰撞</td><td class="bad"><code>Core/Physics.py</code> 仅 33 行；README 能力表把 Physics simulation 标为 🔜；两个 Locomotion demo 里 grep <code>Physics</code> 命中 0 次</td></tr>
                 <tr><td>IK</td><td>运行时管线里的 <code>Utility.Interpolate</code> + <code>IKBlend</code>（2024 <code>:348</code>）</td><td class="good">demo 自带 <code>LegIK.py</code>，逐帧 <code>Solve()</code>，可断点</td></tr>
@@ -683,7 +683,7 @@ stateDiagram-v2
             <li><strong>运行时状态突变污染特征窗口。</strong>换角色 / 传送后旧变换仍在 <code>Previous</code> 里参与混合，而 <code>_set_guidance()</code> 不清窗口。
                 切换分支里应把 <code>Previous</code> 置 <code>None</code> 并令 <code>Timestamp = 0.0</code>，让它退回首帧预测路径。</li>
             <li><strong>特征顺序与导出端不一致。</strong>Unity 的 <code>GetFeedSize()</code> 与 Python 的 <code>ReadTensor.Verify(count)</code> 只校验<em>长度</em>，不校验<em>顺序</em>。
-                <code>FeedVector3(..., x=True, y=False, z=True)</code>（<code>:285</code>）这类开关只要在一端改掉，长度不变、语义全变，网络安静地输出垃圾动作。第 12 章的特征清单是唯一防线。</li>
+                <code>FeedVector3(..., x=True, y=False, z=True)</code>（<code>:285</code>）这类开关只要在一端改掉，长度不变、语义全变，网络安静地输出垃圾动作。第 13 章的特征清单是唯一防线。</li>
             <li><strong>Windows 大小写不敏感、Linux 敏感。</strong>后处理权重在本仓库有三种拼写现场：
                 Biped 磁盘是 <code>PostProcessor.pt</code>（代码 <code>:64</code> 与之一致）、Quadruped 磁盘是 <code>Postprocessor.pt</code>（其 <code>Program.py</code> 里 grep 不到加载它的语句）、
                 <code>Demos/Authoring/MotionController.py:45-46</code> 又指向 <code>Models/PostProcessor.pt</code>。
@@ -720,13 +720,13 @@ stateDiagram-v2
                 <li>第 04 章「场景与运行时」：<code>Start / Update / Draw / GUI / Standalone</code> 五回调，以及 <code>GUI.Slider / Button / TextField / Dropdown</code> 的签名</li>
                 <li>第 02 章「运动数据与世界矩阵」：<code>Time.DeltaTime</code> 与 <code>Time.TotalTime</code> 的分工</li>
                 <li>第 06 章「PFNN」：<code>SIGGRAPH_2017/.../Animation/Controller.cs</code> 的 <code>:53</code>、<code>:84</code>、<code>:151</code> 已在该章逐行分析，可回看输入到特征的映射</li>
-                <li>第 12 章「特征工程与数据管线」（顺序契约）、第 13 章「训练循环」（权重为什么是 <code>.pt</code>）、第 14 章「可微 FK」（导出后消失的能力）</li>
+                <li>第 13 章「特征工程与数据管线」（顺序契约）、第 14 章「训练循环」（权重为什么是 <code>.pt</code>）、第 15 章「可微 FK」（导出后消失的能力）</li>
                 <li>Unity Barracuda / Sentis 官方文档：<code>NNModel</code>、<code>IWorker</code>、worker 复用与 CPU/GPU 设备选择</li>
             </ul>
         </div>
 
         <p>
-            零件齐了：方法怎么选（06–11）、数据怎么来（12）、网络怎么练（13–14）、帧怎么排（本章）。
+            零件齐了：方法怎么选（06–12）、数据怎么来（13）、网络怎么练（14–15）、帧怎么排（本章）。
             下一章把整条路走一遍——从一段动捕数据出发，导出特征、训练一个可用的最小模型、再接进实时控制器，
             并给出每一步失败时该看哪个文件。
         </p>
@@ -734,8 +734,8 @@ stateDiagram-v2
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="14-可微前向运动学与几何损失.html">← 上一章：可微前向运动学与几何损失</a>
-            <a href="16-实战从动捕数据到可控角色.html">下一章：实战：从动捕数据到可控角色 →</a>
+            <a href="15-可微前向运动学与几何损失.html">← 上一章：可微前向运动学与几何损失</a>
+            <a href="17-实战从动捕数据到可控角色.html">下一章：实战：从动捕数据到可控角色 →</a>
         </nav>
     </footer>
 

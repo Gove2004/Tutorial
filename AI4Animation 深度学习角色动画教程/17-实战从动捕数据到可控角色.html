@@ -23,8 +23,8 @@
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
-        <a href="15-实时角色控制器.html">← 上一章</a>
-        <a href="17-排错手册与性能剖析.html">下一章 →</a>
+        <a href="16-实时角色控制器.html">← 上一章</a>
+        <a href="18-排错手册与性能剖析.html">下一章 →</a>
         <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
@@ -32,7 +32,7 @@
         <h1>实战：从一份动捕文件到可控角色</h1>
 
         <p class="intro">
-            前十五章把零件逐个拆开讲完了。这一章不引入任何新概念，只做一件事：
+            前十六章把零件逐个拆开讲完了。这一章不引入任何新概念，只做一件事：
             <strong>拿一份你自己的动捕文件，把它一路推到「能用键盘控制的角色」</strong>。
             每一步都对应仓库里真实存在的文件或命令，跑不通时你知道该回头改哪一层。
         </p>
@@ -80,7 +80,7 @@
                 仓库 <code>LICENSE</code> 是 CC BY-NC 4.0（README 的 License 一节写明），
                 而重写版多数源文件头部还挂着 <code>(c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.</code>
                 ——本章节选的 <code>Demos/AI/SequencePrediction/Program.py:1</code> 就是这种头部。
-                结论：练习请用公开的学术动捕数据，别把这些代码用于任何商用，也别把它贴到公开仓库或论坛里。
+                结论：学习请用公开的学术动捕数据，别把这些代码用于任何商用，也别把它贴到公开仓库或论坛里。
             </p>
         </div>
 
@@ -497,7 +497,7 @@ self.FutureSeries = TimeSeries(start=0.0, end=0.5, samples=FUTURE_SAMPLES)</code
                 （<code>Program.py:67-72</code>）里的 <code>framerate</code> 是<em>重采样目标</em>，不是文件原始帧率。
                 动捕常见 120/60 帧，训练目标 30 帧，两者不匹配时采样器会插值，速度类特征跟着一起被改。
                 后果不是崩，而是角色整体「快一倍」或「慢一倍」，且 loss 一切正常。
-                回链第 12 章：所有派生量（速度、接触阈值）都建立在时间步长上，帧率错则全错。
+                回链第 13 章：所有派生量（速度、接触阈值）都建立在时间步长上，帧率错则全错。
                 做法：Step 3 先用 <code>Motion.Debug()</code> 读出真实帧率，再决定这个 <code>FRAMERATE</code>。
             </p>
         </div>
@@ -541,7 +541,7 @@ self.LossHistory = Plotting.LossHistory(
             这四块的关系值得说清，因为实战时你会分别调它们：<code>DataSampler</code> 决定<em>一轮有多少批</em>
             （<code>BatchSize</code>／<code>BatchCount</code> 都是从它身上读出来的，不是你自己填的常数），
             优化器拿这两个数去安排余弦退火的周期，所以你把 <code>BATCH_SIZE</code> 改了，调度曲线会<em>自动</em>跟着变长或变短——
-            这是好事，但也意味着「我改了 batch 却忘了改 epoch」不会有报错。回链第 13 章的调度推导。
+            这是好事，但也意味着「我改了 batch 却忘了改 epoch」不会有报错。回链第 14 章的调度推导。
         </p>
 
         <pre><code class="language-python"># 文件：Demos/AI/SequencePrediction/Program.py:112-118（节选）
@@ -593,7 +593,7 @@ py -3.12 MyTrain/Program.py</code></pre>
             <p>
                 一是 <code>LossHistory</code> 是否在头几批就掉到平台——是的话先看特征里有没有常量列（比如全 0 的接触）。
                 二是 <code>MotionEditor</code> 里的重播是否跟你预期一致，它播的是<em>数据</em>不是预测，用来排除 Step 2 的导入问题。
-                三是 loss 各分项（若你按第 14 章加了几何损失）里谁在主导；本章最小配置只有一个混合 loss，
+                三是 loss 各分项（若你按第 15 章加了几何损失）里谁在主导；本章最小配置只有一个混合 loss，
                 等到你能看出「姿态对但轨迹错」时再加权重。
             </p>
         </div>
@@ -601,7 +601,7 @@ py -3.12 MyTrain/Program.py</code></pre>
         <h2>Step 6　推理与接入控制器</h2>
 
         <p>
-            第 15 章讲过控制器长什么样，现在把你训出来的权重插进去。以 <code>Demos/Locomotion/Biped/Program.py</code> 为模板，
+            第 16 章讲过控制器长什么样，现在把你训出来的权重插进去。以 <code>Demos/Locomotion/Biped/Program.py</code> 为模板，
             它已经把「权重加载 → 控制序列 → 引导风格 → 骨骼」这条链写好了。
         </p>
 
@@ -750,7 +750,7 @@ opt = CosineAnnealingOptimizer(net.parameters(), sampler.BatchSize, sampler.Batc
                     这里刻意不含训练循环本体与 loss 计算——那部分请从
                     <code>Demos/AI/SequencePrediction/Program.py</code> 的 <code>Training()</code> 生成器里拿，
                     不要自己重写：<code>FeedTensor</code>／<code>ReadTensor</code> 的写入顺序必须和它逐字一致，
-                    这是第 12 章说过的「协议」，自己写就会不一致。
+                    这是第 13 章说过的「协议」，自己写就会不一致。
                 </p>
             </div>
         </details>
@@ -839,10 +839,10 @@ py -3.12 -c "import numpy as np; d = np.load('out/walk.npz', allow_pickle=True);
             <p>
                 回看 <a href="02-运动数据与世界矩阵.html">第 02 章</a>（npz 里的 <code>[F, J, 4, 4]</code> 与派生量）、
                 <a href="03-数学层变换四元数与样条.html">第 03 章</a>（欧拉角与轴序约定，Step 3 的朝向判断依据）、
-                第 12 章（<code>FeedTensor</code>／<code>ReadTensor</code> 的协议，Step 4 的维度来源）、
-                第 13 章（优化器与调度，Step 5 的默认值出处）、
-                第 14 章（几何损失，验收阶段拆分 loss 时用）、
-                <a href="15-实时角色控制器.html">第 15 章</a>（Step 6 那条实时链路的完整推导）。
+                第 13 章（<code>FeedTensor</code>／<code>ReadTensor</code> 的协议，Step 4 的维度来源）、
+                第 14 章（优化器与调度，Step 5 的默认值出处）、
+                第 15 章（几何损失，验收阶段拆分 loss 时用）、
+                <a href="16-实时角色控制器.html">第 16 章</a>（Step 6 那条实时链路的完整推导）。
             </p>
         </div>
 
@@ -855,8 +855,8 @@ py -3.12 -c "import numpy as np; d = np.load('out/walk.npz', allow_pickle=True);
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="15-实时角色控制器.html">← 上一章：实时角色控制器</a>
-            <a href="17-排错手册与性能剖析.html">下一章：排错手册与性能剖析 →</a>
+            <a href="16-实时角色控制器.html">← 上一章：实时角色控制器</a>
+            <a href="18-排错手册与性能剖析.html">下一章：排错手册与性能剖析 →</a>
         </nav>
     </footer>
 

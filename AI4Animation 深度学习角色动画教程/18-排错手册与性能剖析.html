@@ -23,8 +23,8 @@
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
-        <a href="16-实战从动捕数据到可控角色.html">← 上一章</a>
-        <a href="conclusion.html">课程总结 →</a>
+        <a href="17-实战从动捕数据到可控角色.html">← 上一章</a>
+        <a href="19-评估方法与研究前沿.html">下一章 →</a>
         <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
@@ -32,7 +32,7 @@
         <h1>排错手册：症状、原因、查法</h1>
 
         <p class="intro">
-            前十六章把这套系统从数据到画面讲完了，这一章把它<em>坏掉的样子</em>讲完。
+            前十七章把这套系统从数据到画面讲完了，这一章把它<em>坏掉的样子</em>讲完。
             角色动画的 bug 有一个反直觉的特点：绝大多数不是异常，而是「损失在降、角色在动、但就是不像人」。
             没有堆栈、没有断言，只有一个滑步的狗和一个抖动的肩膀。
             所以本章不打算教你新原理，而是给一本<em>能查的手册</em>：四层分诊、十六类症状、
@@ -84,7 +84,7 @@
                     <h4>回链：读那一章的机制段，别只读表</h4>
                     <p>
                         手册只能告诉你「大概率是相位与接触不一致」，不能告诉你为什么会不一致。
-                        涉及相位和接触的一律回链第 <a href="06-PFNN相位函数神经网络.html">06</a>、<a href="09-局部运动相位与神经动力.html">09</a>、<a href="10-DeepPhase周期自编码器.html">10</a> 章；
+                        涉及相位和接触的一律回链第 <a href="06-PFNN相位函数神经网络.html">06</a>、<a href="09-局部运动相位与神经动力.html">09</a>、<a href="11-DeepPhase周期自编码器.html">11</a> 章；
                         涉及数组形状的回链第 <a href="03-数学层变换四元数与样条.html">03</a> 章的四条约定。
                     </p>
                 </div>
@@ -224,7 +224,7 @@ flowchart TD
                     <td>录屏 <code>pyscreenrec</code> 导入失败</td>
                     <td>它只在录屏路径上被用到，不影响训练与推理</td>
                     <td>先确认失败发生在录屏那行而不是 import 链上游；把 <code>python -X importtime -c "import ai4animation"</code> 的输出留档</td>
-                    <td><a href="16-实战从动捕数据到可控角色.html">第 16 章</a></td>
+                    <td><a href="17-实战从动捕数据到可控角色.html">第 17 章</a></td>
                 </tr>
                 <tr>
                     <td>照抄教程命令报 <code>tail</code> / <code>grep</code> 不是内部或外部命令</td>
@@ -260,7 +260,7 @@ flowchart TD
                     <td><code>mode=MANUAL</code> 时 <code>Program.Update</code> 根本没被调用</td>
                     <td>MANUAL 分支是 <code>pass</code>（<code>AI4Animation.py:87-88</code>），构造完就返回；随后要你自己调 <code>AI4Animation.Update(dt)</code>。而 <code>Update</code> 里 <code>Standalone</code> 不为空时走 <code>Standalone.Update()</code>，<em>不</em>走 <code>__UPDATE__</code>（<code>:94-97</code>）</td>
                     <td>打印 <code>AI4Animation.Standalone</code> 是否为 <code>None</code>；无显示环境下 MANUAL 才有机会进到 <code>__UPDATE__</code></td>
-                    <td><a href="16-实战从动捕数据到可控角色.html">第 16 章</a></td>
+                    <td><a href="17-实战从动捕数据到可控角色.html">第 17 章</a></td>
                 </tr>
             </tbody>
         </table>
@@ -392,7 +392,7 @@ for i in range(300):                 # 自己控制帧数，才有退出条件
                     <td>推理结果像被「错了一列」：各通道都动但组合奇怪</td>
                     <td>npz 与统计量的<em>通道顺序/维度</em>不一致，<code>FeedTensor</code>/<code>ReadTensor</code> 按写入顺序读，前缀相同的通道就会串位</td>
                     <td>把导出端与读取端的 <code>sorted(npz.files)</code> 打到两个文件里逐行 diff；不要靠肉眼记顺序</td>
-                    <td>第 12 章（特征工程）</td>
+                    <td>第 13 章（特征工程）</td>
                 </tr>
                 <tr>
                     <td>镜像增广后接触通道与脚部高度矛盾</td>
@@ -436,7 +436,7 @@ print("frequency", float(d["frequency"]) if "frequency" in d.files else "MISSING
                 <p>
                     量级（最后两列）是这里的重点：速度类通道的最大值应该在「每秒几个单位」的量级，
                     如果它和位置通道一样大，说明导出时没除以帧率；如果小到 <code>1e-3</code>，多半是反方向错了。
-                    这两类错误在第 12 章的训练表里会以「loss 降但动作不像」的形式回来找你。
+                    这两类错误在第 13 章的训练表里会以「loss 降但动作不像」的形式回来找你。
                 </p>
             </div>
         </details>
@@ -467,43 +467,43 @@ print("frequency", float(d["frequency"]) if "frequency" in d.files else "MISSING
                     <td class="td bad">loss 稳定下降，动作完全不像</td>
                     <td>先怀疑特征而不是网络：通道串位、速度类通道量级错、相位没随接触归零</td>
                     <td>做第「最小排错骨架」一节的替换法：同权重换特征、同特征换权重，两分钟就能定层</td>
-                    <td>第 12 章（特征工程）</td>
+                    <td>第 13 章（特征工程）</td>
                 </tr>
                 <tr>
                     <td class="td bad">多路损失里只有位置那一路在降，其余纹丝不动</td>
                     <td>尺度失衡：位置损失天然大一到两个数量级，把梯度预算吃光了</td>
                     <td>每路损失单独 <code>print(loss_i.item())</code> 一轮，按数量级重配权重；不要凭感觉调 <code>lambda</code></td>
-                    <td>第 13 章（训练循环）</td>
+                    <td>第 14 章（训练循环）</td>
                 </tr>
                 <tr>
                     <td class="td bad">续训后头几十步 loss 暴涨，然后回落</td>
                     <td>学习率重启但优化器状态被沿用了（Adam 的二阶矩还停留在旧 lr 的量级），或反过来只恢复了权重</td>
                     <td>做一次对照：新建优化器、只加载权重，与加载完整 checkpoint 各跑 50 步，比较前 10 步曲线</td>
-                    <td>第 13 章（训练循环）</td>
+                    <td>第 14 章（训练循环）</td>
                 </tr>
                 <tr>
                     <td class="td bad">第二次实验里某段逻辑没生效</td>
                     <td>形如 <code>if epoch == 1</code> 的一次性分支，续训时 epoch 从 checkpoint 继续计数，条件永远不成立</td>
                     <td>打印进入分支时的 epoch 值；一次性初始化应该改成显式开关或独立函数，别挂在计数上</td>
-                    <td>第 13 章（训练循环）</td>
+                    <td>第 14 章（训练循环）</td>
                 </tr>
                 <tr>
                     <td class="td bad">角色整体放大/缩小，且随混合次数累积</td>
                     <td>四元数没归一化 → 旋转矩阵不正交 → 可微 FK 把误差逐级乘下去</td>
                     <td>打印 <code>Tensor.Sum(q * q, -1)</code>，离 1 超过 <code>1e-3</code> 就到此为止；再查 <code>R @ Transpose(R) - Eye</code> 的范数</td>
-                    <td>第 14 章（可微 FK）</td>
+                    <td>第 15 章（可微 FK）</td>
                 </tr>
                 <tr>
                     <td class="td bad">loss 有值但 <code>param.grad is None</code>，或梯度恒 0</td>
                     <td>计算图里混进了 numpy 调用，梯度在这一段被静默截断（numpy 不参与 autograd）</td>
                     <td>沿 loss 反向逐段 <code>print(t.grad_fn)</code>，第一个 <code>None</code> 出现处就是断点；小尺寸用 <code>gradcheck</code> 复核</td>
-                    <td>第 14 章（可微 FK）</td>
+                    <td>第 15 章（可微 FK）</td>
                 </tr>
                 <tr>
                     <td class="td bad">首尾几帧的动作明显更「稳」</td>
                     <td>窗口采样在边界做了 clamp，边界帧被重复索引，等效于样本权重过大</td>
                     <td>把一 epoch 内的采样帧号做直方图，看两端是否隆起</td>
-                    <td>第 11 章（<a href="11-码本匹配与离散潜空间.html">码本匹配</a>）</td>
+                    <td>第 12 章（<a href="12-码本匹配与离散潜空间.html">码本匹配</a>）</td>
                 </tr>
                 <tr>
                     <td class="td bad">维度看起来对，结果总是错一位</td>
@@ -589,7 +589,7 @@ print([n for n, p in model.named_parameters() if p.grad is None])
                     <td class="td bad">脚在地面滑行，接触亮着脚却在动</td>
                     <td>相位与接触不一致：接触该在相位特定区间为 1，实际区间偏移</td>
                     <td>同一帧并排打印相位、接触、脚踝水平速度；三者必须满足「接触为 1 时水平速度接近 0」</td>
-                    <td><a href="09-局部运动相位与神经动力.html">第 09</a> / <a href="10-DeepPhase周期自编码器.html">第 10 章</a></td>
+                    <td><a href="09-局部运动相位与神经动力.html">第 09</a> / <a href="11-DeepPhase周期自编码器.html">第 11 章</a></td>
                 </tr>
                 <tr>
                     <td class="td bad">原地站立时骨架轻微抽动</td>
@@ -619,19 +619,19 @@ print([n for n, p in model.named_parameters() if p.grad is None])
                     <td class="td bad">动作切换瞬间跳一下</td>
                     <td>检索类方法把切换前后两个窗口拼进同一批特征，窗口污染</td>
                     <td>把切换前后各 3 帧的特征通道打出来对比：污染时切换前若干帧的值会突变为另一段动作</td>
-                    <td><a href="11-码本匹配与离散潜空间.html">第 11 章</a>、第 15 章（实时控制器）</td>
+                    <td><a href="12-码本匹配与离散潜空间.html">第 12 章</a>、第 16 章（实时控制器）</td>
                 </tr>
                 <tr>
                     <td class="td bad">Unity 里正常、Python 里乱；或反过来</td>
                     <td>两侧「特征同序」这一约定被打破——只改了一侧的注册顺序</td>
                     <td>把两侧的特征名列表各导出成文本做 diff；顺便对帧率（<code>Time.Frequency</code> 默认 30，Unity 侧同理）</td>
-                    <td>第 12 章（特征工程）</td>
+                    <td>第 13 章（特征工程）</td>
                 </tr>
                 <tr>
                     <td class="td bad">按行数估计：Python 控制器「更简单」</td>
-                    <td>第 15 章核实过：<code>Controller.cs</code> 与 <code>MotionController.cs</code> 的行数不代表复杂度，接线与生命周期都在别的文件里</td>
+                    <td>第 16 章核实过：<code>Controller.cs</code> 与 <code>MotionController.cs</code> 的行数不代表复杂度，接线与生命周期都在别的文件里</td>
                     <td>改控制器前先读完整调用链，而不是只读那个最长的文件</td>
-                    <td>第 15 章（实时控制器）</td>
+                    <td>第 16 章（实时控制器）</td>
                 </tr>
             </tbody>
         </table>
@@ -949,22 +949,22 @@ print("wrote", B, F, J)
                 <a href="02-运动数据与世界矩阵.html">第 02 章</a>（时间双时钟）、
                 <a href="03-数学层变换四元数与样条.html">第 03 章</a>（维度与轴序约定）、
                 <a href="04-场景与运行时实体组件与绘制.html">第 04 章</a>（绘制顺序与 GUI 控件表）、
-                <a href="06-PFNN相位函数神经网络.html">第 06</a> 至 <a href="11-码本匹配与离散潜空间.html">第 11 章</a>（相位、接触、检索类症状的机制解释）。
+                <a href="06-PFNN相位函数神经网络.html">第 06</a> 至 <a href="12-码本匹配与离散潜空间.html">第 12 章</a>（相位、接触、检索类症状的机制解释）。
             </p>
         </div>
 
         <p>
-            到这里，全课的十七章就讲完了。这一章没有新知识，只有一件事值得你带走：
+            到这里，从数据到部署的十八章就讲完了。这一章没有新知识，只有一件事值得你带走：
             <em>把上面四张表存成自己项目里的一份 checklist</em>，每次新 bug 先走一遍分诊，再决定读哪一章。
-            剩下的知识串联——从数据到模型、从模型到可玩的角色，以及这套系统还缺什么——
-            全课讲完，去<a href="conclusion.html">总结页</a>做一遍快速复习。
+            最后一章会把视角拉远，谈怎样评估一个控制器、这套系统在技术版图里的边界，以及还值得做哪些问题；
+            也可以现在就去<a href="conclusion.html">总结页</a>做一遍快速复习。
         </p>
     </main>
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="16-实战从动捕数据到可控角色.html">← 上一章：实战：从动捕数据到可控角色</a>
-            <a href="conclusion.html">课程总结 →</a>
+            <a href="17-实战从动捕数据到可控角色.html">← 上一章：实战：从动捕数据到可控角色</a>
+            <a href="19-评估方法与研究前沿.html">下一章：评估方法与研究前沿 →</a>
         </nav>
     </footer>
 

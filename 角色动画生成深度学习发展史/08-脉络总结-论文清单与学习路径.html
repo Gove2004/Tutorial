@@ -2,275 +2,262 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <script src="assets/theme.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>08 - 脉络总结：论文清单与学习路径 - 角色动画生成的深度学习发展史</title>
+    <meta name="color-scheme" content="light dark">
+    <title>08 - 脉络总结：论文清单、数据集与学习路径 - 角色动画生成的深度学习发展史</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/theme-tech.css">
-    <link rel="stylesheet" href="assets/theme-dark.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+    <style>
+        .ref-table { font-size: 0.9em; }
+        .ref-table td:first-child { min-width: 9.5em; }
+    </style>
 </head>
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
         <a href="07-物理与学习-强化学习路线.html">← 上一章</a>
+        <a href="conclusion.html">课程总结 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
     <main>
-        <h1>脉络总结：论文清单与学习路径</h1>
+        <h1>论文清单、数据集与学习路径</h1>
 
-        <p>最后一章把所有碎片拼成一张完整地图：<strong>20 年时间线总览、关键论文速查表、术语表、数据集清单，以及给新人的具体行动路线</strong>。学完这一章，你应该能对任何人讲清楚"这个方向从哪来、现在到哪了、下一步去哪"。</p>
+        <p class="intro">
+            这一页是速查表，不是新的理论章节。先按阶段列出核心论文与正式出处，再列数据集、术语和可执行的复现路径。
+            表格只收本课程展开过的代表作；完整综述可以继续顺着这些论文的 related work 扩展。
+        </p>
 
-        <h2>8.1 20 年时间线总览</h2>
+        <h2>8.1 核心论文清单</h2>
 
-        <div class="timeline">
-            <div class="timeline-item">
-                <span class="year">2002</span>
-                <h4>运动图 Motion Graphs</h4>
-                <p>Kovar et al. SIGGRAPH。动作片段建图拼接——"拼动作"的开端。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2015-2016</span>
-                <h4>动作流形学习</h4>
-                <p>Holden et al. SIGGRAPH 2016。卷积自编码器压缩/编辑动作——"学动作"的起点。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2016</span>
-                <h4>Motion Matching</h4>
-                <p>Clavet, GDC 2016 (EA)。每帧最近邻搜索，传统路线巅峰，至今用于 3A。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2017</span>
-                <h4>PFNN 相位函数网络</h4>
-                <p>Holden et al. SIGGRAPH。相位驱动的实时控制器，走/跑/跳/爬。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2018</span>
-                <h4>DeepMimic</h4>
-                <p>Peng et al. SIGGRAPH Asia。强化学习 + 动捕参考，物理角色里程碑。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2019-2020</span>
-                <h4>局部相位与分层</h4>
-                <p>Starke et al. SIGGRAPH：Local Motion Phases（多角色）、Neural Animation Layering（分层合成）。AI4Animation 核心。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2021</span>
-                <h4>AMP 动作先验</h4>
-                <p>Peng et al. SIGGRAPH。对抗式动作先验，物理角色摆脱逐帧对齐。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2022</span>
-                <h4>文本到动作爆发</h4>
-                <p>HumanML3D 数据集 + T2M/TEMOS/MotionCLIP/MotionDiffuse/MDM。语义级生成。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2023</span>
-                <h4>扩散提速与 GPT 化</h4>
-                <p>MLD（潜空间扩散）、T2M-GPT（动作分词自回归）、MotionGPT（统一理解+生成）。</p>
-            </div>
-            <div class="timeline-item">
-                <span class="year">2024-至今</span>
-                <h4>合流与多模态</h4>
-                <p>生成模型 + 物理 RL 合流；音乐到舞蹈、多条件可控生成、视频/图像驱动动作。</p>
-            </div>
-        </div>
-
-        <h2>8.2 关键论文速查表</h2>
-
-        <p>按"先读哪篇"排序，每篇标注它在你学习路径中的位置：</p>
-
-        <table>
+        <table class="ref-table">
             <thead>
-                <tr><th>优先级</th><th>论文</th><th>年份/会议</th><th>一句话贡献</th></tr>
+                <tr><th>阶段</th><th>工作</th><th>正式出处</th><th>一句话贡献</th></tr>
             </thead>
             <tbody>
                 <tr>
-                    <td><strong>必读 ①</strong></td>
-                    <td>Holden - A Deep Learning Framework for Character Motion Synthesis and Editing</td>
-                    <td>2016 SIGGRAPH</td>
-                    <td>动作流形学习的基石，先建立"压缩/编辑"直觉</td>
+                    <td rowspan="2">传统拼接</td>
+                    <td>Motion Graphs</td>
+                    <td>SIGGRAPH 2002</td>
+                    <td>帧/窗口为节点，按姿态相似度与运动连续性建边，图上搜索动作路径</td>
                 </tr>
                 <tr>
-                    <td><strong>必读 ②</strong></td>
-                    <td>Starke - Local Motion Phases for Learning Multi-Character Controllers</td>
-                    <td>2019 SIGGRAPH</td>
-                    <td>AI4Animation 核心思想，局部相位多角色控制</td>
+                    <td>Motion Matching</td>
+                    <td>GDC 2016 演讲（Ubisoft）</td>
+                    <td>运行时逐帧检索最佳候选，配合轨迹特征与事件约束，减少手工过渡</td>
                 </tr>
                 <tr>
-                    <td><strong>必读 ③</strong></td>
-                    <td>Tevet - Human Motion Diffusion Model (MDM)</td>
-                    <td>2022/ICLR 2023</td>
-                    <td>扩散模型生成动作的代表作，当前主流的入口</td>
+                    <td rowspan="2">流形与相位</td>
+                    <td>Holden et al. 2016</td>
+                    <td>ACM TOG 35(4)，SIGGRAPH 2016</td>
+                    <td>一维卷积自编码器学习运动流形，控制网络与流形分开训练</td>
                 </tr>
                 <tr>
-                    <td><strong>选读</strong></td>
-                    <td>Kovar - Motion Graphs</td>
-                    <td>2002 SIGGRAPH</td>
-                    <td>了解传统"拼动作"的起点与局限</td>
+                    <td>PFNN（Holden et al. 2017）</td>
+                    <td>ACM TOG 36(4)，SIGGRAPH 2017</td>
+                    <td>相位函数用四条权重配置插值整套网络权重，解决一对多步态</td>
                 </tr>
                 <tr>
-                    <td><strong>选读</strong></td>
-                    <td>Holden - Phase-Functioned Neural Networks</td>
-                    <td>2017 SIGGRAPH</td>
-                    <td>相位概念首秀，实时控制的根基</td>
+                    <td rowspan="3">场景与分层控制</td>
+                    <td>Neural State Machine（NSM）</td>
+                    <td>SIGGRAPH Asia 2019</td>
+                    <td>状态机组织场景交互模块，处理接近、坐下、攀爬、搬运等目标接触</td>
                 </tr>
                 <tr>
-                    <td><strong>选读</strong></td>
-                    <td>Starke - Neural Animation Layering</td>
-                    <td>2020 SIGGRAPH</td>
-                    <td>分层合成，组合动作的解法</td>
+                    <td>Local Motion Phases（LMP）</td>
+                    <td>ACM TOG 39(4)，SIGGRAPH 2020</td>
+                    <td>从骨骼接触自动提取局部相位，支持多接触、篮球对抗与四足动作</td>
                 </tr>
                 <tr>
-                    <td><strong>选读</strong></td>
-                    <td>Zhang - MotionDiffuse</td>
-                    <td>2022 CVPR</td>
-                    <td>扩散+文本到动作的第一波</td>
+                    <td>Neural Animation Layering（NAL）</td>
+                    <td>ACM TOG 40(4)，SIGGRAPH 2021</td>
+                    <td>运动生成器 + 独立任务控制模块，实现武术动作的分层组合</td>
                 </tr>
                 <tr>
-                    <td><strong>选读</strong></td>
-                    <td>Chen - MLD (Motion Latent Diffusion)</td>
-                    <td>2023 CVPR</td>
-                    <td>潜空间扩散提速，工程上更实用</td>
+                    <td rowspan="4">文本生成</td>
+                    <td>T2M（Guo et al.）</td>
+                    <td>CVPR 2022</td>
+                    <td>发布 HumanML3D，建立文本到多样化动作生成的基线</td>
                 </tr>
                 <tr>
-                    <td><strong>选读</strong></td>
-                    <td>Zhang - T2M-GPT / Jiang - MotionGPT</td>
-                    <td>2023</td>
-                    <td>动作分词自回归，GPT 化路线</td>
+                    <td>TEMOS</td>
+                    <td>ECCV 2022</td>
+                    <td>文本条件 VAE，显式建模动作多样性</td>
                 </tr>
                 <tr>
-                    <td><strong>选读</strong></td>
-                    <td>Peng - DeepMimic / AMP</td>
-                    <td>2018/2021</td>
-                    <td>物理路线两大里程碑</td>
+                    <td>MDM</td>
+                    <td>ICLR 2023</td>
+                    <td>直接动作扩散，预测干净样本并支持几何损失</td>
+                </tr>
+                <tr>
+                    <td>MLD</td>
+                    <td>CVPR 2023</td>
+                    <td>在动作 VAE 潜空间中做条件扩散，降低采样成本</td>
+                </tr>
+                <tr>
+                    <td rowspan="2">离散与语言模型</td>
+                    <td>T2M-GPT</td>
+                    <td>CVPR 2023</td>
+                    <td>VQ-VAE 动作码本 + GPT 自回归生成动作 token</td>
+                </tr>
+                <tr>
+                    <td>MotionGPT</td>
+                    <td>NeurIPS 2023</td>
+                    <td>动作 token 与文本 token 统一词表，多任务动作-语言模型</td>
+                </tr>
+                <tr>
+                    <td rowspan="4">物理与强化学习</td>
+                    <td>DeepLoco</td>
+                    <td>SIGGRAPH 2017，ACM TOG 36(4)</td>
+                    <td>分层强化学习实现动态地形行走与跑步</td>
+                </tr>
+                <tr>
+                    <td>DeepMimic</td>
+                    <td>SIGGRAPH 2018，ACM TOG 37(4)</td>
+                    <td>参考动作模仿 + 任务奖励，学习高动态物理技能与恢复</td>
+                </tr>
+                <tr>
+                    <td>AMP</td>
+                    <td>SIGGRAPH 2021，ACM TOG 40(4)</td>
+                    <td>对抗判别器提供风格奖励，从非结构化数据学习物理动作</td>
+                </tr>
+                <tr>
+                    <td>PhysDiff</td>
+                    <td>ICCV 2023</td>
+                    <td>在扩散去噪循环中用仿真器做物理投影，提升物理合理性</td>
                 </tr>
             </tbody>
         </table>
 
-        <div class="callout callout-tip">
-            <strong>阅读技巧</strong>：读论文不要从头到尾精读。先看<strong>摘要 + 方法图 + 结果视频</strong>，搞懂"它解决什么问题、用什么思路"，再按需深入公式。动作生成论文几乎都有演示视频，看视频建立直觉比读公式快 10 倍。
+        <div class="callout callout-warning">
+            <p><strong>另外两篇常被错放的工作：</strong>MotionDiffuse 应标为 arXiv 2022 / TPAMI 2024，不是 2022 CVPR；<em>Executing your Commands via Motion Diffusion in Latent Space</em> 是 MLD（CVPR 2023），不是 T2M 系列。本章表格把 MLD 单列，就是为了避免再混淆。</p>
         </div>
 
-        <h2>8.3 术语表</h2>
+        <h2>8.2 数据集</h2>
 
         <table>
             <thead>
-                <tr><th>术语</th><th>含义</th></tr>
+                <tr><th>数据集</th><th style="white-space:nowrap">年份</th><th>规模</th><th>用途</th></tr>
             </thead>
             <tbody>
                 <tr>
-                    <td><strong>运动学动作</strong></td>
-                    <td>只描述姿态随时间变化，不涉及力/物理仿真的动作</td>
+                    <td>KIT Motion-Language（KIT-ML）</td>
+                    <td style="white-space:nowrap">2016</td>
+                    <td>3,911 段动作，6,278 条文本，约 11.23 小时，12.5 fps</td>
+                    <td>文本到动作早期基准；文本较短</td>
                 </tr>
                 <tr>
-                    <td><strong>动作流形</strong></td>
-                    <td>合理动作所在的低维连续子空间</td>
+                    <td>AMASS</td>
+                    <td style="white-space:nowrap">2019</td>
+                    <td>统一多个动捕数据库的 SMPL 参数化动作集合</td>
+                    <td>动作先验、动作生成与重定向的常用数据源</td>
                 </tr>
                 <tr>
-                    <td><strong>相位 Phase</strong></td>
-                    <td>运动周期的连续位置（0~2π），描述"走到哪一步"</td>
-                </tr>
-                <tr>
-                    <td><strong>局部相位</strong></td>
-                    <td>每个肢体各自的运动周期相位</td>
-                </tr>
-                <tr>
-                    <td><strong>重定向 Retargeting</strong></td>
-                    <td>把动作从一套骨骼映射到另一套骨骼</td>
-                </tr>
-                <tr>
-                    <td><strong>潜在空间 Latent Space</strong></td>
-                    <td>编码器压缩后的低维向量空间</td>
-                </tr>
-                <tr>
-                    <td><strong>扩散模型</strong></td>
-                    <td>从噪声逐步去噪生成数据的生成模型</td>
-                </tr>
-                <tr>
-                    <td><strong>动作 token</strong></td>
-                    <td>用 VQ-VAE 把动作离散成的"词"，供自回归模型使用</td>
-                </tr>
-                <tr>
-                    <td><strong>动作先验 Motion Prior</strong></td>
-                    <td>描述"什么样算自然动作"的可学习分布/判别器</td>
-                </tr>
-                <tr>
-                    <td><strong>SMPL</strong></td>
-                    <td>参数化人体模型（体型+姿态参数），AMASS 等数据集的标准表示</td>
+                    <td>HumanML3D</td>
+                    <td style="white-space:nowrap">2022</td>
+                    <td>14,616 段动作，44,970 条文本，约 28.59 小时，20 fps，22 关节，263 维表示</td>
+                    <td>当前文本到动作最常用的标准基准</td>
                 </tr>
             </tbody>
         </table>
 
-        <h2>8.4 数据集与资源清单</h2>
+        <h2>8.3 术语速查</h2>
 
-        <ul>
-            <li><strong>AMASS</strong>：大规模动捕数据（SMPL 格式），动作生成的原料库</li>
-            <li><strong>HumanML3D</strong>：文本-动作对标准基准（2022），文本到动作评测必用</li>
-            <li><strong>KIT-ML</strong>：早期文本-动作数据集</li>
-            <li><strong>AI4Animation</strong>：Sebastian Starke 的 Unity 开源实现——你老师指定的入门项目</li>
-            <li><strong>MDM 官方仓库</strong>：扩散模型生成动作的参考实现，读代码入口</li>
-        </ul>
+        <table>
+            <thead>
+                <tr><th>术语</th><th>解释</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>根轨迹（root trajectory）</td><td>角色根节点在全局空间中的位置与朝向序列，通常作为控制输入或预测目标</td></tr>
+                <tr><td>相位（phase）</td><td>描述周期动作当前进度的变量；PFNN 用它插值权重，LMP 把它拆到局部接触</td></tr>
+                <tr><td>运动流形（motion manifold）</td><td>高维动作数据在低维连续空间中的结构；Holden 2016 用卷积自编码器学习</td></tr>
+                <tr><td>重定向（retargeting）</td><td>把一套骨架上的动作映射到另一套骨架，保持动作语义与接触</td></tr>
+                <tr><td>脚滑（foot sliding）</td><td>支撑脚在地面上应有零速度却发生位移，常由运动学误差或相位错位导致</td></tr>
+                <tr><td>VQ-VAE</td><td>向量量化变分自编码器，把连续动作压成离散码本索引，供 GPT/语言模型生成</td></tr>
+                <tr><td>扩散模型（diffusion）</td><td>学习从噪声逐步去噪生成数据；文本到动作中可作用于动作本身或潜空间</td></tr>
+                <tr><td>RL 策略（policy）</td><td>在物理仿真中根据状态输出关节目标的网络；DeepMimic/AMP 用它控制角色</td></tr>
+                <tr><td>对抗运动先验（AMP）</td><td>用判别器区分真实动作与策略动作，并把判别器输出当作风格奖励</td></tr>
+                <tr><td>R-Precision</td><td>文本-动作检索 Top-k 准确率，衡量语义对齐；越高越好</td></tr>
+                <tr><td>FID</td><td>生成动作与真实动作特征分布的距离；越低越接近真实分布</td></tr>
+                <tr><td>MModality</td><td>同一文本多次生成的动作之间差异，衡量多模态程度</td></tr>
+            </tbody>
+        </table>
 
-        <h2>8.5 给新人的行动路线</h2>
+        <h2>8.4 学习路径</h2>
 
         <div class="steps">
             <div class="step">
                 <span class="step-number">1</span>
                 <div class="step-content">
-                    <h4>第 1-2 周：建直觉</h4>
-                    <p>看完本教程全部章节 → 看 AI4Animation 的 demo 视频 → 找一段动捕可视化视频，知道"数据长什么样"。</p>
+                    <h4>传统方法：先建立“检索与混合”的直觉</h4>
+                    <p>读 Motion Graphs 的图构建与搜索，再看 Motion Matching 的 GDC 2016 幻灯片。动手实现一个简化版：用少量 2D 轨迹和姿态特征建数据库，写一个带姿态项与轨迹项的代价函数，观察权重变化如何影响转向和脚滑。</p>
                 </div>
             </div>
             <div class="step">
                 <span class="step-number">2</span>
                 <div class="step-content">
-                    <h4>第 3-4 周：跑通一个基线</h4>
-                    <p>在本地（你的 RTX 笔记本即可）跑通一个轻量文本到动作或动作生成 demo（如 MDM 或类似仓库的推理），亲手看到"文本 → 动作"的输出。</p>
+                    <h4>表示与实时控制：读 Holden 2016 和 PFNN</h4>
+                    <p>先复现一维卷积自编码器在动作窗口上的重建，确认隐层时间分辨率与池化的作用；再实现四控制点循环 Catmull-Rom 插值，比较“把相位拼到输入”和“用相位插值权重”在左右脚歧义上的差异。</p>
                 </div>
             </div>
             <div class="step">
                 <span class="step-number">3</span>
                 <div class="step-content">
-                    <h4>第 5-6 周：精读三篇核心</h4>
-                    <p>Holden 2016 → Local Motion Phases → MDM。每篇读摘要+方法+看视频，写下"它解决什么、留下什么"。</p>
+                    <h4>文本生成：围绕 HumanML3D 读四篇</h4>
+                    <p>按 T2M → MDM → MLD → T2M-GPT/MotionGPT 的顺序读，重点看动作表示、条件注入方式、训练目标和评价指标。若能跑开源实现，先比较同一文本多次采样的 Diversity 与 R-Precision，再看脚滑和接触错误。</p>
                 </div>
             </div>
             <div class="step">
                 <span class="step-number">4</span>
                 <div class="step-content">
-                    <h4>第 7-8 周：啃 AI4Animation</h4>
-                    <p>先跑 demo，再读代码。重点看：数据怎么准备、相位怎么算、网络怎么训练、Unity 怎么推理。做笔记。</p>
-                </div>
-            </div>
-            <div class="step">
-                <span class="step-number">5</span>
-                <div class="step-content">
-                    <h4>第 9 周起：找一个自己的小改进</h4>
-                    <p>在跑通的基线上，换一个条件（比如加轨迹控制）、换一个数据集、或者换一种相位提取方式，记录实验对比——这就是你研究生阶段的第一个工作原型。</p>
+                    <h4>物理路线：把“会不会倒”作为独立问题</h4>
+                    <p>读 DeepMimic 的状态、动作、奖励定义，再看 AMP 的判别器与风格奖励，最后看 PhysDiff 如何把仿真器投影放进扩散循环。理解物理路线不是运动学路线的“后处理”，而是另一套控制问题。</p>
                 </div>
             </div>
         </div>
 
-        <div class="callout callout-info">
-            <strong>学习目标校准</strong>：不要追求"把所有论文读完"。目标是——<strong>能讲清楚发展脉络、能跑通基线、能读懂 AI4Animation 的核心代码、能提出一个小改进</strong>。这四点达到，你就已经比 90% 的新生领先了。
+        <h2>8.5 常用链接</h2>
+
+        <ul>
+            <li><a href="https://github.com/sebastianstarke/AI4Animation">AI4Animation</a>：Starke 的实时角色动画代码库，覆盖 PFNN、LMP、NAL 等 Unity/PyTorch 实现。</li>
+            <li><a href="https://theorangeduck.com/">Daniel Holden 的个人主页</a>：PFNN、Holden 2016 论文与补充材料。</li>
+            <li><a href="https://github.com/GuyTevet/motion-diffusion-model">MDM 官方仓库</a>：Human Motion Diffusion Model（ICLR 2023）的 PyTorch 实现。</li>
+            <li><a href="https://github.com/EricGuo5513/HumanML3D">HumanML3D</a>：数据集与 T2M 基线代码。</li>
+            <li><a href="https://mael-zys.github.io/T2M-GPT/">T2M-GPT 项目页</a>：论文、代码与可视化示例。</li>
+            <li><a href="https://motion-gpt.github.io/">MotionGPT 项目页</a>：统一动作-语言模型。</li>
+            <li><a href="https://xbpeng.github.io/projects/AMP/">AMP 项目页</a>：对抗运动先验论文与视频。</li>
+            <li><a href="https://media.gdcvault.com/gdc2016/Presentations/Clavet_Simon_MotionMatching.pdf">Motion Matching GDC 2016 幻灯片</a>：Clavet 的原始演讲材料。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一步：</strong>去课程总结页。那里把八章压成一张知识地图、逐章复习卡、常见陷阱和一条从入门到研究的进阶路径，适合在读完正文后快速回顾。</p>
         </div>
 
-        <h2>8.6 最后：整个发展史的一页纸总结</h2>
-
-        <div class="definition">
-            <h4>一句话</h4>
-            <p>角色动画生成从<strong>「拼动作」</strong>（运动图/Motion Matching，靠数据量堆覆盖度）走到<strong>「学动作」</strong>（自编码器，发现动作流形），再到<strong>「控动作」</strong>（相位网络，实时响应输入），进而<strong>「生动作」</strong>（扩散/GPT，文本到动作），并沿着<strong>「物理正确」</strong>（强化学习）分支并行演进——<strong>数据越来越大、条件越来越多、生成越来越自然</strong>。</p>
-        </div>
-
-        <h2>本教程到此结束</h2>
-        <p>祝你顺利啃下 AI4Animation。记住：你已经有 Unity 工程能力和 NLP/深度学习基础，这个方向的每一块砖你都能搬动，缺的只是地图——这张地图，现在你已经有了。</p>
+        <h2>本章小结</h2>
+        <ul>
+            <li>传统拼接、流形与相位、场景分层、文本生成、物理强化学习五条线，各自有清晰的问题与代表工作。</li>
+            <li>KIT-ML 与 HumanML3D 是文本到动作的主要基准；HumanML3D 的 263 维表示已成为常见输入。</li>
+            <li>论文出处要分清正式版与预印本：PFNN 是 TOG 2017，LMP 是 TOG 2020，NAL 是 TOG 2021，MotionDiffuse 是 TPAMI 2024，MLD/T2M-GPT 是 CVPR 2023，MotionGPT 是 NeurIPS 2023。</li>
+            <li>学习路径按“传统检索 → 流形与相位 → 文本生成 → 物理控制”推进，每一步都配一个可以动手验证的最小实验。</li>
+        </ul>
     </main>
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="07-物理与学习-强化学习路线.html">← 上一章：物理与学习</a>
-            <a href="index.html">返回目录</a>
+            <a href="07-物理与学习-强化学习路线.html">← 上一章：物理与强化学习</a>
+            <a href="conclusion.html">课程总结：知识地图与复习卡 →</a>
         </nav>
     </footer>
 

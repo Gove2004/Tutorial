@@ -57,7 +57,7 @@
     <p>还要说清 NSM <em>没有</em>解决什么，否则后面几章的动机会被读歪：</p>
     <ul>
         <li><strong>不保证接触的物理一致性。</strong>损失只在 pose 上做均方（见后文「训练：一条平方损失」一节），没有任何一项惩罚穿透或滑步。</li>
-        <li><strong>不处理身体内部的歧义。</strong>同一条未来轨迹对应哪套步态，它交给混合专家去<em>软</em>解决；当左右肢体需要不同相位时，这套机制没有表达能力——这正是第 09 / 10 章的入口。</li>
+        <li><strong>不处理身体内部的歧义。</strong>同一条未来轨迹对应哪套步态，它交给混合专家去<em>软</em>解决；当左右肢体需要不同相位时，这套机制没有表达能力——这正是第 09/11 章的入口。</li>
         <li><strong>不从原始 mesh 学习。</strong>它依赖<em>预先参数化</em>的几何（体素、包围盒、采样网格）与<em>人工摆放</em>的接触锚点。环境表示的质量是它的天花板。</li>
     </ul>
 
@@ -428,11 +428,11 @@ dim_gating = 650</code></pre>
         <thead><tr><th>训练事实</th><th>可直接核对的出处</th><th>对交互任务的影响</th></tr></thead>
         <tbody>
             <tr><td>损失是 pose 上的均方误差，逐维等权</td><td class="good"><code>Main_EMPNN.py:105</code></td><td class="bad">接触维与自由维同权重：椅子那 1cm 的臀部误差和一串手指噪声同价，穿模没有额外惩罚</td></tr>
-            <tr><td>没有 FK / 关节一致性项</td><td class="good"><code>:104-106</code> 只有这一处 loss</td><td>骨骼长度靠数据保证，回链第 14 章才出现可微 FK 的写法</td></tr>
+            <tr><td>没有 FK / 关节一致性项</td><td class="good"><code>:104-106</code> 只有这一处 loss</td><td>骨骼长度靠数据保证，回链第 15 章才出现可微 FK 的写法</td></tr>
             <tr><td>dropout 0.7，batch 32</td><td class="good"><code>:121-122</code>、<code>main.py:13</code></td><td class="bad">batch 32 远小于混合专家需要的样本覆盖，门控的 softmax 容易塌到单一专家</td></tr>
             <tr><td>epoch 150，lr 1e-4，wd 2.5e-3</td><td class="good"><code>:122-123</code></td><td>权重衰减非零，配合 10 个专家会显著压缩尾部专家的幅度</td></tr>
             <tr><td>只导出 bin，不留 tf checkpoint</td><td class="good"><code>main.py:79</code> <code>flag_save_tf=False, flag_save_bin=True</code></td><td class="bad">导出后即无法继续训练，任何超参改动都要从头跑；这也是排错时「拿不到训练期权重」的原因</td></tr>
-            <tr><td>学习率/权重衰减用占位符传入</td><td class="good"><code>:40-41</code> + <code>AdamWParameter</code></td><td>支持训练中途调度，第 13 章的训练循环会看到同样写法</td></tr>
+            <tr><td>学习率/权重衰减用占位符传入</td><td class="good"><code>:40-41</code> + <code>AdamWParameter</code></td><td>支持训练中途调度，第 14 章的训练循环会看到同样写法</td></tr>
         </tbody>
     </table>
 
@@ -487,7 +487,7 @@ dim_gating = 650</code></pre>
     <p>把这张表和索引常量放在一起，能读出一件重要的事：<strong>「宽切片」不是设计出来的，是模块加出来的。</strong>每换一个传感器配置（比如 environment 改走 <code>DepthMapModule</code> 的高度场），这一段的宽度就变，后面所有段的起点都要跟着挪。这正是 NSM 这类架构最难维护的地方——它的增长方式是「往中间插一段」，而中间插入会挪动所有下游索引。2022 / 2024 两代把这套模块从 <code>DataProcessing/Modules/</code> 挪到了 <code>Animation/Modules/</code>（本会话确认这两个目录都存在，2024 那份里能看到 <code>CuboidMapModule.cs</code>、<code>ContactModule.cs</code> 等同名文件），说明模块链本身被保留下来，被换掉的是消费它的网络结构。</p>
 
     <div class="callout callout-info">
-        <strong>与第 06 / 07 章的对照。</strong>PFNN（第 06 章）的输入是「相位 + 少量条件」，模块链短，索引几乎不动；MANN（第 07 章）多了一种输入（模式 one-hot），但仍然只有两三类；NSM 一下把模块数推到十几个，索引从「写死」变成「需要专门维护的协议」。这就是第 12 章要单独讲特征工程与 <code>FeedTensor</code> 顺序协议的原因：<em>不是因为特征多有意思，而是多到必须用协议管起来</em>。
+        <strong>与第 06/07 章的对照。</strong>PFNN（第 06 章）的输入是「相位 + 少量条件」，模块链短，索引几乎不动；MANN（第 07 章）多了一种输入（模式 one-hot），但仍然只有两三类；NSM 一下把模块数推到十几个，索引从「写死」变成「需要专门维护的协议」。这就是第 13 章要单独讲特征工程与 <code>FeedTensor</code> 顺序协议的原因：<em>不是因为特征多有意思，而是多到必须用协议管起来</em>。
     </div>
 
     <h2>六个抽象方法：三代网络共用同一个形状</h2>
@@ -526,7 +526,7 @@ dim_gating = 650</code></pre>
 		}
     }</code></pre>
 
-    <p>两次 <code>ResetPivot()</code> 是整段最有信息量的代码：<em>写输入</em>和<em>读输出</em>都从同一个起点开始按模块顺序推进。写进去的顺序必须与训练导出的顺序一致，读出来的解释才正确。这条协议在 Python 重写版里变成了显式的两个文件（<code>AI/FeedTensor.py</code>、<code>AI/ReadTensor.py</code>），第 12 章正面讲它。</p>
+    <p>两次 <code>ResetPivot()</code> 是整段最有信息量的代码：<em>写输入</em>和<em>读输出</em>都从同一个起点开始按模块顺序推进。写进去的顺序必须与训练导出的顺序一致，读出来的解释才正确。这条协议在 Python 重写版里变成了显式的两个文件（<code>AI/FeedTensor.py</code>、<code>AI/ReadTensor.py</code>），第 13 章正面讲它。</p>
 
     <div class="steps">
         <h4>坐下这个动作在运行时是怎么落地的（三步）</h4>
@@ -586,8 +586,8 @@ def python_style(feature):     # 可执行线（ai4animation）：人先画好�
 
     <p>NSM 的哪些思想被后两代以别的方式继承了？两条主线：</p>
     <ul>
-        <li><strong>「长时程信息应该走窄路」→ 第 10 章 DeepPhase 的条件输入设计。</strong>这里 <code>goal</code> 段只有 156 维、隐层只给 128，本质是意图压缩；DeepPhase 用一小段条件向量决定周期运动的速率与方向，是同一设计的极端化。</li>
-        <li><strong>「先选抽象趋势，再生成 pose」→ 第 09/10 章的相位、第 11 章的码本。</strong>NSM 的门控输出不驱动骨骼，只选趋势；第 11 章 <code>AI/Models/CodebookMatching.py</code> 那条线把「选一个离散趋势」做成了 latent 上的最近邻检索，是同一层次结构的另一种实现。</li>
+        <li><strong>「长时程信息应该走窄路」→ 第 11 章 DeepPhase 的条件输入设计。</strong>这里 <code>goal</code> 段只有 156 维、隐层只给 128，本质是意图压缩；DeepPhase 用一小段条件向量决定周期运动的速率与方向，是同一设计的极端化。</li>
+        <li><strong>「先选抽象趋势，再生成 pose」→ 第 09/11 章的相位、第 12 章的码本。</strong>NSM 的门控输出不驱动骨骼，只选趋势；第 12 章 <code>AI/Models/CodebookMatching.py</code> 那条线把「选一个离散趋势」做成了 latent 上的最近邻检索，是同一层次结构的另一种实现。</li>
     </ul>
 
     <div class="sidebar-note">
@@ -620,7 +620,7 @@ def python_style(feature):     # 可执行线（ai4animation）：人先画好�
     <h2>陷阱</h2>
 
     <div class="sidebar-note">
-        <strong>1. 切片顺序不一致：静默的特征错位。</strong>索引常量是唯一真相来源。<code>tf.gather</code> 越界会报错，但<em>顺序写反不报错</em>。把 environment 与 interaction 的起点互换，模型照样收敛，只是坐下时「看着」自己的身体而不是椅子。第 12 章的 <code>FeedTensor</code> 顺序协议就是为这类问题准备的防御。
+        <strong>1. 切片顺序不一致：静默的特征错位。</strong>索引常量是唯一真相来源。<code>tf.gather</code> 越界会报错，但<em>顺序写反不报错</em>。把 environment 与 interaction 的起点互换，模型照样收敛，只是坐下时「看着」自己的身体而不是椅子。第 13 章的 <code>FeedTensor</code> 顺序协议就是为这类问题准备的防御。
     </div>
 
     <div class="sidebar-note">
@@ -664,7 +664,15 @@ print(widths, "total =", starts["gating"] + dim_gating)
         </div>
     </details>
 
-    <h2>本章小结</h2>
+    <h2>局限与代价</h2>
+        <ul>
+            <li><strong>依赖场景编码与外部相位</strong>：环境要体素化或编码成几何特征，动作仍依赖相位与目标朝向等标注；换一套场景表示就要重新准备数据。</li>
+            <li><strong>体素表示的维度高</strong>：三维环境编码占据大量输入通道，训练与推理开销随场景分辨率上升，Python 重写版也没有把它当成轻量控制器来复现。</li>
+            <li><strong>单模型容量随动作种类增长</strong>：一个网络要同时覆盖移动、坐、搬、开门等异构动作，模型规模与训练数据需求都明显高于单一 locomotion 控制器。</li>
+            <li><strong>快速异步的多接触仍吃力</strong>：NSM 擅长中长程目标导向交互，但运球、格斗这类手脚并行、接触频繁切换的运动仍压不进统一相位；局部相位与 NAL 分别从相位与分层两个方向处理它。</li>
+        </ul>
+
+        <h2>本章小结</h2>
 
     <ul>
         <li>NSM 解决的问题类型变了：交互动作改变了角色与环境的关系，正确性的判据一部分长在环境里，因此手工锚点不可扩展。</li>
@@ -675,7 +683,7 @@ print(widths, "total =", starts["gating"] + dim_gating)
         <li>「该走哪种运动」由<em>长时程未来</em>决定，不由当前姿态决定——这是 NSM 与第 07 章 MANN 在架构层面的真实差异。</li>
         <li>过渡没有独立网络：由门控权重的连续变化与物体上的接触锚点共同承载；代价是过渡期的接触约束缺少显式损失项。</li>
         <li>运行时协议是 <code>ResetPivot → Feed → Predict → ResetPivot → Read → Postprocess</code>（<code>NeuralAnimation.cs:33-39</code>）；网络负责「大致对」，「严格对」交回 IK。</li>
-        <li>Python 重写版没有 NSM 等价实现，最接近的可执行替代是 <code>Animation/GuidanceModule.py:17</code> 的引导特征加 <code>Demos/Authoring</code> 的路径规划；「窄路传意图」由第 10 章的条件设计继承，「先选抽象趋势」由第 11 章的码本检索继承。</li>
+        <li>Python 重写版没有 NSM 等价实现，最接近的可执行替代是 <code>Animation/GuidanceModule.py:17</code> 的引导特征加 <code>Demos/Authoring</code> 的路径规划；「窄路传意图」由第 11 章的条件设计继承，「先选抽象趋势」由第 12 章的码本检索继承。</li>
     </ul>
 
     <div class="callout callout-info">

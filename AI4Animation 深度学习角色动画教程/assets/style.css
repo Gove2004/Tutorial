@@ -335,7 +335,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--bg-muted) 55%, transparent
     overflow-x: auto;
 }
 .diagram figcaption { margin-top: 1em; font-size: 0.9em; color: var(--text-muted); }
-.diagram svg { max-width: 100%; height: auto; }
+.diagram svg { width: 100%; max-width: 100%; height: auto; }
+.mermaid svg { width: 100% !important; max-width: 100% !important; height: auto; }
 
 /* ECharts 容器：高度由页面行内 style 指定；CDN 失败时保留兜底文字 */
 .echart { width: 100%; text-align: left; }

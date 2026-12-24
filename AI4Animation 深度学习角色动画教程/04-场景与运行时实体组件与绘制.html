@@ -37,7 +37,7 @@
             <em>这个数组由谁持有</em>，以及<em>每一帧这些数字按什么顺序被谁调用</em>。
             答案全部藏在 <code>ai4animation/AI4Animation.py</code> 这不到 160 行里：构造函数就是主循环，
             回调顺序是硬合约，场景是三条并行数组，实体改姿态靠的是 delta 广播而不是递归。
-            这一章不需要数学基础，需要的是愿意把源码从上到下读一遍的耐心——后面十六章的所有 demo
+            这一章不需要数学基础，需要的是愿意把源码从上到下读一遍的耐心——后面十八章的所有 demo
             都跑在这套调度上，包括那些看起来「莫名其妙只能这样写」的地方。
         </p>
 
@@ -242,7 +242,7 @@ elif self.IsManual():
         <div class="sidebar-note">
             <p>
                 如果你的集群节点确实想开窗口（比如为了做可视化调试），需要显式传 <code>mode=Mode.STANDALONE</code>
-                并保证 raylib 能拿到 GPU 上下文；否则不如老实待在 HEADLESS，用第 16 章的离线渲染出图。
+                并保证 raylib 能拿到 GPU 上下文；否则不如老实待在 HEADLESS，用第 17 章的离线渲染出图。
             </p>
         </div>
 
@@ -559,7 +559,7 @@ def AddComponent(self, component_type, *params):
                 <rect x="516" y="30" width="228" height="140" rx="6" fill="none" stroke="var(--border)"/>
                 <text x="630" y="54" fill="var(--text-strong)" font-size="13" text-anchor="middle">根（模型）空间</text>
                 <text x="630" y="78" fill="var(--text-muted)" font-size="11" text-anchor="middle">Actor 内部局部姿态数组</text>
-                <text x="630" y="98" fill="var(--text-muted)" font-size="11" text-anchor="middle">第 06-11 章网络的输入输出</text>
+                <text x="630" y="98" fill="var(--text-muted)" font-size="11" text-anchor="middle">第 06-12 章网络的输入输出</text>
                 <text x="630" y="126" fill="var(--primary)" font-size="11" text-anchor="middle">SyncToScene 才落到世界</text>
                 <text x="630" y="146" fill="var(--text-muted)" font-size="11" text-anchor="middle">SyncFromScene 反向读回</text>
 
@@ -828,7 +828,7 @@ def Standalone(self):
                 <code>Standalone/VideoRecorder.py</code> 第 6 行是 <code>import pyscreenrec</code>，
                 而 <strong>pyscreenrec 只在 Linux 上装得上</strong>。
                 后果：Windows 与 macOS 上「导出视频」这条路是断的，症状通常是导入期 <code>ImportError</code>
-                或者录制按钮点了没反应。第 16 章讲导出时会给出替代方案（逐帧截屏再合成）。
+                或者录制按钮点了没反应。第 17 章讲导出时会给出替代方案（逐帧截屏再合成）。
             </p>
         </div>
 
@@ -941,7 +941,7 @@ MAX_DELTA_TIME = 1.0 / 30.0</code></pre>
                 <li>Glenn Fiedler 的 <em>Data-Oriented Design</em>：第 4 节「并行数组而非对象图」是它的教科书式落地，能解释为什么 <code>[N,4,4]</code> 一次乘比 N 次属性访问快两个数量级。</li>
                 <li>Unity 手册的 <em>Order of execution for event functions</em>：对照读你会发现这套框架是把 Unity 的 <code>Awake/Start/Update/LateUpdate/OnGUI</code> 简化成了 <code>Start/Standalone/Update/Draw/GUI</code>，并砍掉了 <code>LateUpdate</code>。</li>
                 <li>第 03 章「数学层：四层表示、批量维约定与样条」：<code>Transform.Identity(0)</code> 与批量乘法在那一章有完整推导。</li>
-                <li>第 17 章排错手册：本章列出的九个翻车案例都有对应的现场症状与最小复现。</li>
+                <li>第 18 章排错手册：本章列出的九个翻车案例都有对应的现场症状与最小复现。</li>
             </ul>
         </div>
 

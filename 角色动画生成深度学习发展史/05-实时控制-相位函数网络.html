@@ -2,162 +2,236 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <script src="assets/theme.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>05 - 实时控制：相位函数网络 - 角色动画生成的深度学习发展史</title>
+    <meta name="color-scheme" content="light dark">
+    <title>05 - 实时控制：PFNN 与局部运动相位 - 角色动画生成的深度学习发展史</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/theme-tech.css">
-    <link rel="stylesheet" href="assets/theme-dark.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
 </head>
 <body>
     <nav class="chapter-nav">
         <a href="index.html">目录</a>
         <a href="04-深度学习入场-动作流形学习.html">← 上一章</a>
         <a href="06-生成模型时代-文本到动作.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
     </nav>
 
     <main>
-        <h1>实时控制：相位函数网络</h1>
+        <h1>PFNN 与局部运动相位</h1>
 
-        <p>这一章是这个教程对你最有用的章节——<strong>AI4Animation 系列的核心思想全在这里</strong>。2017-2020 年，深度学习真正进入了"实时游戏控制"领域：角色跟着摇杆走、跑、跳、攀爬，全部实时生成。而这一切的关键，是一个看起来很简单但极其聪明的概念：<strong>相位（Phase）</strong>。</p>
+        <p class="intro">
+            PFNN（Phase-Functioned Neural Network，相位函数神经网络）由 Holden、Komura 和 Saito 发表于 SIGGRAPH 2017（ACM TOG 36(4)）。
+            它要解决的是一个非常具体的问题：同一个控制输入在不同步态相位下对应不同姿态，直接回归会把左脚和右脚“平均”成脚底打滑。
+            PFNN 的答案不是把相位塞进输入，而是让<strong>相位决定这一帧用哪一套网络权重</strong>。
+        </p>
 
-        <h2>5.1 问题：从"编辑器"到"实时控制器"</h2>
+        <h2>5.1 一对多问题</h2>
 
-        <p>上一章的 Holden 2016 能编辑/插值动作，但它不能干游戏里最核心的一件事：<strong>实时响应玩家输入</strong>。游戏要求每 16ms（60fps）输出一帧动作，输入是"摇杆方向 + 按键 + 当前姿态"。</p>
+        <p>假设角色以相同速度向前走。左脚在前和右脚在前，都可以对应同一个速度输入；如果网络只看到“速度 + 上一步姿态”，它可能输出一个左右对称的中间姿态，看起来像脚底抹油。更一般地说，步态是一个周期过程：在周期中的不同位置，相同的轨迹输入应当对应不同的关节姿态。</p>
 
-        <p>把这个问题形式化：</p>
+        <p>直接把相位作为额外输入也能缓解这个问题，但 PFNN 走得更远：它让网络参数本身随相位变化。形式上，网络的前向计算是 <code>Φ(x; α)</code>，而权重 <code>α</code> 不是固定值，而是相位的函数 <code>α = Θ(p; β)</code>。相位 <code>p</code> 沿一个周期变化，<code>Θ</code> 输出当前这一刻的网络权重。</p>
 
-        <div class="definition">
-            <h4>条件动作生成（Conditional Motion Generation）</h4>
-            <p>给定当前姿态 <code>x<sub>t</sub></code> 和用户控制信号 <code>c</code>（速度、方向、动作类型），生成下一帧姿态 <code>x<sub>t+1</sub></code>。游戏里每一帧都要调用一次。</p>
+        <h2>5.2 相位函数：四条权重配置之间的样条</h2>
+
+        <p>论文把 <code>Θ</code> 选成循环三次 Catmull-Rom 样条，只需要四个控制点。每个控制点本身是一整套网络权重配置，样条在四组权重之间做平滑插值。等价地说，训练是在网络权重的高维空间里找一条闭合的一维流形，相位是这条流形上的坐标。</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 760 260" role="img" aria-label="PFNN 相位函数用四个控制点在权重空间插值">
+                <circle cx="170" cy="130" r="82" fill="var(--bg-surface)" stroke="var(--border)" stroke-width="1.5"/>
+                <circle cx="170" cy="130" r="82" fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-dasharray="5 5"/>
+                <circle cx="170" cy="48" r="7" fill="var(--primary)"/>
+                <circle cx="252" cy="130" r="7" fill="var(--primary)"/>
+                <circle cx="170" cy="212" r="7" fill="var(--primary)"/>
+                <circle cx="88" cy="130" r="7" fill="var(--primary)"/>
+                <circle cx="228" cy="72" r="6" fill="var(--callout-warning-bar)"/>
+                <text x="170" y="32" text-anchor="middle" font-size="13" fill="var(--text)">β₀</text>
+                <text x="268" y="134" font-size="13" fill="var(--text)">β₁</text>
+                <text x="170" y="238" text-anchor="middle" font-size="13" fill="var(--text)">β₂</text>
+                <text x="58" y="134" text-anchor="middle" font-size="13" fill="var(--text)">β₃</text>
+                <text x="245" y="58" font-size="13" fill="var(--callout-warning-bar)">φ</text>
+                <text x="170" y="126" text-anchor="middle" font-size="13" fill="var(--text-muted)">权重空间</text>
+                <text x="170" y="146" text-anchor="middle" font-size="13" fill="var(--text-muted)">闭合流形</text>
+                <line x1="290" y1="130" x2="360" y2="130" stroke="var(--primary)" stroke-width="2" marker-end="url(#pfnn-arrow)"/>
+                <rect x="370" y="92" width="150" height="76" rx="10" fill="var(--bg-surface)" stroke="var(--border)"/>
+                <text x="445" y="120" text-anchor="middle" font-size="14" fill="var(--text-strong)">α = Θ(φ; β)</text>
+                <text x="445" y="144" text-anchor="middle" font-size="12" fill="var(--text-muted)">四控制点循环样条</text>
+                <line x1="520" y1="130" x2="570" y2="130" stroke="var(--primary)" stroke-width="2" marker-end="url(#pfnn-arrow)"/>
+                <rect x="580" y="80" width="160" height="100" rx="10" fill="var(--bg-surface)" stroke="var(--border)"/>
+                <text x="660" y="108" text-anchor="middle" font-size="14" fill="var(--text-strong)">3 层前馈网络</text>
+                <text x="660" y="132" text-anchor="middle" font-size="12" fill="var(--text-muted)">512 隐藏单元 · ELU</text>
+                <text x="660" y="154" text-anchor="middle" font-size="12" fill="var(--text)">下一帧姿态与接触</text>
+                <defs>
+                    <marker id="pfnn-arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+                        <path d="M0,0 L9,4.5 L0,9 Z" fill="var(--primary)"/>
+                    </marker>
+                </defs>
+            </svg>
+            <figcaption>相位 φ 不进入输入向量 x，而是作为样条参数，在四组权重配置 β₀–β₃ 之间插值出当前网络权重 α。φ 与权重配置是一一对应的闭合流形。</figcaption>
+        </figure>
+
+        <p>用文字概括计算流程：</p>
+        <ol>
+            <li>维护一个相位 <code>φ ∈ [0, 2π)</code>，按照步态周期推进。</li>
+            <li>用四个控制点 β₀–β₃ 和循环三次 Catmull-Rom 样条算出当前权重 α = Θ(φ; β)。</li>
+            <li>把当前输入 <code>x</code> 送进一个三层 MLP（每层 512 个隐藏单元，ELU 激活），得到下一帧的轨迹、关节位置与速度、脚部接触等输出。</li>
+            <li>把输出的姿态作为下一帧输入的一部分，继续滚动。</li>
+        </ol>
+
+        <p>输入 <code>x</code> 包含用户控制、上一帧姿态、局部关节位置与速度、地形高度采样以及站立/行走/慢跑/跳跃/蹲伏等语义变量；输出包含下一帧轨迹、当前姿态和脚接触等。网络本身是普通前馈网络，特殊之处只在权重由相位函数生成。</p>
+
+        <h2>5.3 相位从哪来</h2>
+
+        <p>训练阶段，相位由脚部接触时间半自动标注：先根据脚跟和脚尖关节的速度阈值检测接触，再人工检查修正误检；右脚着地记为 0，左脚着地为 π，下一次右脚着地为 2π，中间帧插值。站立动作使用约 0.25 秒的最小周期持续循环。运行时相位按计算出的相位增量逐步推进，并在 <code>[0, 2π)</code> 内循环。</p>
+
+        <div class="callout callout-warning">
+            <p><strong>三个常见误解：</strong>（1）PFNN 不是“输入相位，网络自己学出步态周期”；相位由接触标注和运行时推进给出，是显式的周期变量。（2）PFNN 不是“每帧根据步态位置切换一个专用网络”；它只有四组控制点权重，由样条平滑插值，不是离散切换多个网络。（3）相位 <code>p</code> 没有拼接进输入 <code>x</code>；它传给的是权重函数 <code>Θ(p; β)</code>，改变的是网络权重。</p>
         </div>
 
-        <p>难点在于：<strong>同样的"往前跑"，左脚着地和右脚着地时，下一帧的预期动作完全不同</strong>。如果网络不区分这个，生成的动作会左右脚混乱、抖成帕金森。</p>
+        <h2>5.4 运行时成本</h2>
 
-        <h2>5.2 核心思想：相位（Phase）</h2>
+        <p>相位函数可以每帧实时求值，也可以离线预计算成若干份权重再插值。论文在 Intel i7-6700 单线程 CPU 上比较了三种策略：完整三次样条、分段线性插值、最接近的常量权重。时间与内存的取舍如下：</p>
 
-        <div class="definition">
-            <h4>运动相位（Motion Phase）</h4>
-            <p>用一个标量（或向量）描述"角色当前处于运动周期的哪个位置"。走路是周期运动：左脚踏出 → 右脚踏出 → 左脚踏出……这个周期可以用一个相位角 φ ∈ [0, 2π) 表示。φ 每走完一圈，就是一个完整的步态周期。</p>
-        </div>
+        <figure class="diagram">
+            <div class="echart" data-spec="pfnn-runtime" style="height:380px">
+                <p class="chart-fallback">PFNN 运行时成本（论文 Table 1）：cubic 1.8 ms / 10 MB，linear 1.4 ms / 25 MB，constant 0.8 ms / 125 MB。内存换速度：权重预计算得越粗，单帧越快，占用越大。</p>
+            </div>
+            <script type="application/json" id="pfnn-runtime">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0, "type": "scroll" },
+                "grid": { "left": 56, "right": 64, "top": 56, "bottom": 42 },
+                "xAxis": {
+                    "type": "category",
+                    "name": "相位函数求值方式",
+                    "nameLocation": "middle",
+                    "nameGap": 28,
+                    "data": ["cubic 完整样条", "linear 分段线性", "constant 预计算常量"]
+                },
+                "yAxis": [
+                    {
+                        "type": "value",
+                        "name": "单帧耗时（ms）",
+                        "nameLocation": "middle",
+                        "nameGap": 42,
+                        "min": 0,
+                        "max": 2
+                    },
+                    {
+                        "type": "value",
+                        "name": "内存（MB）",
+                        "nameLocation": "middle",
+                        "nameGap": 46,
+                        "min": 0,
+                        "max": 140
+                    }
+                ],
+                "series": [
+                    {
+                        "name": "单帧耗时（ms）",
+                        "type": "bar",
+                        "yAxisIndex": 0,
+                        "barMaxWidth": 46,
+                        "label": { "show": true, "position": "top", "formatter": "{c} ms" },
+                        "data": [1.8, 1.4, 0.8]
+                    },
+                    {
+                        "name": "内存（MB）",
+                        "type": "bar",
+                        "yAxisIndex": 1,
+                        "barMaxWidth": 46,
+                        "label": { "show": true, "position": "top", "formatter": "{c} MB" },
+                        "data": [10, 25, 125]
+                    }
+                ]
+            }
+            </script>
+            <figcaption>数据来自 PFNN 论文 Table 1（Intel i7-6700 3.4 GHz 单线程）。图中把秒换算成毫秒；training 时间未画入，三种设置均为约 30 小时。</figcaption>
+        </figure>
 
-        <p>为什么相位是关键：</p>
-        <ul>
-            <li><strong>它把"时序"变成"条件"</strong>：网络不需要自己"记住"走到哪一步了，你把相位直接告诉它</li>
-            <li><strong>它让网络学会"分状态"</strong>：给同样的输入，但相位不同，网络输出不同——左脚着地还是右脚着地，网络分得清</li>
-            <li><strong>它是可控的</strong>：你让相位随玩家速度自然推进，角色就自动从走过渡到跑（走的周期变快 = 跑的周期）</li>
-        </ul>
+        <p>这组数字说明 PFNN 的工程可行性：完整样条单帧不到 2 毫秒、内存 10 MB 左右；如果愿意用 125 MB 内存换速度，可以降到 0.8 毫秒。论文用约 1 小时、60 fps、1.5 GB 的原始动捕数据训练，说明这种架构能吸收远大于权重体积的数据。</p>
 
-        <div class="sidebar-note">
-            <strong>游戏开发者视角</strong>：这有点像你熟悉的 Blend Tree / State Machine，但相位是<strong>连续且自动推进</strong>的，不用动画师手摆状态切换条件。而且相位是从数据里学出来的运动周期，不是人定的。
-        </div>
+        <h2>5.5 从全局相位到局部相位</h2>
 
-        <h2>5.3 三篇里程碑论文（AI4Animation 血脉）</h2>
-
-        <h3>① PFNN：Phase-Functioned Neural Network（Holden 2017）</h3>
-
-        <div class="definition">
-            <h4>Holden, Komura, Saito. "Phase-Functioned Neural Networks for Character Control." SIGGRAPH 2017</h4>
-            <p>网络参数由一个"相位相关的函数"动态生成：把相位 φ 输入一个小的网络，输出主网络每一层的权重。不同相位用不同权重，相当于"每帧根据步态位置切换一个专用网络"。</p>
-        </div>
-
-        <p>效果：单个网络实时生成<strong>行走、奔跑、跳跃、攀爬</strong>，且过渡自然——这是第一个能在游戏引擎里实时跑的深度学习角色控制器。英伟达当时做了大力宣传。</p>
-
-        <h3>② Local Motion Phases（Starke 2019）</h3>
-
-        <div class="definition">
-            <h4>Starke, Zhang, Komura, Saito. "Local Motion Phases for Learning Multi-Character Controllers." SIGGRAPH 2019</h4>
-            <p>把单个全局相位推广为<strong>每个肢体一个局部相位</strong>（左脚相位、右脚相位、手臂相位……），并支持多角色控制（足球运动员带球、传球、抢断）。<strong>作者 Sebastian Starke 就是 AI4Animation 的作者。</strong></p>
-        </div>
-
-        <p>为什么局部相位更强：</p>
-        <ul>
-            <li>走路是全局周期，但"挥手"和"踢腿"各有自己的周期，全局一个相位表达不了</li>
-            <li>每个肢体独立相位 → 可以生成"边走边挥手"这种组合动作</li>
-            <li>多角色：同一套机制可以控制不同体型/不同运动能力的角色</li>
-        </ul>
-
-        <h3>③ Neural Animation Layering（Starke 2020）</h3>
-
-        <div class="definition">
-            <h4>Starke et al. "Neural Animation Layering for Synthesizing Martial Arts Movements." SIGGRAPH 2020</h4>
-            <p>把动作分成<strong>基础层（locomotion，走路/站立）</strong>和<strong>叠加层（overlay，出拳/格挡/表情）</strong>，分别建模再合成。解决"组合动作"问题——站着能出拳，走着也能出拳，只是手臂动作叠加在腿部运动之上。</p>
-        </div>
-
-        <p>这和你游戏开发里的"分层动画"（Locomotion Layer + Upper Body Layer）思想完全一致，只不过层的内容由网络生成，而不是动画师预先 blend。</p>
-
-        <h2>5.4 相位怎么算出来？一个关键工程问题</h2>
-
-        <p>相位不是天上掉下来的，它要从数据里提取。常见做法：</p>
+        <p>PFNN 用<strong>一个全局相位</strong>驱动整个人物，适合行走、跑步、跳跃、攀爬这类整体节律明显的动作。但双人对抗、手与物体接触、武术组合时，不同肢体和对象的节奏并不同步。Starke 等人的三篇工作把这条线扩展成一套实时控制谱系：</p>
 
         <table>
             <thead>
-                <tr><th>方法</th><th>思路</th></tr>
+                <tr><th>工作</th><th>发表</th><th>核心变化</th><th>典型任务</th></tr>
             </thead>
             <tbody>
                 <tr>
-                    <td><strong>人工定义</strong></td>
-                    <td>走路/跑步这类周期运动，直接看根节点速度的周期性，手动对齐相位</td>
+                    <td>Neural State Machine (NSM)</td>
+                    <td>SIGGRAPH Asia 2019</td>
+                    <td>把场景交互拆成若干学习模块，由状态机按接触与目标切换；用自我中心与目标中心特征控制角色接近、坐下、攀爬、搬运等</td>
+                    <td>角色与地形、家具、道具的交互</td>
                 </tr>
                 <tr>
-                    <td><strong>从脚部数据提取</strong></td>
-                    <td>通过"脚何时着地/离地"定义步态周期（Starke 2019 的做法）</td>
+                    <td>Local Motion Phases (LMP)</td>
+                    <td>SIGGRAPH 2020，ACM TOG 39(4)</td>
+                    <td>不再只用一个全局相位；从每根骨骼与物体/环境的接触变化中自动提取<strong>局部相位</strong>，每个运动族有自己的周期</td>
+                    <td>一对一篮球（运球、假动作、抢断、防守）、物体接触、四足动作</td>
                 </tr>
                 <tr>
-                    <td><strong>学习得到</strong></td>
-                    <td>让网络自己学一个相位表示（更灵活，用于非周期动作）</td>
+                    <td>Neural Animation Layering (NAL)</td>
+                    <td>SIGGRAPH 2021，ACM TOG 40(4)</td>
+                    <td>把动画分层做成“运动生成器 + 多个任务控制模块”；生成器是运动流形，控制模块可独立训练、迭代添加</td>
+                    <td>武术：移动、出拳、踢腿、闪避及组合，近距离缠斗与搬运</td>
                 </tr>
             </tbody>
         </table>
 
         <div class="callout callout-warning">
-            <strong>局限（要诚实）</strong>：相位方法的前提是<strong>动作有周期性</strong>。对于完全非周期的动作（比如舞蹈中一个即兴的转身、随机伸手），单一相位表达不了。这也是后来生成模型时代要解决的问题——但在此之前，相位方法统治了实时控制领域整整三年。
+            <p><strong>文献归属校订：</strong>Local Motion Phases 的正式标题是 <em>Local Motion Phases for Learning Multi-Contact Character Movements</em>（Starke、Zhao、Komura、Zaman，ACM TOG 39(4)，SIGGRAPH 2020），不是“2019 年多角色足球控制器”。它主要演示一对一篮球、人与物体的多接触以及四足角色。2019 年另有一篇 <em>Neural State Machine for Character-Scene Interactions</em>（Starke、Zhang、Komura、Saito，SIGGRAPH Asia 2019），两篇不要混为一谈。</p>
         </div>
 
-        <h2>5.5 AI4Animation：把论文变成游戏引擎里的东西</h2>
+        <h2>5.6 这条路线解决了什么，没解决什么</h2>
 
-        <div class="definition">
-            <h4>AI4Animation（sebastianstarke/AI4Animation）</h4>
-            <p>Sebastian Starke 开源的项目，把上述论文实现在 Unity 里：深度学习实时生成角色动画，支持第三人称控制、不同动作类型、物理交互。是目前"学术成果 → 游戏引擎落地"最著名的开源参考实现。</p>
-        </div>
+        <p><strong>解决：</strong>实时性（单帧毫秒级）、可控性（输入轨迹和速度直接驱动）、动作质量（相位消歧后步态稳定）、模型体积小（权重几 MB 到几十 MB）。</p>
 
-        <p>为什么这个项目值得你啃（也值得先了解再啃）：</p>
+        <p><strong>没解决：</strong></p>
         <ul>
-            <li>它是<strong>端到端</strong>的：数据准备 → 训练 → Unity 推理，一条龙，你能看到完整工程链路</li>
-            <li>它用的网络是<strong>轻量级</strong>的：MLP 为主，不需要 GPU 服务器就能训练，你的 RTX 笔记本完全跑得动</li>
-            <li>它直接对接 Unity：<strong>和你已有的技能栈无缝衔接</strong>——这也是你老师选这个方向给你做入门的原因</li>
+            <li>仍然是运动学生成：没有受力计算，遇到推搡、碰撞、地形突变时不能像物理角色那样恢复平衡。</li>
+            <li>依赖任务相关的数据标注：相位、接触、语义变量都需要人工或半自动处理。</li>
+            <li>每个角色、每个技能组合通常要单独训练；跨角色、跨动作类的泛化有限。</li>
+            <li>网络输出的是下一帧姿态，长时生成仍会累积误差；后续需要轨迹修正和接触后处理。</li>
         </ul>
 
         <div class="callout callout-tip">
-            <strong>啃 AI4Animation 的正确姿势</strong>：不要一上来就钻代码。先跑通 demo 感受效果，再读它的 README 和论文（Local Motion Phases 那篇），最后才看代码——<strong>先有直觉，再读实现</strong>。代码只是论文的工程化表达。
+            <p><strong>下一页的转折：</strong>PFNN 处理的是“给定控制信号产生动作”，输入不是自然语言，输出也不是多样化的候选。2022 年以后，文本到动作模型开始用扩散和离散 token 直接建模整个动作分布；但 PFNN 关于相位、接触和实时性的经验，仍然没有过时。</p>
         </div>
 
         <h2>本章小结</h2>
         <ul>
-            <li>相位 = 运动周期的连续表示，把"时序记忆"变成"网络条件"，是实时控制的关键</li>
-            <li>PFNN（2017）：相位驱动网络权重，实时生成走/跑/跳/爬</li>
-            <li>Local Motion Phases（2019）：每个肢体一个相位，支持组合动作与多角色——AI4Animation 核心</li>
-            <li>Neural Animation Layering（2020）：基础层 + 叠加层，解决"边走边打"</li>
-            <li>AI4Animation = 学术 → Unity 的落地标杆，是理解本方向工程的入口</li>
+            <li>PFNN 用相位函数生成网络权重：α = Θ(p; β)，四控制点循环三次 Catmull-Rom 样条，相位不拼进输入 x。</li>
+            <li>网络为三层 MLP（512 隐藏单元，ELU）；相位由脚接触标注和运行时推进给出，站立时用约 0.25 秒最小周期循环。</li>
+            <li>运行时完整样条约 1.8 ms / 10 MB，分段线性 1.4 ms / 25 MB，常量近似 0.8 ms / 125 MB。</li>
+            <li>NSM 2019 处理场景交互；LMP 2020 用局部相位处理多接触与篮球；NAL 2021 用分层模块处理武术组合。</li>
+            <li>这条线强在实时运动学控制，弱在物理响应和跨任务泛化。</li>
         </ul>
-
-        <h2>思考题</h2>
-        <ol>
-            <li>为什么"给同样的输入但相位不同，网络要输出不同动作"？用走路举例说明。</li>
-            <li>PFNN 的"相位→网络权重"和"相位作为网络输入"相比，有什么好处？提示：想想不同相位对应的姿态分布差异有多大。</li>
-            <li>如果你要在 Unity 里给一个四足生物（狗）做实时控制器，局部相位应该怎么定义？和两足人有何不同？</li>
-        </ol>
     </main>
 
     <footer class="chapter-footer">
         <nav class="chapter-nav bottom">
-            <a href="04-深度学习入场-动作流形学习.html">← 上一章：动作流形学习</a>
-            <a href="06-生成模型时代-文本到动作.html">下一章：生成模型时代 →</a>
+            <a href="04-深度学习入场-动作流形学习.html">← 上一章：运动流形与卷积自编码器</a>
+            <a href="06-生成模型时代-文本到动作.html">下一章：文本到动作的生成模型 →</a>
         </nav>
     </footer>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
     <script src="assets/script.js"></script>
 </body>
 </html>

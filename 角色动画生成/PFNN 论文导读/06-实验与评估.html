@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>06 · 实验与评估 - PFNN 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="05-训练与运行时.html">← 上一章</a>
+        <a href="07-讨论局限与复现路线.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>实验与评估</h1>
+
+        <p class="intro">
+            论文 §7 展示五类运行场景，§8 用系统对照回答两个问题：
+            第一，相位函数结构是否真的比“把相位作为输入”更有效；第二，轨迹混合参数如何影响跟随性与动作质量。
+            本章整理 Table 1、Table 2 的完整数字，并说明每项对照证明了什么、不能证明什么。
+        </p>
+
+        <h2>6.1 定性结果：五类场景</h2>
+
+        <p>
+            论文 §7 的演示覆盖五类任务，它们共同检验同一个问题：训练时的地形与步态分布能否支撑运行时的实时控制。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>场景</th>
+                    <th>考察内容</th>
+                    <th>对应输入/机制</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>平地转向</td>
+                    <td>角色在平地上按摇杆转向、变速，观察步态连续性与脚滑</td>
+                    <td>未来轨迹混合、相位推进、接触 IK</td>
+                </tr>
+                <tr>
+                    <td>崎岖地形</td>
+                    <td>在斜坡、石块、起伏地面上行走，观察脚是否贴合地形</td>
+                    <td><code>th</code> 高度输入与 §4.2 地形拟合</td>
+                </tr>
+                <tr>
+                    <td>低天花板下蹲</td>
+                    <td>角色在低顶空间自动下蹲通过，观察蹲姿与站姿切换</td>
+                    <td>5 维步态标签中的“蹲”与天花板高度</td>
+                </tr>
+                <tr>
+                    <td>障碍前跳跃</td>
+                    <td>遇到障碍时起跳越过，观察起跳、腾空与落地衔接</td>
+                    <td>步态标签中的“跳”、<code>E_over</code> 地形匹配</td>
+                </tr>
+                <tr>
+                    <td>窄梁平衡</td>
+                    <td>在狭窄横梁上保持平衡与移动，观察落脚精度</td>
+                    <td>轨迹高度与接触标签</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            论文说明所有结果都使用相位函数的<strong>常量近似</strong>（50 个预计算切片），而不是现场计算完整三次样条。
+            这一点在引用“实时性能”时必须一并说明：0.0008 秒/帧、125 MB 对应的是 constant 模式。
+        </p>
+
+        <h2>6.2 Table 1：与普通 MLP、ERD、GP 的对照</h2>
+
+        <p>
+            论文把 PFNN 与六类基线放在同一组任务下比较。ERD 是“专家门控自回归”类方法，GP 是高斯过程自回归，
+            PFGP 是把相位分成 10 段、每段用高斯过程插值的方法。下表按论文 Table 1 整理：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>方法</th>
+                    <th>主要现象 / 结论</th>
+                    <th>训练</th>
+                    <th>推理</th>
+                    <th>内存</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>普通 MLP（无相位）</td>
+                    <td>不同相位的样本被平均，角色漂浮；加宽不解决歧义</td>
+                    <td>3 h</td>
+                    <td>0.0008 s</td>
+                    <td>10 MB</td>
+                </tr>
+                <tr>
+                    <td>普通 MLP + 相位输入</td>
+                    <td>相位被其他输入和 dropout 稀释，动作僵硬；<code>‖δy/δp‖ ≈ 0.001</code></td>
+                    <td>3 h</td>
+                    <td>0.0008 s</td>
+                    <td>10 MB</td>
+                </tr>
+                <tr>
+                    <td>ERD（无相位）</td>
+                    <td>能从数据里学到部分相位；但从站立起步无法判断先迈哪只脚，仍会平均</td>
+                    <td>9 h</td>
+                    <td>0.0009 s</td>
+                    <td>10 MB</td>
+                </tr>
+                <tr>
+                    <td>ERD + 相位输入</td>
+                    <td>明显改善，但漂浮伪影未完全消失</td>
+                    <td>9 h</td>
+                    <td>0.0009 s</td>
+                    <td>10 MB</td>
+                </tr>
+                <tr>
+                    <td>GP 自回归</td>
+                    <td>仅用 3000 条平地样本仍不稳定、抖动；构建成本随样本数增长</td>
+                    <td>10 min</td>
+                    <td>0.0219 s</td>
+                    <td>100 MB</td>
+                </tr>
+                <tr>
+                    <td>PFGP（10 个 GP）</td>
+                    <td>沿相位分 10 段选最近两个 GP 插值，思路接近 PFNN，但质量、内存、速度都更差</td>
+                    <td>1 h</td>
+                    <td>0.0427 s</td>
+                    <td>1000 MB</td>
+                </tr>
+                <tr class="good">
+                    <td><strong>PFNN</strong></td>
+                    <td>相位调制全部权重，实时且稳定；训练比普通网络慢一个量级</td>
+                    <td>30 h</td>
+                    <td>0.0018 / 0.0014 / 0.0008 s</td>
+                    <td>10 / 25 / 125 MB</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            读这张表要带两个限定：
+        </p>
+        <ul>
+            <li><strong>推理时间</strong>全部是论文在 Intel i7-6700 单线程上测的，不代表其他 CPU 的绝对速度，但结构间的相对关系仍有参考价值。</li>
+            <li><strong>GP 的训练时间</strong>只有 10 分钟，但它只用 3000 条平地样本，且推理慢、内存高；不能把它与 PFNN 的 400 万样本、30 小时直接当成“数据效率对比”。</li>
+        </ul>
+
+        <h2>6.3 相位敏感度：为什么“把相位拼进输入”不够</h2>
+
+        <p>
+            论文 §8 用一个量衡量网络输出对相位的依赖：<code>‖δy/δp‖</code>，即相位微小变化引起的输出变化幅度。
+            在相同容量的普通 MLP 中，把相位拼进输入后，训练完的敏感度只有约 <strong>0.001</strong>；
+            PFNN 因为相位同时改变所有层权重，敏感度约 <strong>0.05</strong>，相差约 <strong>50 倍</strong>。
+        </p>
+
+        <p>
+            这不是一个抽象的“可解释性”指标，而是直接对应动作质量：敏感度太低时，相位对输出几乎没有影响，
+            左右脚仍然会被平均；敏感度足够高时，相位在周期不同位置产生足够不同的姿态。
+            论文还指出 dropout 会随机把相位输入置零，进一步鼓励网络忽略这一列——这也是 PFNN 不采用输入通道方案的原因。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>不要把这个结论无限推广。</strong>在无 dropout、低维输入的玩具实验里，相位作为输入也能消歧。
+                PFNN 的 50 倍差异来自论文的真实高维输入、dropout 与训练设置；它说明的是“在这些条件下，结构强制比输入通道可靠”，
+                而不是“相位作为输入永远无效”。</p>
+        </div>
+
+        <h2>6.4 Table 2：轨迹混合参数与跟随误差</h2>
+
+        <p>
+            §8 还测了 Eq.9 的两个混合参数 <code>(τ<sub>v</sub>, τ<sub>d</sub>)</code> 对跟随性的影响。
+            测试路径有三条：Wave、Square、Circle；指标是路径平均误差，单位厘米，越低表示越贴近玩家期望路径。
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="pfnn-response-table2" style="height:360px">
+                <p class="chart-fallback">论文 Table 2 路径平均误差（cm）：(τv, τd) 从 (0.5, 2.0) 到 (2.0, 5.0) 再到 (5.0, 10.0)，Wave 为 17.29 → 10.66 → 8.88，Square 为 21.26 → 11.25 → 8.17，Circle 为 13.70 → 8.03 → 5.82。误差下降的代价是动作质量略有损失。</p>
+            </div>
+            <script type="application/json" id="pfnn-response-table2">
+            {
+                "tooltip": { "trigger": "axis", "axisPointer": { "type": "shadow" } },
+                "legend": { "top": 0 },
+                "grid": { "left": 56, "right": 24, "top": 52, "bottom": 44 },
+                "xAxis": { "type": "category", "data": ["Wave", "Square", "Circle"] },
+                "yAxis": { "type": "value", "name": "路径平均误差 (cm)", "min": 0, "max": 24 },
+                "series": [
+                    {
+                        "name": "(0.5, 2.0)",
+                        "type": "bar",
+                        "barMaxWidth": 26,
+                        "label": { "show": true, "position": "top" },
+                        "data": [17.29, 21.26, 13.70]
+                    },
+                    {
+                        "name": "(2.0, 5.0)",
+                        "type": "bar",
+                        "barMaxWidth": 26,
+                        "label": { "show": true, "position": "top" },
+                        "data": [10.66, 11.25, 8.03]
+                    },
+                    {
+                        "name": "(5.0, 10.0)",
+                        "type": "bar",
+                        "barMaxWidth": 26,
+                        "label": { "show": true, "position": "top" },
+                        "data": [8.88, 8.17, 5.82]
+                    }
+                ]
+            }
+            </script>
+            <figcaption>论文 Table 2：不同 <code>(τ<sub>v</sub>, τ<sub>d</sub>)</code> 下三条路径的平均跟随误差。
+                参数越偏向玩家输入，路径误差越低，但论文指出动作自然度会略有下降。</figcaption>
+        </figure>
+
+        <table class="table-symbol">
+            <thead>
+                <tr>
+                    <th><code>(τv, τd)</code></th>
+                    <th>Wave</th>
+                    <th>Square</th>
+                    <th>Circle</th>
+                    <th>取舍</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>(0.5, 2.0)</td><td>17.29 cm</td><td>21.26 cm</td><td>13.70 cm</td><td>动作更自然，跟随较软</td></tr>
+                <tr><td>(2.0, 5.0)</td><td>10.66 cm</td><td>11.25 cm</td><td>8.03 cm</td><td>折中</td></tr>
+                <tr><td>(5.0, 10.0)</td><td>8.88 cm</td><td>8.17 cm</td><td>5.82 cm</td><td>跟随更紧，动作质量略降</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            这组数字说明 <code>(τ<sub>v</sub>, τ<sub>d</sub>)</code> 不是“越大越好”的固定最优值，而是需要在响应性与动作自然度之间调的旋钮。
+            论文默认值 <code>(0.5, 2.0)</code> 偏向保留动作质量；如果游戏更强调精确跟随路径，可以往 <code>(2.0, 5.0)</code> 或更高调，
+            但要接受论文所说的少量动画质量损失。
+        </p>
+
+        <h2>6.5 地形拟合的对照</h2>
+
+        <p>
+            论文 Fig.13 对比了两种地形生成方式：一种是从平地出发、只把接触帧脚底拉平的简单编辑；另一种是本章第 3 章介绍的
+            <code>E_fit</code> 选 patch + RBF 微调。前者生成的地形过于平滑，网络在运行时遇到大石块会产生奇怪动作；
+            后者使用真实场景高度图片段，地形分布更接近实际游戏场景，泛化更好。
+        </p>
+
+        <p>
+            这个对照在论文中是定性的（图与演示），没有像 Table 1 那样给出统一数值。读的时候不要把它当成“经过严格量化证明的结论”，
+            但它与运行时地形输入 <code>th</code> 的分布直接相关，是复现时不能省的一步。
+        </p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>§7 展示五类场景：平地转向、崎岖地形、低天花板下蹲、障碍前跳跃、窄梁平衡；全部结果使用常量近似的 50 切片版本。</li>
+            <li>Table 1：普通 MLP 与 MLP+相位输入均 3 h、0.0008 s、10 MB；ERD 9 h、0.0009 s、10 MB；GP 10 min、0.0219 s、100 MB（仅 3000 条样本）；PFGP 1 h、0.0427 s、1000 MB；PFNN 30 h，三种运行时模式分别 0.0018 s/10 MB、0.0014 s/25 MB、0.0008 s/125 MB。</li>
+            <li>相位敏感度 <code>‖δy/δp‖</code>：带相位输入的 MLP 约 0.001，PFNN 约 0.05，相差约 50 倍；这一结论依赖论文的高维输入与 dropout 设置，不能无限推广。</li>
+            <li>Table 2：<code>(τv, τd)</code> 从 (0.5, 2.0) 提高到 (5.0, 10.0) 时，Wave/Square/Circle 的跟随误差从 17.29/21.26/13.70 cm 降到 8.88/8.17/5.82 cm，代价是动作质量略降。</li>
+            <li>地形拟合对照是定性的：真实 patch 库优于从平地简单拉平脚底；复现时不能只做平滑地形。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>最后一章看论文 §9 的讨论与局限，以及如何按模块复现 PFNN、它与 MANN / Local Motion Phases / DeepPhase 的关系。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="05-训练与运行时.html">← 上一章：训练与运行时</a>
+            <a href="07-讨论局限与复现路线.html">下一章：讨论、局限与复现路线 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

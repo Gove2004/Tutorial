@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>04 · 输入输出与归一化 - PFNN 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="03-数据与相位标注.html">← 上一章</a>
+        <a href="05-训练与运行时.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>输入输出与归一化</h1>
+
+        <p class="intro">
+            论文 §4.3 的输入输出不是一个“速度和转向”的小向量，而是把过去/未来轨迹、地形高度、步态语义、上一帧关节状态拼在一起的大向量。
+            本章逐项拆开约 330 维输入与约 335 维输出的构成，解释为什么相位不在输入 <code>x</code> 里，
+            并对照 <code>main.py</code> 看训练时的归一化顺序。
+        </p>
+
+        <h2>4.1 输入 x：约 330 维</h2>
+
+        <p>
+            记号先对齐：<code>t = 12</code> 是沿时间轴每 10 帧采一个点得到的轨迹采样数（覆盖过去约 1.0 秒、未来约 0.9 秒），
+            <code>j = 31</code> 是关节数（30 个旋转关节加 1 个根节点）。输入向量的分量如下：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>输入分量</th>
+                    <th>含义</th>
+                    <th>维数（t=12, j=31）</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td><code>tp<sub>i</sub></code></td><td>相对当前根的二维轨迹位置（t 个采样）</td><td><code>2t = 24</code></td></tr>
+                <tr><td><code>td<sub>i</sub></code></td><td>相对当前根的二维轨迹方向</td><td><code>2t = 24</code></td></tr>
+                <tr><td><code>th<sub>i</sub></code></td><td>轨迹中心与左右各 25 cm 三点的高度（相对当前根）</td><td><code>3t = 36</code></td></tr>
+                <tr><td><code>tg<sub>i</sub></code></td><td>5 维步态/语义二进制：站、走、慢跑、跳、蹲</td><td><code>5t = 60</code></td></tr>
+                <tr><td><code>jp<sub>i−1</sub></code></td><td>上一帧局部关节位置</td><td><code>3j = 93</code></td></tr>
+                <tr><td><code>jv<sub>i−1</sub></code></td><td>上一帧局部关节速度</td><td><code>3j = 93</code></td></tr>
+                <tr><td class="good">合计</td><td>网络输入 <code>x</code>（不含相位）</td><td><code>330</code></td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            这张表里没有相位列。相位 <code>p</code> 不是 <code>x</code> 的组成部分，而是相位函数 <code>Θ(p; β)</code> 的自变量；
+            在仓库的数据文件里，相位暂时和输入放在同一张表里，但训练脚本会先把它抽出来，不参与归一化，也不拼进 <code>x</code>。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>为什么输入需要“上一帧姿态”？</strong>当前帧的姿态不是只由摇杆决定的，
+                它还取决于角色上一帧的关节位置与速度。把 <code>jp<sub>i−1</sub></code> 与 <code>jv<sub>i−1</sub></code> 作为输入，
+                网络才能生成时间上连贯的下一帧，而不是每帧独立地“重新摆姿势”。这也意味着运行时是自回归的：
+                上一帧的关节状态来自网络上一帧的输出（见第 5 章）。</p>
+        </div>
+
+        <h2>4.2 输出 y：约 335 维</h2>
+
+        <p>
+            网络输出并不只有关节旋转，它要一次给出下一帧轨迹、当前姿态、根速度、相位增量与四个接触标签，供运行时闭环使用：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>输出分量</th>
+                    <th>含义</th>
+                    <th>维数（t=12, j=31）</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td><code>tp<sub>i+1</sub></code>, <code>td<sub>i+1</sub></code></td><td>下一帧轨迹位置与方向</td><td><code>2t + 2t = 48</code></td></tr>
+                <tr><td><code>jp<sub>i</sub></code></td><td>当前帧局部关节位置</td><td><code>3j = 93</code></td></tr>
+                <tr><td><code>jv<sub>i</sub></code></td><td>当前帧局部关节速度</td><td><code>3j = 93</code></td></tr>
+                <tr><td><code>ja<sub>i</sub></code></td><td>局部关节角（论文用旋转的指数映射）</td><td><code>3j = 93</code></td></tr>
+                <tr><td><code>rx<sub>i</sub></code>, <code>rz<sub>i</sub></code>, <code>ra<sub>i</sub></code></td><td>根节点局部平移速度与绕上轴的角速度</td><td><code>3</code></td></tr>
+                <tr><td><code>p<sub>i</sub></code></td><td>相位增量</td><td><code>1</code></td></tr>
+                <tr><td><code>c<sub>i</sub></code></td><td>四个脚接触标签（左右脚跟、脚尖）</td><td><code>4</code></td></tr>
+                <tr><td class="good">合计</td><td>网络输出 <code>y</code></td><td><code>335</code></td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            输出里的 <code>ja<sub>i</sub></code> 是局部关节角，要经过前向运动学（FK）逐层乘回世界矩阵，才能还原成角色姿态；
+            <code>jp<sub>i</sub></code> 与 <code>jv<sub>i</sub></code> 既用于当前帧姿态重建，也会成为下一帧的输入。
+            根节点速度 <code>rx/rz/ra</code> 决定角色在局部平面上的平移与朝向变化。
+            相位增量 <code>p<sub>i</sub></code> 累加到当前相位上，使下一步的 <code>Θ(p; β)</code> 进入下一个周期位置。
+            接触标签 <code>c<sub>i</sub></code> 用于运行时的双脚 IK，压低脚滑。
+        </p>
+
+        <h2>4.3 训练文件与归一化顺序</h2>
+
+        <p>
+            训练脚本从两个纯文本文件读入整个数据集：<code>./data/Input.txt</code> 与 <code>./data/Output.txt</code>。
+            <code>Input.txt</code> 的最后一列是相位 <code>φ</code>，其余列是约 330 维输入。
+            <code>main.py</code> 的处理顺序有一个容易忽略的细节：先把最后一列抽出来当相位，再对剩余输入和输出做标准化，最后把未归一化的相位拼回去。
+        </p>
+
+        <pre><code class="language-python"># SIGGRAPH_2017/TensorFlow/PFNN/main.py（第 18-46 行，节选）
+X = np.float32(np.loadtxt('./data/Input.txt'))
+Y = np.float32(np.loadtxt('./data/Output.txt'))
+
+P = np.expand_dims(X[..., -1], axis=1)   # 最后一列先抽出来当相位
+X = np.delete(X, -1, axis=1)
+
+Xmean, Xstd = X.mean(axis=0), X.std(axis=0)
+Ymean, Ystd = Y.mean(axis=0), Y.std(axis=0)
+
+X = (X - Xmean) / Xstd
+Y = (Y - Ymean) / Ystd
+
+X = np.concatenate((X, P), axis=1)       # 相位不归一化，原样拼回
+
+Xdim  = X.shape[1]
+Ydim  = Y.shape[1]
+samples = X.shape[0]</code></pre>
+
+        <p>
+            这里有两个关键点：
+        </p>
+
+        <ul>
+            <li><strong>相位不归一化</strong>：<code>P</code> 在求均值和方差之前就被抽走，最后原样拼回 <code>X</code> 的最后一列。
+                因此网络拿到的输入是“前面 <code>Xdim−1</code> 列标准化特征 + 最后一列原始相位”。如果对相位也做标准化，
+                <code>φ ∈ [0,1)</code> 的范围会被拉伸到任意区间，代码里的 <code>pscale = 4·phase</code> 会得到错误的段号。</li>
+            <li><strong>输出也做标准化</strong>：<code>Y</code> 按列减均值除标准差，训练目标落在零均值附近；推理时需要按保存的 <code>Ymean/Ystd</code> 反标准化。</li>
+        </ul>
+
+        <h2>4.4 逐维缩放与归一化统计</h2>
+
+        <p>
+            论文 §5.3 还提到，标准化之后有一个逐维缩放权重 <code>xw</code>/<code>yw</code>：
+            关节相关的输入（<code>jp</code> 与 <code>jv</code>）整体乘以 <code>0.1</code>，刻意压低它们在回归中的影响，
+            让轨迹输入占更大权重，角色响应更灵敏。5 维步态二进制标签按普通方式处理，没有特殊缩放。
+        </p>
+
+        <p>
+            训练结束后，归一化统计量会与权重一起导出成 <code>Xmean.bin</code>、<code>Xstd.bin</code>、<code>Ymean.bin</code>、<code>Ystd.bin</code>。
+            运行时必须使用同一批统计量：从 <code>input</code> 减去 <code>Xmean</code>、除以 <code>Xstd</code>，把网络输出乘 <code>Ystd</code>、加 <code>Ymean</code>。
+            如果混用两份不同训练目录的统计量，输入尺度就会与权重不匹配，输出会明显乱飞；
+            而相位那一列不归一化，因此症状很容易被误判为“相位错了”。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>项目</th>
+                    <th>是否归一化</th>
+                    <th>训练时处理</th>
+                    <th>运行时处理</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>轨迹/地形/步态输入（<code>Xdim−1</code> 列）</td><td>是</td><td>减 <code>Xmean</code>、除 <code>Xstd</code></td><td>使用同批 <code>Xmean/Xstd</code></td></tr>
+                <tr><td>相位 <code>φ</code></td><td>否</td><td>抽离、保持 <code>[0,1)</code>、原样拼回</td><td>由控制器累加并取模</td></tr>
+                <tr><td>输出 <code>Y</code></td><td>是</td><td>减 <code>Ymean</code>、除 <code>Ystd</code></td><td>乘 <code>Ystd</code>、加 <code>Ymean</code></td></tr>
+                <tr><td>关节输入 <code>jp/jv</code></td><td>是，且再乘 <code>0.1</code></td><td>降低关节项影响，让轨迹主导</td><td>训练与推理保持一致</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-warning">
+            <p><strong>维度不要写死。</strong><code>Xdim</code> 与 <code>Ydim</code> 由角色骨架、轨迹采样数 <code>t</code>、关节数 <code>j</code> 与步态标签维度决定。
+                换角色或改采样配置后，输入输出列数会变；照着旧文件硬编码 <code>330/335</code> 会在换骨架时直接报错或静默错位。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>输入 <code>x</code> 在 <code>t=12, j=31</code> 时约 330 维：轨迹位置 24、方向 24、高度 36、步态 60、上一帧关节位置 93、速度 93；相位不在其中。</li>
+            <li>输出 <code>y</code> 约 335 维：下一帧轨迹 48、当前关节位置/速度/角各 93、根速度 3、相位增量 1、接触标签 4。</li>
+            <li>训练脚本从 <code>Input.txt</code> 抽出最后一列相位，先归一化其余列，再把相位原样拼回；相位不参与标准化。</li>
+            <li>关节输入整体乘 0.1 以降低其影响，让轨迹输入主导响应；归一化统计量与权重必须同批导出、同批使用。</li>
+            <li>输入输出维度随骨架与配置变化，代码中应按列名与配置读取，不要写死 330/335。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>网络、数据与输入输出都齐了，接下来看训练损失与超参，以及运行时如何推进相位、混合轨迹，并把四个控制点预计算成 50 个权重切片。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="03-数据与相位标注.html">← 上一章：数据与相位标注、地形拟合</a>
+            <a href="05-训练与运行时.html">下一章：训练与运行时 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

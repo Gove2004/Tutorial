@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>07 · 讨论、局限与复现路线 - PFNN 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="06-实验与评估.html">← 上一章</a>
+        <a href="conclusion.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>讨论、局限与复现路线</h1>
+
+        <p class="intro">
+            论文 §9–§10 没有新增实验，但它交代了 PFNN 的设计取舍、适用边界与未来工作。
+            这一章先整理作者明确承认的局限，再给出按模块复现 PFNN 的顺序与最容易踩的坑，
+            最后把 PFNN 放回角色动画研究脉络里，说明后续论文各自在补哪块短板。
+        </p>
+
+        <h2>7.1 论文 §9 的讨论</h2>
+
+        <p>
+            作者首先解释了为什么网络结构保持简单：三层 MLP、两个 512 宽隐层、ELU，没有额外的注意力、卷积或循环连接。
+            设计重点被放在相位函数上——用四个控制点在权重空间里形成一条闭合曲线，而不是把复杂度堆在每一层的计算上。
+            这样做的好处是结构容易实现、推理可预测，也方便把四个控制点预计算成运行时切片。
+        </p>
+
+        <p>
+            对于非周期动作，论文指出可以把循环样条换成<strong>非循环相位函数</strong>，例如用关键帧或非闭合样条表示“出拳、踢腿”这类一次性动作；
+            但论文没有给出这类动作的训练与实验结果。这个建议只停留在讨论层面，不能当作已验证的结论。
+        </p>
+
+        <h2>7.2 论文明确承认的局限</h2>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>局限</th>
+                    <th>具体表现</th>
+                    <th>后续工作如何补</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>相位依赖人工/半自动标注</td>
+                    <td>需要速度阈值找接触帧再人工修正；标注错了，网络权重再好也救不回来</td>
+                    <td>Local Motion Phases 用接触部位自动拟合局部相位；DeepPhase 用周期自编码器从动作学习相位</td>
+                </tr>
+                <tr>
+                    <td>单一全局相位只适合周期运动</td>
+                    <td>一个标量假设全身按同一节拍运动；走、跑、跳切换或多个肢体异步时表达不了</td>
+                    <td>MANN 用门控混合多个专家；Local Motion Phases 为每个运动族与接触部位设局部相位；DeepPhase 学多通道周期流形</td>
+                </tr>
+                <tr>
+                    <td>不覆盖精细手部交互</td>
+                    <td>抓取、爬墙、手部接触物体等精确交互没有纳入</td>
+                    <td>NSM 等场景交互工作引入任务相位与场景几何约束，后续方法进一步扩展到全身交互</td>
+                </tr>
+                <tr>
+                    <td>粗采样漏小障碍</td>
+                    <td>轨迹每 10 帧采一点，高度只取中心与左右 25 cm 三点；尖锐小障碍可能完全不在输入里</td>
+                    <td>论文建议必要时在上面加一层检测；后续工作改用更密的几何特征或场景表示</td>
+                </tr>
+                <tr>
+                    <td>不可达轨迹会外推</td>
+                    <td>如果用户给出的轨迹在几何上不可实现（例如坡太陡），网络只能外推，产生怪异动作（Fig.15）</td>
+                    <td>需要运行时可行性约束或更好的轨迹规划，论文未解决</td>
+                </tr>
+                <tr>
+                    <td>训练慢、结果难编辑</td>
+                    <td>每个样本权重不同，训练比普通 MLP 慢一个量级；艺术家很难直接修改网络输出</td>
+                    <td>算力提升可缓解训练成本；可编辑性仍是开放问题</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <p><strong>区分“论文结论”与“论文建议”。</strong>单一全局相位的局限、粗采样、不可达轨迹外推等是作者明确承认的限制；
+                “非周期动作可以换非循环相位函数”是 §9 的建议，没有实验支撑；“加一层检测”也是建议，没有在论文中实现。</p>
+        </div>
+
+        <h2>7.3 从 PFNN 到后续工作：每条线在补什么</h2>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>方法</th>
+                    <th>相位表示</th>
+                    <th>网络组织</th>
+                    <th>补上的问题</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr class="good">
+                    <td><strong>PFNN（2017）</strong></td>
+                    <td>人工标注的单标量相位</td>
+                    <td>4 个控制点的循环样条调制一套 MLP</td>
+                    <td>一对多歧义、实时角色控制</td>
+                </tr>
+                <tr>
+                    <td><strong>MANN（2018）</strong></td>
+                    <td>相位 + 任务描述</td>
+                    <td>门控网络混合多个专家，再做运动学 IK</td>
+                    <td>多种运动技能、复杂地形与场景交互</td>
+                </tr>
+                <tr>
+                    <td><strong>NSM（2019）</strong></td>
+                    <td>任务相位</td>
+                    <td>神经状态机 + 模块化网络</td>
+                    <td>目标导向交互、多阶段动作</td>
+                </tr>
+                <tr>
+                    <td><strong>Local Motion Phases（2020）</strong></td>
+                    <td>每个运动族/接触部位的局部相位</td>
+                    <td>门控混合专家</td>
+                    <td>单一全局相位无法表达多周期、异步肢体</td>
+                </tr>
+                <tr>
+                    <td><strong>DeepPhase（2022）</strong></td>
+                    <td>可学习的周期相位流形</td>
+                    <td>周期自编码器 + 下游控制器或运动匹配</td>
+                    <td>手工相位依赖接触阈值、无接触动作难覆盖</td>
+                </tr>
+                <tr>
+                    <td><strong>Codebook Matching（2024）</strong></td>
+                    <td>离散码本 + 潜空间检索</td>
+                    <td>运动匹配式查询</td>
+                    <td>连续相位与回归平滑带来的动作模糊</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            这条脉络不是简单的“后一代替代前一代”。PFNN 的相位调制思想在后续工作中不断变形：
+            MANN 用门控生成专家混合权重，Local Motion Phases 把单相位拆成多个局部相位，DeepPhase 则把相位本身变成网络学出来的表示。
+            理解 PFNN 的“用相位改变权重”与“人工标注相位”这两个选择，才能看懂后面每篇论文在改什么。
+        </p>
+
+        <h2>7.4 按模块复现 PFNN 的顺序</h2>
+
+        <p>
+            如果要在自己的数据上复现 PFNN，建议按下面的顺序推进；每一步都有明确的输入输出与可检查的中间结果。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["1. 数据准备<br/>动捕、骨架、30 旋转关节 + 根"] --> B["2. 相位标注<br/>脚跟/脚尖速度阈值 + 人工修正<br/>右脚 0、左脚 π、右脚 2π"]
+    B --> C["3. 地形拟合<br/>20,000 patch → E_fit 最小 10 块 → RBF 微调"]
+    C --> D["4. 样本拼装<br/>Input.txt 约 330 维 + 最后一列相位；Output.txt 约 335 维"]
+    D --> E["5. 训练<br/>三层 512 ELU、4 控制点 Catmull-Rom<br/>MSE + 0.01 L1、Adam、dropout 0.7"]
+    E --> F["6. 导出<br/>50 个相位切片：300 个 .bin + 4 个统计量"]
+    F --> G["7. 运行时<br/>相位推进、轨迹混合、FK、接触 IK"]
+    G --> H["8. 验证<br/>平地→崎岖地形→蹲→跳→窄梁"]
+            </div>
+            <figcaption>PFNN 复现路线。最容易跳过的是第 3 步地形拟合与第 2 步相位人工修正，但它们直接决定运行时输入分布与相位语义是否成立。</figcaption>
+        </figure>
+
+        <h3>代码入口</h3>
+
+        <p>
+            公开仓库 <code>SIGGRAPH_2017/TensorFlow/PFNN/</code> 中，建议按以下顺序读：
+        </p>
+
+        <ul>
+            <li><code>PFNNParameter.py</code>：<code>PFNNParameter</code> 类、<code>getIndexAmount</code>、<code>cotrol</code>、<code>cubic</code>、<code>save_network</code>。对应第 2 章的式 (5) 与第 5 章的预计算。</li>
+            <li><code>main.py</code>：读取 <code>Input.txt</code>/<code>Output.txt</code>，抽出相位、归一化、搭建三层 <code>PFNNParameter</code>。对应第 4 章。</li>
+            <li><code>ControlPoints.py</code>：早期全展开实现，便于理解“每个控制点是一整套权重”而不是某一层输出混合。</li>
+            <li><code>trained_Adam/</code> 与 <code>trained_Original/</code>：训练结果与导出文件，对应第 5 章的 304 / 305 个文件。</li>
+            <li>Unity 侧 <code>Assets/Scripts/Animation/Controller.cs</code> 与 <code>DataProcessing/Modules/</code>：输入整形、风格权重、相位、轨迹模块与运行时循环。</li>
+        </ul>
+
+        <h2>7.5 最容易踩的坑</h2>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>症状</th>
+                    <th>原因</th>
+                    <th>解决</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>每走完一个周期固定“啪”抖一下</td>
+                    <td>构造 <code>pindex_0..3</code> 时漏了取模，<code>φ</code> 从 0.99 回绕到 0 时权重跳变</td>
+                    <td>四个下标都用 <code>(pindex_1 + d) % 4</code>，保持周期闭合</td>
+                </tr>
+                <tr>
+                    <td>姿态与相位随机错配、高抬腿或脚底打滑</td>
+                    <td>把论文弧度 <code>p ∈ [0,2π)</code> 直接传给代码的 <code>phase ∈ [0,1)</code>，<code>pscale = 4φ</code> 把段号推到远端</td>
+                    <td>统一用归一化 <code>φ = p/2π</code>；接口处做显式换算</td>
+                </tr>
+                <tr>
+                    <td>换角色或拷贝权重后输出乱飞</td>
+                    <td>权重来自 <code>trained_Original</code>，统计量来自 <code>trained_Adam</code>，输入尺度不匹配</td>
+                    <td>权重与 <code>Xmean/Xstd/Ymean/Ystd</code> 同批导出、同批部署</td>
+                </tr>
+                <tr>
+                    <td>网络能跑但步态很差，周期某些段过拟合</td>
+                    <td>K 从 4 加到 8 或更大，参数量线性增加而每个控制点样本变少</td>
+                    <td>先用 K=4；增加 K 时同步检查每个控制点的样本数与验证误差</td>
+                </tr>
+                <tr>
+                    <td>相位与脚步“差半拍”</td>
+                    <td>数据裁剪、变速或循环拼接后没有重新标注相位</td>
+                    <td>改动动作片段后重新跑接触检测并人工检查；保持 0/π/2π 对齐</td>
+                </tr>
+                <tr>
+                    <td>引用内存数字前后矛盾</td>
+                    <td>把 cubic 的 10 MB 当成 constant 模式的内存；论文结果全部用 constant（125 MB）</td>
+                    <td>明确区分 cubic / linear / constant 三种运行时策略</td>
+                </tr>
+                <tr>
+                    <td>运行时姿态突然卡住、不循环</td>
+                    <td>推理时跳过网络输出的相位增量，相位固定在某个值</td>
+                    <td>每帧执行 <code>p ← (p + p_i) mod 2π</code>（代码为 <code>φ mod 1</code>）</td>
+                </tr>
+                <tr>
+                    <td>跨 C#/Python 复用数据时列错位</td>
+                    <td>同一概念在两边字段位置不同，按列号硬编码</td>
+                    <td>按模块名与字段名对齐导出，不按旧列号假设顺序</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>7.6 读完 PFNN 应该能回答什么</h2>
+
+        <ul>
+            <li>为什么普通 MLP 在一对多姿态数据上会输出条件均值，加宽网络为什么无效。</li>
+            <li>为什么相位不拼进输入而是生成权重；论文 §8 用哪个指标、得到了什么数量级差异。</li>
+            <li>四个控制点的循环三次 Catmull-Rom 公式是什么，为什么它是 C¹ 而不是 C∞，取模环绕在哪里。</li>
+            <li>论文 <code>p ∈ [0,2π)</code> 与代码 <code>φ ∈ [0,1)</code> 如何换算；<code>pscale = 4φ</code> 对应论文哪个式子。</li>
+            <li>约 330 维输入与 335 维输出分别包含什么；相位在训练文件里处于什么位置、为什么不归一化。</li>
+            <li>四个控制点、50 个切片、300 个 <code>.bin</code> 与 304 个文件之间是什么关系；为什么 constant 模式是 125 MB 而不是 10 MB。</li>
+            <li>论文 §9 明确承认的五类局限，以及后续 MANN、Local Motion Phases、DeepPhase 分别补了什么。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>论文 §9 把 PFNN 的设计归于“简单 MLP + 相位函数”，并建议非周期动作可换非循环相位函数，但没有给出实验。</li>
+            <li>明确局限包括：相位人工/半自动标注、单一全局相位只适合周期运动、不覆盖精细手部交互、粗采样漏小障碍、不可达轨迹外推、训练慢且结果难编辑。</li>
+            <li>后续工作沿三条线展开：MANN 的门控混合专家、Local Motion Phases 的局部相位、DeepPhase 的可学习周期流形；它们处理的正是 PFNN 留下的边界。</li>
+            <li>复现顺序：数据 → 相位标注 → 地形拟合 → 样本拼装 → 训练 → 导出 50 切片 → 运行时闭环；最容易省掉但最不能省的是相位人工修正与真实地形拟合。</li>
+            <li>常见坑集中在相位单位、取模环绕、归一化统计量、控制点数与切片数混淆、运行时跳过相位推进，以及 cubic 与 constant 内存数字混用。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一步：</strong>打开 <a href="conclusion.html">课程总结</a>，用知识地图、逐章卡片与速查表做一次整体复习；随后可按 <a href="../MANN论文精读教程/index.html">MANN 论文精读教程</a> 继续读 2018 年的演进。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="06-实验与评估.html">← 上一章：实验与评估</a>
+            <a href="conclusion.html">下一章：课程总结 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

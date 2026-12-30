@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>05 · 训练与运行时 - PFNN 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="04-输入输出与归一化.html">← 上一章</a>
+        <a href="06-实验与评估.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>训练与运行时</h1>
+
+        <p class="intro">
+            这一章把论文 §5.3 的训练配置与 §6 的运行时循环放在一起看。
+            训练侧要回答：损失怎么定义、哪些超参被明确写出、为什么训练比普通 MLP 慢；
+            运行时侧要回答：相位如何推进、轨迹如何混合、脚滑如何压住，以及“四个控制点”怎么变成仓库里的 304 个权重文件。
+        </p>
+
+        <h2>5.1 训练目标与超参数</h2>
+
+        <p>
+            训练目标由均方误差和 L1 正则组成：
+        </p>
+
+        <div class="formula">
+            <span class="eq-no">(7)</span>
+            Cost = MSE(Y, Φ(X; Θ(P; β))) + γ |β|
+        </div>
+
+        <p>
+            其中 <code>β</code> 是四个控制点的全部权重与偏置，<code>γ = 0.01</code>。
+            正则项约束的是控制点参数本身，而不是插值后的 <code>α</code>：它让四个控制点在高维权重空间里保持较小的幅度，
+            避免周期中某些控制点被个别样本拉得过大。论文 §5.3 报告的配置如下：
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>项目</th>
+                    <th>论文设置</th>
+                    <th>说明</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>训练样本</td><td>约 400 万个数据点</td><td>含地形变体与镜像增强</td></tr>
+                <tr><td>损失</td><td>MSE + <code>γ|β|</code>，<code>γ = 0.01</code></td><td>L1 正则作用在控制点参数 β 上</td></tr>
+                <tr><td>优化器</td><td>Adam</td><td>论文写作时使用 Theano 实现</td></tr>
+                <tr><td>Dropout</td><td>保留率 0.7</td><td>训练时随机丢弃 30% 单元</td></tr>
+                <tr><td>Minibatch</td><td>32</td><td>每个样本的相位不同，需按样本插值权重</td></tr>
+                <tr><td>训练轮数</td><td>20 epochs</td><td>—</td></tr>
+                <tr><td>训练耗时</td><td>约 30 小时</td><td>GTX 660，论文 Theano 实现</td></tr>
+                <tr><td>公开仓库</td><td>TensorFlow 1.x</td><td><code>trained_Adam/</code> 与 <code>trained_Original/</code> 两套导出结果</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            为什么训练慢？普通 MLP 在一个 minibatch 内只需要一套固定权重做矩阵乘；PFNN 的每个样本有自己的相位 <code>φ</code>，
+            需要查四个控制点、算三次插值，得到该样本的权重后再做矩阵乘。训练时这套插值还要参与反向传播，
+            计算量和显存占用都比普通 MLP 大。论文的 30 小时是在 2017 年的 GTX 660 上测的，不应直接当作今天复现的固定成本，
+            但“训练比普通 MLP 慢一个量级”这个量级关系是结构本身带来的。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>论文与仓库的框架差异。</strong>论文 §5.3 写的是 Theano、GTX 660、约 30 小时；公开仓库是 TensorFlow 1.x。
+                读公式时只需要对齐网络结构、相位函数与数据布局，不要把 Theano 当成方法的一部分。
+                仓库中的 <code>trained_Adam/</code> 与 <code>trained_Original/</code> 是同一 <code>PFNNParameter</code> 定义下的两条训练路线，
+                后者额外保留一份 <code>network.npz</code>。</p>
+        </div>
+
+        <h2>5.2 运行时循环</h2>
+
+        <p>
+            论文 §6 的运行时循环可以拆成四件事：相位推进、自回归状态、轨迹混合、后处理。它们按帧依次执行，形成一个闭环：
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart LR
+    A["控制信号<br/>摇杆方向 / 速度 / 步态"] --> D["拼装输入 x"]
+    B["上一帧关节状态<br/>jp、jv（来自网络输出）"] --> D
+    C["当前相位 p"] --> E["相位函数 Θ(p; β)<br/>生成权重 α"]
+    D --> F["三层 MLP Φ(x; α)"]
+    E --> F
+    F --> G["输出 y：<br/>下一帧轨迹、姿态、根速度"]
+    F --> H["相位增量 p_i"]
+    F --> I["四个接触标签 c_i"]
+    G --> J["轨迹混合 + 投影地形"]
+    H --> K["相位更新<br/>p ← (p + p_i) mod 2π"]
+    I --> L["双脚 IK 压低脚滑"]
+    J --> M["下一帧角色状态<br/>回灌为上一帧输入"]
+    K --> C
+    L --> M
+    M --> B
+            </div>
+            <figcaption>论文 §6 的运行时闭环：网络输出同时驱动下一帧轨迹、角色姿态与相位，上一帧关节状态和当前相位又回灌成下一步输入。</figcaption>
+        </figure>
+
+        <h3>相位推进</h3>
+
+        <p>
+            网络输出中的一项是相位增量 <code>p<sub>i</sub></code>。控制器把它累加到当前相位上，并对 <code>2π</code> 取模：
+        </p>
+
+        <div class="formula">
+            <span class="eq-no">(8)</span>
+            p ← (p + p<sub>i</sub>) mod 2π
+        </div>
+
+        <p>
+            代码里相位用归一化值 <code>φ = p / 2π</code>，等价写法是对 <code>1</code> 取模。
+            相位推进完全由网络输出驱动，不需要运行时再检测脚接触；这也是为什么相位标注只在训练阶段需要。
+            如果运行时跳过这一步、把相位固定在某个值，角色会在一个周期位置上“卡住”，步态无法循环。
+        </p>
+
+        <h3>轨迹混合与地形投影</h3>
+
+        <p>
+            玩家输入给出的是期望速度与朝向，而网络已经预测了一段未来轨迹。论文用 Eq.9 把两者混合：
+            一方面要跟随玩家控制，另一方面要保持动作的连贯性。论文给出的两个混合参数是
+            <code>τ<sub>v</sub> = 0.5</code> 与 <code>τ<sub>d</sub> = 2.0</code>，其中速度侧更信任网络预测，方向侧更信任玩家输入。
+            混合后的未来轨迹会投影到场景几何上，取中心与左右各 25 cm 三个点的高度，作为下一帧输入里的 <code>th</code>。
+        </p>
+
+        <p>
+            这两个参数是响应速度与动作自然度之间的旋钮，不是越大越好。论文 §8 的 Table 2 测了不同取值下的路径跟随误差：
+            把 <code>(τ<sub>v</sub>, τ<sub>d</sub>)</code> 从 <code>(0.5, 2.0)</code> 提高到 <code>(2.0, 5.0)</code> 再到 <code>(5.0, 10.0)</code>，
+            跟随误差下降，但论文明确指出代价是动作质量略有损失。第 6 章会给出完整数字。
+        </p>
+
+        <h3>后处理：FK 与接触 IK</h3>
+
+        <p>
+            网络输出 <code>jp<sub>i</sub></code>、<code>jv<sub>i</sub></code> 与 <code>ja<sub>i</sub></code> 后，
+            运行时先通过前向运动学把局部关节角还原成世界空间变换；根节点按 <code>rx/rz/ra</code> 更新平移与朝向。
+            随后利用四个接触标签 <code>c<sub>i</sub></code> 做两关节 IK：当标签指示某只脚处于接触状态时，
+            调整腿部的两个关节角，使脚底尽量贴住预测接触点，以压低脚滑。IK 是轻量后处理，不改变网络本身。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>为什么运行时是自回归的？</strong>输入里的 <code>jp<sub>i−1</sub></code> 与 <code>jv<sub>i−1</sub></code>
+                来自上一帧网络输出（第一帧除外）。因此误差会沿时间累积，这是后面 RNN/自回归方法要面对的共同问题；
+                PFNN 通过相位推进与每帧重新观测控制信号来保持稳定，但并没有完全消除漂移。</p>
+        </div>
+
+        <h2>5.3 预计算：从 4 个控制点到 50 个权重切片</h2>
+
+        <p>
+            训练时 <code>PFNNParameter</code> 每个 batch 都要做取模、查表、算 <code>μ³</code>；推理时其实不必每帧重复这套插值。
+            论文 Table 1 比较了三种运行时策略，仓库的 <code>save_network</code> 选择了第三种——
+            沿相位 <code>φ ∈ [0,1)</code> 均匀采样 50 个位置，把三次插值提前算成“这一时刻的真实权重矩阵”，每个位置写出一组 <code>.bin</code> 文件。
+        </p>
+
+        <p>
+            导出目录的结构是：3 层 × 50 个切片 × (权重矩阵 + 偏置向量) = <strong>300 个 <code>.bin</code></strong>，
+            再加 <code>Xmean</code>、<code>Xstd</code>、<code>Ymean</code>、<code>Ystd</code> 四个统计量文件，共 <strong>304 个文件</strong>。
+            <code>W0_000..049</code> 里的三位数字是相位切片编号，不是控制点编号——控制点只有 4 个，且在训练结束后就不需要了。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>目录</th>
+                    <th>文件构成</th>
+                    <th>总数</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>trained_Adam/</code></td>
+                    <td><code>W0/W1/W2</code>、<code>b0/b1/b2</code> 各 50 个切片 + 4 个统计量</td>
+                    <td class="good">304</td>
+                </tr>
+                <tr>
+                    <td><code>trained_Original/</code></td>
+                    <td>同上，外加一份 <code>network.npz</code></td>
+                    <td class="good">305</td>
+                </tr>
+                <tr>
+                    <td class="bad">容易混淆</td>
+                    <td colspan="2">文件名中的 <code>000..049</code> 是 50 个相位切片；训练参数 K=4 个控制点，两者不是同一个量。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            运行时只剩两步：由当前 <code>φ</code> 得到切片号 <code>i</code>，取出 <code>W0_i/b0_i/W1_i/b1_i/W2_i/b2_i</code>，
+            做三次矩阵乘。没有现场样条插值，也没有取模环绕——代价是权重体积从 4 个控制点膨胀到 50 个切片，约 <strong>12.5 倍</strong>。
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="pfnn-runtime-table1" style="height:360px">
+                <p class="chart-fallback">论文 Table 1（Intel i7-6700 单线程）：cubic 完整三次样条 0.0018 s / 10 MB；linear 10 点线性插值 0.0014 s / 25 MB；constant 50 点常量近似 0.0008 s / 125 MB。论文 Results 所有结果都用 constant。</p>
+            </div>
+            <script type="application/json" id="pfnn-runtime-table1">
+            {
+                "tooltip": { "trigger": "axis", "axisPointer": { "type": "cross" } },
+                "legend": { "top": 0 },
+                "grid": { "left": 70, "right": 76, "top": 52, "bottom": 44 },
+                "xAxis": { "type": "category", "data": ["cubic 完整样条", "linear 10 点", "constant 50 切片"] },
+                "yAxis": [
+                    { "type": "value", "name": "推理时间 (ms)", "min": 0, "max": 2.2 },
+                    { "type": "value", "name": "内存 (MB)", "min": 0, "max": 140 }
+                ],
+                "series": [
+                    {
+                        "name": "推理时间 (ms)",
+                        "type": "bar",
+                        "barMaxWidth": 34,
+                        "yAxisIndex": 0,
+                        "label": { "show": true, "position": "top" },
+                        "data": [1.8, 1.4, 0.8]
+                    },
+                    {
+                        "name": "内存 (MB)",
+                        "type": "line",
+                        "yAxisIndex": 1,
+                        "symbolSize": 9,
+                        "label": { "show": true, "position": "top" },
+                        "data": [10, 25, 125]
+                    }
+                ]
+            }
+            </script>
+            <figcaption>论文 Table 1：三种相位函数运行时策略的推理时间与内存占用（Intel i7-6700 单线程）。
+                内存从 10 MB 涨到 125 MB，推理时间从 1.8 ms 降到 0.8 ms；论文所有结果采用 constant 近似。</figcaption>
+        </figure>
+
+        <div class="callout callout-warning">
+            <p><strong>不要把 10 MB 当成 PFNN 的无条件内存。</strong>10 MB 对应的是运行时现场计算完整三次样条的 cubic 模式；
+                论文 Results 和仓库导出的 50 切片都使用 constant 近似，代价是 125 MB。引用内存数字时必须说明是哪种模式。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>训练损失为 <code>MSE(Y, Φ(X; Θ(P; β))) + γ|β|</code>，<code>γ = 0.01</code>；Adam、dropout 保留率 0.7、minibatch 32、20 epochs；论文用 Theano 在 GTX 660 上训练约 30 小时，仓库为 TensorFlow 1.x。</li>
+            <li>运行时四件事：相位按网络输出增量推进并对 <code>2π</code> 取模；上一帧关节状态自回归；未来轨迹按 Eq.9 与摇杆目标混合，<code>τ<sub>v</sub>=0.5</code>、<code>τ<sub>d</sub>=2.0</code>；接触标签做两关节 IK 压低脚滑。</li>
+            <li>四个控制点是训练参数；运行时导出 50 个相位切片，3 层 × 50 × (W+b) = 300 个 <code>.bin</code> 加 4 个统计量，共 304 个文件。</li>
+            <li>Table 1：cubic 0.0018 s / 10 MB；linear 0.0014 s / 25 MB；constant 0.0008 s / 125 MB。论文结果全部用 constant，仓库导出的也是 50 切片版本。</li>
+            <li>切片近似用约 12.5 倍权重体积换掉每帧样条计算；不要把 4 个控制点与 50 个切片混为一谈。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>训练和运行时都拆完了，最后看论文如何证明 PFNN 有效：它和普通 MLP、ERD、GP、PFGP 的完整对照，以及 Table 1、Table 2 的数字。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="04-输入输出与归一化.html">← 上一章：输入输出与归一化</a>
+            <a href="06-实验与评估.html">下一章：实验与评估 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>四个网络：Projector、Stepper、Decompressor、Compressor - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="05-learned-foundations.html">← 上一章</a>
+        <a href="07-learned-experiments.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>四个网络：Projector、Stepper、Decompressor、Compressor</h1>
+
+        <p class="intro">Learned Motion Matching 不是一个端到端大网络，而是四个各管一段职责的小网络：Compressor 制造隐变量，Decompressor 还原姿态，Stepper 推进时间，Projector 替代最近邻搜索。这章按“每个网络输入什么、输出什么、怎么训练、为什么这样设计”逐一拆开。</p>
+
+        <h2>职责拆分总览</h2>
+
+        <table>
+            <thead>
+                <tr><th>网络</th><th>替代的 Basic MM 阶段</th><th>输入</th><th>输出</th><th>运行时是否需要</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><strong>Compressor</strong> \(\mathcal{C}\)</td><td>无直接对应；为隐变量服务</td><td>姿态 \(y\) 及其角色空间编码</td><td>隐变量 \(z\in\mathbb{R}^{32}\)</td><td>否（只在训练时用）</td></tr>
+                <tr><td><strong>Decompressor</strong> \(\mathcal{D}\)</td><td>Decompression：查 \(Y\) 取姿态</td><td>特征 \(x\) + 隐变量 \(z\)</td><td>完整姿态 \(y\)</td><td>是</td></tr>
+                <tr><td><strong>Stepper</strong> \(\mathcal{S}\)</td><td>Stepping：\(i:=i+1\)</td><td>当前 \((x_i,z_i)\)</td><td>增量 \((\delta x,\delta z)\)</td><td>是</td></tr>
+                <tr><td><strong>Projector</strong> \(\mathcal{P}\)</td><td>Projection：最近邻搜索</td><td>查询 \(\hat{x}\)</td><td>近似匹配的 \((\bar x,\bar z)\)</td><td>是</td></tr>
+            </tbody>
+        </table>
+
+        <p>推理时的顺序是：每隔 \(N\) 帧用 \(\mathcal{P}\) 把查询映射到匹配特征与隐变量，跳到该状态并混合；之后每一帧用 \(\mathcal{S}\) 推进到下一帧的 \((x,z)\)，再用 \(\mathcal{D}\) 解码出姿态。三者都不需要访问原始动画数据库 \(\mathbf{Y}\) 或匹配数据库 \(\mathbf{X}\)。</p>
+
+        <h2>Compressor 与 Decompressor：把姿态压成 32 维隐变量</h2>
+
+        <h3>为什么特征还不够确定姿态</h3>
+
+        <p>初看之下，\(\mathcal{D}\) 只要输入特征 \(x_i\) 就能输出姿态 \(y_i\)。但论文指出：特征向量只包含关于姿态的部分信息——例如脚的位置和速度只能部分决定腿的姿态，髋速度也不能唯一决定躯干和手臂。同一个 \(x_i\) 可能对应多个全身姿态。因此必须引入额外隐变量 \(z_i\)，让 \(\mathcal{D}\) 有条件地补足缺失信息：</p>
+
+        <p>\[
+\bar{y}_i = \mathcal{D}([x_i; z_i];\theta_{\mathcal{D}})
+\]</p>
+
+        <p>\(z_i\) 由 Compressor 从姿态学出来：</p>
+
+        <p>\[
+z_i = \mathcal{C}([y_i; q_i];\theta_{\mathcal{C}}),\qquad q_i=\mathrm{ForwardKinematics}(y_i)
+\]</p>
+
+        <p>训练结构类似自编码器：\(Y\to Z\to \bar Y\)，但解码器还能看到特征 \(X\)。训练结束后有两层用途：</p>
+
+        <ul>
+            <li><strong>只保留 D + C</strong>：可以把每帧姿态 \(y_i\) 换成 32 维 \(z_i\) 存储，显著减少动画数据内存，相当于通用动作压缩；此时匹配仍需 \(X\) 和 \(Z\)，但不再需要 \(\mathbf{Y}\)。</li>
+            <li><strong>D + S + P 全上</strong>：连 \(\mathbf{X}\) 和 \(\mathbf{Z}\) 也不必存，只保留网络权重。</li>
+        </ul>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 960 290" role="img" aria-label="Compressor 与 Decompressor 的自动编码器训练结构：姿态 Y 和 FK 编码 Q 送入 Compressor 得到 Z，Z 与特征 X 送入 Decompressor 重建姿态，再经 FK 得到 Q，与原始 Y、Q、速度项和正则项比较">
+                <defs>
+                    <marker id="arrow06a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+                        <path d="M0,0 L10,5 L0,10 Z" fill="var(--text-muted)"/>
+                    </marker>
+                </defs>
+                <rect x="16" y="52" width="120" height="58" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="76" y="76" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">姿态 Y + FK Q</text>
+                <text x="76" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="13">训练样本</text>
+                <line x1="136" y1="81" x2="172" y2="81" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow06a)"/>
+
+                <rect x="176" y="46" width="164" height="70" rx="8" fill="var(--callout-info-bg)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="258" y="72" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Compressor C</text>
+                <text x="258" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">5 层 × 512，ELU</text>
+                <line x1="340" y1="81" x2="386" y2="81" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow06a)"/>
+
+                <rect x="390" y="56" width="104" height="52" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="442" y="80" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">隐变量 Z</text>
+                <text x="442" y="98" text-anchor="middle" fill="var(--text-muted)" font-size="13">32 维</text>
+                <line x1="494" y1="81" x2="536" y2="81" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow06a)"/>
+
+                <rect x="540" y="46" width="170" height="70" rx="8" fill="var(--callout-tip-bg)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="625" y="72" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Decompressor D</text>
+                <text x="625" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">3 层 × 512，ReLU</text>
+                <line x1="710" y1="81" x2="750" y2="81" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow06a)"/>
+
+                <rect x="754" y="52" width="110" height="58" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="809" y="76" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">重建姿态 Ȳ</text>
+                <text x="809" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="13">输出</text>
+                <line x1="864" y1="81" x2="896" y2="81" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow06a)"/>
+                <text x="925" y="76" text-anchor="middle" fill="var(--text-muted)" font-size="13">FK</text>
+                <text x="925" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="13">→ Q̄</text>
+
+                <!-- X input to D -->
+                <rect x="375" y="150" width="120" height="48" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="435" y="179" text-anchor="middle" fill="var(--text-strong)" font-size="14">特征 X</text>
+                <line x1="495" y1="166" x2="570" y2="122" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow06a)"/>
+
+                <!-- losses -->
+                <rect x="70" y="220" width="820" height="50" rx="8" fill="var(--bg-soft)" stroke="var(--border-soft)" stroke-width="1.5"/>
+                <text x="480" y="242" text-anchor="middle" fill="var(--text-strong)" font-size="13">损失：局部空间 Y vs Ȳ（L1） + 角色空间 Q vs Q̄（L1） + 局部/隐空间速度项 + Z 的 L2、L1、时间平滑正则</text>
+                <text x="480" y="261" text-anchor="middle" fill="var(--text-muted)" font-size="13">先用 FK 把旋转误差变成空间位置误差；不要用朴素 MSE，否则动作会抖</text>
+            </svg>
+            <figcaption>Compressor + Decompressor 的训练结构：特征 X 只是条件，隐变量 Z 补足“同一特征对应多种姿态”的歧义</figcaption>
+        </figure>
+
+        <h3>损失函数：为什么不用朴素 MSE</h3>
+
+        <p>论文明确说，如果 Decompressor 用 naive mean squared error，会产生抖动、低质量的动作（见 Section 6.3 和补充材料）。他们设计的损失包含四类：</p>
+
+        <ol>
+            <li><strong>局部空间姿态损失</strong>：比较 \(Y\) 和 \(\bar Y\)；对于旋转，先把旋转转成矩阵再相减，而不是直接减四元数或欧拉角。</li>
+            <li><strong>角色空间姿态损失</strong>：对 \(Y\) 和 \(\bar Y\) 分别做 forward kinematics，得到 \(Q\) 和 \(\bar Q\)，再比较空间位置。这样能直接把“脚是否踩在地上、手在什么位置”纳入损失，而不是只看关节角。</li>
+            <li><strong>速度损失</strong>：比较相邻帧的差分，约束姿态变化速度与隐变量变化速度。论文特别说明，不对加速度（高阶差分）做损失，因为速度差分噪声太大。</li>
+            <li><strong>隐变量正则</strong>：对 \(Z\) 加 L2（限制幅度）、L1（稀疏）和时间平滑项，让隐空间更规整。</li>
+        </ol>
+
+        <p>按论文 Algorithm 1 的记号，损失包括：</p>
+
+        <p>\[
+\mathcal{L}_{lreg}=w_{lreg}\|Z\|_2^2,\quad
+\mathcal{L}_{sreg}=w_{sreg}\|Z\|_1,\quad
+\mathcal{L}_{creg}=w_{creg}\left\|\frac{Z_i-Z_j}{\delta t}\right\|_1
+\]</p>
+
+        <p>\[
+\mathcal{L}_{loc}=w_{loc}\|Y\oplus\bar Y\|_1,\quad
+\mathcal{L}_{chr}=w_{chr}\|Q\oplus\bar Q\|_1
+\]</p>
+
+        <p>\[
+\mathcal{L}_{lvel}=w_{lvel}\left\|\frac{Y_i-Y_j}{\delta t}-\frac{\bar Y_i-\bar Y_j}{\delta t}\right\|_1,\quad
+\mathcal{L}_{cvel}=w_{cvel}\left\|\frac{Z_i-Z_j}{\delta t}\right\|_1
+\]</p>
+
+        <p>其中 \(\oplus\) 表示把姿态当基本分量比较的差异算子（旋转差异要先用旋转矩阵相减再转换）。论文说各项权重大致相等，正则项权重很小；并且训练时同时提供局部空间和角色空间输入能提高精度——例如角色空间脚的关节速度对预测脚接触信息很有用。</p>
+
+        <h2>Stepper：在特征与隐空间里往前“推一步”</h2>
+
+        <p>Basic MM 每帧只需要 \(i:=i+1\) 再查表；但在 LMM 中没有索引和表可查。Stepper 学的就是这一步动力学：给定当前 \((x_i,z_i)\)，预测增量 \((\delta x,\delta z)\)，加到当前值上得到下一帧：</p>
+
+        <p>\[
+(\delta x,\delta z)=\mathcal{S}([x_i;z_i];\theta_{\mathcal{S}}),\qquad
+x_{i+1}=x_i+\delta x,\quad z_{i+1}=z_i+\delta z
+\]</p>
+
+        <p>训练采用<strong>自回归（auto-regressive）</strong>方式：从长度为 \(s=2N\) 的窗口出发（\(N\) 是两次搜索之间的帧数，典型约 10，所以窗口约 20 帧），每一帧把上一步预测出的特征与隐变量再喂回网络，累积预测 \(s\) 帧，然后和真实特征/隐变量比较。损失有四项：</p>
+
+        <ul>
+            <li>\(\mathcal{L}_{xval}\)：预测特征与真实特征的 L1 误差；</li>
+            <li>\(\mathcal{L}_{zval}\)：预测隐变量与真实隐变量的 L1 误差；</li>
+            <li>\(\mathcal{L}_{xvel}\)：预测特征速度与真实特征速度的 L1 误差；</li>
+            <li>\(\mathcal{L}_{zvel}\)：预测隐变量速度与真实隐变量速度的 L1 误差。</li>
+        </ul>
+
+        <p>速度项同样用有限差分，并且与 Decompressor 一样避免对加速度做监督；论文说这几项权重大致相等。网络结构是 4 层 × 512、ReLU。</p>
+
+        <div class="callout callout-tip">
+            <strong>为什么 Stepper 可以独立存在</strong>：它只关心“给定当前状态，下一帧特征和隐变量往哪走”，不依赖完整动画数据库。训练好之后，只要给它一个初始 \((x,z)\)，它就能一直往前推；这也是“每 N 帧由 Projector 重置一次、中间由 Stepper 推进”的推理循环成立的原因。
+        </div>
+
+        <h2>Projector：用带噪声的数据模拟最近邻</h2>
+
+        <p>Projector 是三个运行时网络里最像“检索”的一个：它接收用户查询 \(\hat x\)，直接输出匹配到的特征向量和隐变量 \((\bar x,\bar z)\)，近似 Basic MM 式 (1) 的最近邻结果 \((x_{k^*},z_{k^*})\)。</p>
+
+        <p>难点在于训练数据：运行时查询 \(\hat x\) 不一定是数据库里某一帧，它可能带有用户输入误差、轨迹偏差等扰动。论文用<strong>噪声增强</strong>构造训练样本：</p>
+
+<pre><code class="language-text"># 按论文 Algorithm 3 整理的训练步骤
+sample x ~ X
+sample noise magnitude n^σ ~ U(0, 1)
+sample gaussian noise vector n ~ N(0, 1)
+x̂ ← x + n^σ n
+k* ← Nearest(x̂, X)                 # 真实最近邻作为监督
+x̄, z̄ ← P(x̂; θ_P)                  # Projector 的预测
+L_xval ← w_xval ||x_k* − x̄||_1
+L_zval ← w_zval ||z_k* − z̄||_1
+L_dist ← w_dist  | ||x − x_k*||_2^2 − ||x − x̄||_2^2 |_1
+θ_P ← RAdam(θ_P, ∇Σ L)
+</code></pre>
+
+        <p>三项损失分别约束：特征要贴近真实最近邻 \(x_{k^*}\)，隐变量要贴近 \(z_{k^*}\)，<strong>距离损失</strong>要求查询 \(x\) 到预测特征与到真实最近邻的平方距离差尽量小。第三项的作用是让 Projector 对不同扰动尺度都稳健：即使噪声幅度变化，预测出的匹配点在“距离关系”上也应该接近真实检索结果。网络结构是 6 层 × 512、ReLU——四个网络中最大，因为论文发现 Projector 的精度对整体质量影响最大。</p>
+
+        <h2>训练顺序与超参数</h2>
+
+        <p>论文 Section 4.4 给出了完整训练配置：</p>
+
+        <table>
+            <thead>
+                <tr><th>项目</th><th>设置</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>框架与优化器</td><td>PyTorch + RAdam [Liu et al. 2019]</td></tr>
+                <tr><td>Batch size / 学习率</td><td>32 / 0.001，每 1000 次迭代衰减为原来的 0.99</td></tr>
+                <tr><td>Stepper 窗口</td><td>\(s=2N\) 帧，\(N\) 为搜索间隔，典型约 10</td></tr>
+                <tr><td>隐变量维度</td><td>\(z\in\mathbb{R}^{32}\)</td></tr>
+                <tr><td>训练迭代数</td><td>最多 500,000 次迭代</td></tr>
+                <tr><td>训练硬件</td><td>单线程 Intel Xeon 3.5 GHz 12 核 CPU；作者说小网络在 CPU 上训练往往比 GPU 更省时</td></tr>
+                <tr><td>训练时长</td><td>完整流程从数小时到隔夜；例如 Table 3 中 Locomotion 总训练约 14.7 小时，Bear 约 29.3 小时</td></tr>
+                <tr><td>训练顺序</td><td>必须先训练 Compressor + Decompressor 得到 Z；之后 Stepper 和 Projector 可以并行训练</td></tr>
+            </tbody>
+        </table>
+
+        <p>Table 1 是四个网络的结构细节（层数包含输入层和输出层，隐藏单元数均为 512）：</p>
+
+        <table>
+            <thead>
+                <tr><th>网络</th><th>层数（含输入/输出）</th><th>每层单元数</th><th>激活函数</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Compressor \(\mathcal{C}\)</td><td>5</td><td>512</td><td>ELU</td><td>运行时通常不需要，所以更大、激活更贵</td></tr>
+                <tr><td>Decompressor \(\mathcal{D}\)</td><td>3</td><td>512</td><td>ReLU</td><td>最小，输出完整姿态</td></tr>
+                <tr><td>Stepper \(\mathcal{S}\)</td><td>4</td><td>512</td><td>ReLU</td><td>输出 \((\delta x,\delta z)\)</td></tr>
+                <tr><td>Projector \(\mathcal{P}\)</td><td>6</td><td>512</td><td>ReLU</td><td>最大、最重要，输出 \((\bar x,\bar z)\)</td></tr>
+            </tbody>
+        </table>
+
+        <p>训练依赖可以用一张图表示：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    XY["数据：匹配数据库 X、姿态数据库 Y"] --> FK["Forward Kinematics：Q = FK(Y)"]
+    FK --> C["训练 Compressor C：Y,Q → Z"]
+    C --> Z["得到全库隐变量 Z"]
+    XY --> D["训练 Decompressor D：X,Z → Ȳ"]
+    Z --> D
+    D --> Done["D + C 可用：Y 压缩为 Z"]
+    Done --> S["训练 Stepper S：X,Z 上自回归预测下一帧"]
+    Done --> P["训练 Projector P：对 X 加噪声，回归最近邻 x_k*、z_k*"]
+    S --> Run["推理：P 每 N 帧重置，S 每帧推进，D 解码"]
+    P --> Run
+</pre>
+            <figcaption>训练顺序：C+D 先产出 Z；之后 S 和 P 都以 Z 为监督，可并行训练；最终只保留 D、S、P 三个网络</figcaption>
+        </figure>
+
+        <h2>推理全流程与三个部署档位</h2>
+
+        <div class="steps">
+            <div class="step">
+                <div class="step-number">1</div>
+                <div class="step-content">
+                    <strong>每 \(N\) 帧（或输入显著变化）</strong>：从当前状态和用户输入构造查询 \(\hat x\)，送入 Projector：\((\bar x,\bar z)=\mathcal{P}(\hat x)\)。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">2</div>
+                <div class="step-content">
+                    <strong>跳转与混合</strong>：如果匹配结果与当前状态不同，把内部状态设为 \((\bar x,\bar z)\)，用惯性化混合衔接。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">3</div>
+                <div class="step-content">
+                    <strong>之后每一帧</strong>：Stepper 预测增量并累加，得到下一帧的 \((x,z)\)。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">4</div>
+                <div class="step-content">
+                    <strong>解码姿态</strong>：Decompressor 用 \((x,z)\) 生成全身姿态 \(y\)（包括脚接触等额外任务输出）。
+                </div>
+            </div>
+        </div>
+
+        <p>论文的 Table 3 实际给出了三个部署档位：</p>
+
+        <table>
+            <thead>
+                <tr><th>档位</th><th>组成</th><th>仍需保存的数据库</th><th>适用场景</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><strong>MM</strong></td><td>Basic Motion Matching</td><td>\(\mathbf{X},\mathbf{Y}\)</td><td>基线；质量最高但内存最大</td></tr>
+                <tr><td><strong>DMM</strong></td><td>Basic MM 检索 + Decompressor</td><td>\(\mathbf{X},\mathbf{Z}\)（不再存 \(\mathbf{Y}\)）</td><td>数据量较小、需要更快推理时的折中方案</td></tr>
+                <tr><td><strong>LMM</strong></td><td>Projector + Stepper + Decompressor</td><td>无，只存网络权重</td><td>需要可扩展存储、并接受略慢于 Basic MM 的推理</td></tr>
+            </tbody>
+        </table>
+
+        <p>还有两个实现细节值得记住：</p>
+        <ul>
+            <li><strong>D + C 本身就是一个动作压缩器</strong>：即使没有匹配特征，也可以把每帧姿态压成 32 维 \(z\)，用 D 重建；论文说这对于动画数据本身的内存压缩相当有效。</li>
+            <li><strong>Decompressor 已经能单独工作</strong>：这就是 DMM 档位；它不需要 Stepper 和 Projector，训练也最简单。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>Compressor 把姿态压成 32 维隐变量 \(z\)，补足特征不能唯一决定姿态的歧义；Decompressor 由 \((x,z)\) 重建姿态。</li>
+            <li>Decompressor 的损失使用 FK 得到的局部/角色空间位置误差和速度误差，并加隐变量正则；朴素 MSE 会产生抖动。</li>
+            <li>Stepper 学习 \((x_i,z_i)\to(\delta x,\delta z)\)，以自回归方式在 \(s=2N\) 窗口上训练，损失包含特征/隐变量的值误差与速度误差。</li>
+            <li>Projector 用“从 X 采样并加不同幅度高斯噪声”的方式训练，回归真实最近邻的 \(x,z\)，并加距离损失；它是三个运行网络中最大、对质量影响最大的一个。</li>
+            <li>训练顺序固定为 C+D → Z，然后 S 与 P 可并行；结构为 C 5×512 ELU、D 3×512 ReLU、S 4×512 ReLU、P 6×512 ReLU。</li>
+            <li>部署分三档：MM（X+Y）、DMM（X+Z，用 D 解码）、LMM（仅网络权重，P 重置 + S 推进 + D 解码）。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>对应原文</strong>：Holden et al., Sections 4.1–4.4、Algorithms 1–3、Table 1、Figure 3。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="05-learned-foundations.html">← 上一章：Learned Motion Matching 的基础：Basic MM 形式化与瓶颈</a>
+            <a href="07-learned-experiments.html">下一章：Learned Motion Matching 的实验、用户研究与讨论 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

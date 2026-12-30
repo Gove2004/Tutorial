@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Clavet 的工程工作流：事件、轨迹与程序化修补 - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="03-clavet-algorithm.html">← 上一章</a>
+        <a href="05-learned-foundations.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>Clavet 的工程工作流：事件、轨迹与程序化修补</h1>
+
+        <p class="intro">纯匹配只能从现有动捕里挑出“最不差”的片段；工业游戏还要求角色精确停在门口、打中目标、在斜坡上不穿地、在急转弯时不滑步。Clavet 后半场演讲几乎都在讲这些“匹配之后”的工程问题——它们不是装饰，而是 Motion Matching 能在《For Honor》里上线的另一半。</p>
+
+        <h2>从动捕到最终姿态的流水线</h2>
+
+        <p>Clavet 给出的生产流水线包含三段：离线准备动画数据，运行时玩法发请求，动画系统匹配后再做程序化变形：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 960 300" role="img" aria-label="Motion Matching 工程流水线：Gameplay 发请求、Mocap 提供标注数据，经过 Pose/Trajectory/Event Matching 选出动画，再由 Procedural Warping 精确匹配场景">
+                <!-- Gameplay -->
+                <rect x="215" y="18" width="280" height="68" rx="10" fill="var(--callout-info-bg)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="355" y="44" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Gameplay 逻辑（简化定时状态机）</text>
+                <text x="355" y="66" text-anchor="middle" fill="var(--text-muted)" font-size="13">每帧发 request：期望轨迹 + 事件约束</text>
+                <line x1="355" y1="86" x2="355" y2="113" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="350,112 355,122 360,112" fill="var(--primary)"/>
+
+                <!-- Mocap -->
+                <rect x="22" y="122" width="172" height="86" rx="10" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="108" y="150" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">动捕数据</text>
+                <text x="108" y="172" text-anchor="middle" fill="var(--text-muted)" font-size="13">调整 / 导入 / 标注</text>
+                <text x="108" y="192" text-anchor="middle" fill="var(--text-muted)" font-size="13">事件、轨迹、站姿</text>
+                <line x1="194" y1="165" x2="221" y2="165" stroke="var(--border)" stroke-width="2"/>
+                <polygon points="220,160 230,165 220,170" fill="var(--text-muted)"/>
+
+                <!-- Matching -->
+                <rect x="232" y="118" width="290" height="96" rx="10" fill="var(--bg-surface)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="377" y="146" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Pose / Trajectory / Event Matching</text>
+                <text x="377" y="168" text-anchor="middle" fill="var(--text-muted)" font-size="13">遍历全部候选帧，取总代价最小</text>
+                <text x="377" y="190" text-anchor="middle" fill="var(--text-muted)" font-size="13">持续寻找当前最合适的数据</text>
+
+                <line x1="522" y1="166" x2="552" y2="166" stroke="var(--border)" stroke-width="2"/>
+                <polygon points="551,161 561,166 551,171" fill="var(--text-muted)"/>
+
+                <!-- Raw Animation -->
+                <rect x="563" y="128" width="150" height="76" rx="10" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="638" y="156" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">选中的原始动画</text>
+                <text x="638" y="178" text-anchor="middle" fill="var(--text-muted)" font-size="13">位移 / 旋转 / 事件</text>
+
+                <line x1="713" y1="166" x2="740" y2="166" stroke="var(--border)" stroke-width="2"/>
+                <polygon points="739,161 749,166 739,171" fill="var(--text-muted)"/>
+
+                <!-- Warping -->
+                <rect x="751" y="112" width="190" height="108" rx="10" fill="var(--callout-tip-bg)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="846" y="140" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Procedural Warping</text>
+                <text x="846" y="162" text-anchor="middle" fill="var(--text-muted)" font-size="13">朝向修正 / 时间缩放</text>
+                <text x="846" y="182" text-anchor="middle" fill="var(--text-muted)" font-size="13">脚锁 / 坡面 / 脊柱</text>
+                <text x="846" y="202" text-anchor="middle" fill="var(--text-muted)" font-size="13">最后再做 IK 补偿</text>
+
+                <!-- output -->
+                <line x1="846" y1="220" x2="846" y2="246" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="841,245 846,255 851,245" fill="var(--callout-tip-bar)"/>
+                <text x="846" y="278" text-anchor="middle" fill="var(--text-strong)" font-size="13">精确匹配 gameplay 与场景的最终姿态</text>
+
+                <!-- top-left note -->
+                <text x="26" y="42" fill="var(--text-muted)" font-size="13">离线</text>
+                <text x="26" y="62" fill="var(--text-muted)" font-size="13">预处理</text>
+                <line x1="92" y1="48" x2="205" y2="48" stroke="var(--border-soft)" stroke-width="1" stroke-dasharray="5 5"/>
+            </svg>
+            <figcaption>Clavet 的工程全景：匹配只负责“选片段”，Procedural Warping 负责“把片段掰到场景与玩法需要的精确位置”</figcaption>
+        </figure>
+
+        <p>一个很有意思的附带结果是：因为动画阶段被压缩成“匹配 + 程序化修正”，玩法逻辑可以简化成<strong>定时状态机</strong>（timed state machine）。Clavet 说，你甚至可以在没有动画的情况下先玩这个游戏，只靠调试显示验证逻辑——动画不再承载状态转移的复杂度。</p>
+
+        <h2>事件系统：让动画片段和玩法目标互相提要求</h2>
+
+        <p>动作游戏不能只考虑“移动轨迹”，还要考虑“什么时候发生什么”。Clavet 的做法是把动画事件作为匹配的一部分，分为三步：</p>
+
+        <ol>
+            <li><strong>动捕标注</strong>：在 move 中最有意义的时刻打标记。具体哪一刻由团队约定，例如脚落地、剑挥出、受击发生。事件带有类型和约束，比如事件类型 <code>HitReceived</code>、方向结果 <code>Direction = Right</code>、对手姿态 <code>OpponentBodyStance = Left</code>。</li>
+            <li><strong>片段提出请求</strong>：一段动画可以声明“我希望在开始后 0.8 秒触发这个事件”。这就是 clip event request，相当于动画向玩法要一个正好在 0.8 秒后发生的事件。</li>
+            <li><strong>匹配时对齐约束</strong>：玩法目标的 <code>Goal</code> 里带着当前事件约束，匹配算法在选择候选帧时同时检查事件类型和约束，找到能在正确时间触发正确事件的那一帧。</li>
+        </ol>
+
+        <p>这样，玩法不需要知道具体会播放哪段动画；它只说“我现在要格挡右侧、对手左脚在前”，动画系统去找数据里满足该事件约束的片段。事件因此既是玩法触发点，也是匹配代价的一部分。</p>
+
+        <h2>轨迹模拟：真实模拟点 + 可预测的未来</h2>
+
+        <p>如果目标轨迹是沿着动画的位移走，还是沿着玩法模拟走？Clavet 的答案是：<strong>由代码决定真正的 simulation point</strong>，然后选择那些“跟随模拟”的动画，并采用 <strong>displacement from animation</strong>。具体有几层：</p>
+
+        <ul>
+            <li><strong>速度用 spring-damper</strong>：模拟点的速度不是硬切换，而是一个弹簧阻尼系统追向目标速度，保证运动和输入都是可预测、舒服的。</li>
+            <li><strong>实体到模拟点的钳制（entity-to-simulation clamping）</strong>：如果动画位移把角色带得离玩法模拟点太远，就把实体拉回来。演讲里给的数量级是大约 <strong>15 cm</strong>。不加钳制时角色会逐渐偏离碰撞/交互的权威位置；加了之后既保留动画细节，又不会失控。</li>
+            <li><strong>用真实模拟代码预测未来轨迹</strong>：不是把当前速度线性外推，而是直接拿游戏物理/碰撞系统往前跑一段。这样预测轨迹遇到墙、台阶边缘会被挡住，角色不会匹配到一个“希望自己穿墙”的动画。</li>
+            <li><strong>3D 轨迹匹配</strong>：预测在三维空间进行，因此坡度变化也包含在轨迹里；Clavet 后面在坡面部分说，slope 动画是由 3D trajectory matching 自动选出来的，不需要另做状态机。</li>
+        </ul>
+
+        <div class="callout callout-warning">
+            <strong>为什么必须这样</strong>：如果轨迹预测不考虑场景碰撞，匹配器会选一个未来位置在墙后的片段，程序化修正再把角色硬拉回来，结果就是贴墙抖动。让预测使用真实模拟，等于提前把“不可能到达的未来”排除掉。
+        </div>
+
+        <h2>程序化修补：匹配之后的最后 10%</h2>
+
+        <p>Clavet 把这一组技术称为 <strong>Procedural Touchups</strong>，它们不改变“选哪段动画”，但决定成片质量。按演讲顺序有六类：</p>
+
+        <h3>1. 朝向修正（Orientation corrections）</h3>
+        <p>通常让动画决定旋转，但会按时间逐步旋转校正，使角色匹配未来期望位置或未来期望朝向。当“未来朝向”比“未来位置”更重要时（比如瞄准、交互朝向），就直接旋转实体去匹配朝向，而不是硬把位置拉过去。关键是<strong>随时间平滑校正</strong>，避免一帧内掰正。</p>
+
+        <h3>2. 时间缩放（Timescale）</h3>
+        <p>如果玩法要求角色以两倍速度移动，可以直接把动画播放速度调快，调节依据是预测误差比例。但 Clavet 提醒：极端时间缩放会让步频和姿态失真，“just sliding often gives better results”——有时宁可允许一点脚部滑动，也不要把动作放得太快或太慢。时间缩放和滑步之间需要取舍。</p>
+
+        <h3>3. 滑步防止（Sliding Prevention）</h3>
+        <p>当动画被频繁混合、或者要追赶 gameplay 速度时，支撑脚很容易在地上滑。Clavet 的做法是：如果某只脚在主播放动画里“没怎么移动”，就把脚尖锁住（lock the toe），让脚在世界空间保持不动，直到它确实开始迈步。这是典型的“只修正动画缺失部分”的思路。</p>
+
+        <h3>4. 坡面变形（Slope Warping）</h3>
+        <p>坡面是 3D 轨迹匹配自动选动作，但选出来的片段仍然可能和实际地形不完全吻合。处理方式是：</p>
+        <ul>
+            <li>对目标地面做平滑，注意“ground smoothing”的取舍；</li>
+            <li>把 hips 平滑地往下拉，让脚贴到地形；</li>
+            <li>Clavet 的原则是 <em>“Prefer smoothness over absolute penetration prevention”</em>：宁可有一点点穿地，也不要让髋部高度突变导致动作抖；</li>
+            <li><em>“Don't break the pose: never hyper-extend the knee.”</em> 变形时绝不能把膝盖拉成反关节；</li>
+            <li>IK 只补偿动画里缺失的部分，不是拿 IK 去重新解算整条腿。</li>
+        </ul>
+
+        <h3>5. 脊柱俯仰弯曲（Spine Pitch Bending）</h3>
+        <p>在坡面或不同高度的交互中，只靠腿和髋还不够，上半身会变成一块僵硬平板。Clavet 让脊柱按俯仰方向弯曲，使<strong>整个上半身保持同步</strong>：头、胸、手臂和武器一起倾斜，而不是只有腰部折一下。他同时明确说，Sword IK 的方案“Not general enough”，不够通用，所以选择脊柱程序化弯曲。</p>
+
+        <h3>6. 全部叠加</h3>
+        <p>演讲最后把朝向、时间、脚锁、坡面、脊柱等全部打开做了一段“All together now”的演示，说明这些修补层可以叠加，而且叠加后仍然保持动作连贯。</p>
+
+        <h2>未来工作与结论</h2>
+
+        <p>Clavet 的 future work 很简洁：<strong>Match more stuff</strong>——不只是姿态和轨迹，还可以匹配表面（Surfaces）、交互伙伴（Interaction Partners）。这正好在 Learned Motion Matching 论文里被实现了一部分：地形特征匹配、椅子、双角色交互、狗/熊等场景。</p>
+
+        <div class="definition">
+            <h4>Clavet 的结论</h4>
+            <p>Motion Matching 是一个简单的想法，但它提供了推理<strong>移动描述与控制</strong>的新框架：</p>
+            <p><strong>DATA → MATCHING ← GOAL</strong></p>
+            <p>三个优势：<strong>High quality</strong>（原始动捕质量）、<strong>Controllable responsiveness</strong>（可调响应性）、<strong>Minimal manual work</strong>（最少的手工过渡）。最后的“shower thought”是：让动画师只标注动捕里“什么输入应该触发这个动作”，其余全部自动生成。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>Motion Matching 的生产流水线是：动捕标注 → Gameplay 发出目标轨迹和事件约束 → 匹配 → Procedural Warping 精确对齐 gameplay 与场景。</li>
+            <li>事件系统让片段可以“请求”在某个精确时间触发某类事件（如受击方向、对手站姿），玩法不需要知道播放哪段动画。</li>
+            <li>轨迹模拟由代码控制 simulation point，用 spring-damper 平滑速度，用约 15 cm 的实体钳制防止动画跑偏；未来轨迹用真实模拟预测，因此会受墙和台阶影响。</li>
+            <li>程序化修补包括朝向修正、时间缩放、脚尖锁定、坡面变形（宁滑不穿、绝不反关节）、脊柱俯仰，原则是“IK 只补动画缺失的部分”。</li>
+            <li>Clavet 的三个卖点是高质量、可控响应、极少手工工作；后续 Learned Motion Matching 的地形/椅子/交互场景可以看作“Match more stuff”的延续。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>对应原文</strong>：Clavet GDC 2016 幻灯片后半部分——从《Workflow / Pipeline》到《Conclusion》；重点页包括《Events》《Trajectory Simulation》《Orientation Corrections》《Sliding Prevention》《Slope Warping》《Spine Pitch Bending》。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="03-clavet-algorithm.html">← 上一章：Clavet 原版 Motion Matching：每帧暴力搜索</a>
+            <a href="05-learned-foundations.html">下一章：Learned Motion Matching 的基础：Basic MM 形式化与瓶颈 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

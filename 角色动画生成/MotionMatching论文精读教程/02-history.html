@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>前史：从状态机爆炸到运动图与运动场 - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="01-overview.html">← 上一章</a>
+        <a href="03-clavet-algorithm.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>前史：从状态机爆炸到运动图与运动场</h1>
+
+        <p class="intro">Clavet 没有一上来就抛算法。他先花了近一半篇幅吐槽“把动画塞进状态机”的痛苦，再依次走到 Motion Graphs、Motion Fields，最后才说：我们干脆借一个更简单的想法——每帧都能跳到任意帧。理解这条被逼出来的路，才知道 Motion Matching 的每个设计在解决什么。</p>
+
+        <h2>从 PlayAnim 到状态机</h2>
+
+        <p>最早的动作系统只有“播放一个片段”：</p>
+
+<pre><code class="language-csharp">PlayAnim(RunAnimation);
+</code></pre>
+
+        <p>很快你需要根据输入切换片段，于是手写条件分支：</p>
+
+<pre><code class="language-csharp">// start
+if (!walking &amp;&amp; wantToWalk)
+{
+    PlayAnim(StartAnim);
+    walking = true;
+}
+
+// walk loop
+if (IsPlaying(StartAnim) &amp;&amp; IsAtEndOfAnim())
+{
+    PlayAnim(WalkLoopAnim);
+}
+
+// stop
+if (walking &amp;&amp; !wantToWalk)
+{
+    PlayAnim(StopAnim);
+    walking = false;
+}
+</code></pre>
+
+        <p>片段一多，条件分支就变成有限状态机：Idle、Walk、Run 之间各有带条件的转移边。逻辑上没问题，问题是它的规模会爆炸。Clavet 连续展示了几张状态机截图：从三四个节点的 Idle/Walk/Run，膨胀到上百个节点、上千条转移边，最后是一张几乎看不清连线的《For Honor》动画状态机。</p>
+
+        <div class="callout callout-warning">
+            <strong>他的第一问</strong>：给一个片段序列 <code>Start-Strafe90-TurnOnSpot45-Stop</code>，你准备把它放进状态机的哪个位置？每增加一种转向角度、起点姿态、停止方式，都要手工补过渡边。这不是调几根参数的问题，而是组合爆炸。
+        </div>
+
+        <h2>Blend Tree 与参数化混合</h2>
+
+        <p>对循环类动作，业界接着用 Blend Tree 和参数化混合来压缩状态。例如把移动拆成三个连续维度：速度 <code>speed</code>、侧移角 <code>strafeAngle</code>、坡度 <code>slope</code>，让运行时按目标特征算出一组混合权重：</p>
+
+<pre><code class="language-csharp">AnimQuery query;
+
+// let's strafe up a slope
+query.AddDesiredFeature("speed", 3.0f);
+query.AddDesiredFeature("slope", 35.0f);
+query.AddDesiredFeature("strafeAngle", 90.0f);
+
+Array&lt;float&gt; blendFactors = ComputeBlendFactors(query);
+SetBlendFactors(blendFactors);
+</code></pre>
+
+        <p>它确实能覆盖“沿作者预设维度变化”的情况，但局限也很明显：</p>
+        <ul>
+            <li>每个 Blend Tree 仍然要手工搭建，维度之间怎么插值、哪些样本参与混合都是人定的；</li>
+            <li>只适用于连续参数空间；像“边跑边急停后转向再起身”这种离散组合，依然要额外的状态和过渡；</li>
+            <li>玩家输入越灵活，需要的片段和过渡越多。</li>
+        </ul>
+
+        <p>Clavet 在这里没有完全否定状态机和 Blend Tree——它们在《For Honor》里仍然用于攻击、受击等逻辑动作；他真正想替换的是<strong>移动系统</strong>里那些数量爆炸的过渡。</p>
+
+        <h2>Motion Graphs：把动画变成图上的路径</h2>
+
+        <p>Clavet 的第二问是：“有没有办法统一处理循环和过渡？” 屏幕上出现了 Kovar、Gleicher、Pighin 2002 年的论文 <em>Motion Graphs</em>。它的想法是：</p>
+
+        <ol>
+            <li>把一堆没有结构化的动画片段当作候选节点；</li>
+            <li>预处理，算出哪些帧之间可以互相跳转（相似姿态、连续运动）；</li>
+            <li>运行时在这张图上找一条路径，把路径上的帧串起来就是动画。</li>
+        </ol>
+
+        <p>思路很漂亮，但工程上有两个硬伤：第一，预处理构图很难自动做得好；第二，要让控制舒服，图的出度和候选密度必须很高——“For comfortable control, we need a dense graph”。于是 Clavet 又贴了一页 GDC 2013 的演讲：Michael Büttner 的 <em>Reinforcement Learning based Character Locomotion in Hitman: Absolution</em>，说明业界当时在尝试用强化学习或图搜索来缓解选择下一段动画的问题。</p>
+
+        <h2>Motion Fields：把图换成场</h2>
+
+        <p>接着他介绍了 2010 年 Lee 等人的 <em>Motion Fields for Interactive Character Animation</em>。这篇工作的出发点是：</p>
+
+        <ul>
+            <li>把动作样本组织成一个高维的“运动场”而不是显式的图；</li>
+            <li>运行时角色可以顺着场流动，自由响应玩家指令，理论上比稀疏图更平滑、更连贯。</li>
+        </ul>
+
+        <p>但它的数学门槛很高，Clavet 的原话是“the equations are scary…”。他并不打算复现整套动力学场，而是只借它最核心的一句直觉：</p>
+
+        <div class="definition">
+            <h4>被 Motion Matching 借走的那句话</h4>
+            <p><strong>We can jump to any other frame whenever we want.</strong>（我们可以在任意时刻跳到任意其他帧。）</p>
+        </div>
+
+        <p>有了这句话，问题就变成第四问：<strong>怎么选“正确”的跳跃时机？</strong>以停止动画为例：应该看姿态匹配吗？速度匹配吗？还是要求最终精确停在某个位置？Clavet 的答案是——全都要，用一个代价函数加起来。接下来就是：</p>
+
+        <table>
+            <thead>
+                <tr><th>阶段</th><th>代表方法</th><th>如何产生动作</th><th>核心痛点</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>片段播放</td><td><code>PlayAnim</code></td><td>直接播一个 clip</td><td>没有切换逻辑</td></tr>
+                <tr><td>状态机</td><td>Animation State Machine</td><td>手写状态与条件转移</td><td>片段/转移组合爆炸</td></tr>
+                <tr><td>混合树</td><td>Blend Tree / Parametric Blend</td><td>在几个连续参数上插值</td><td>只覆盖预设维度，仍要手工搭树</td></tr>
+                <tr><td>运动图</td><td>Motion Graphs</td><td>预处理建图，运行时走路径</td><td>构图复杂；控制需要稠密图</td></tr>
+                <tr><td>运动场</td><td>Motion Fields</td><td>高维向量场中流动</td><td>数学复杂、实现门槛高</td></tr>
+                <tr><td>运动匹配</td><td>Motion Matching</td><td>每帧在全部数据里找代价最低的帧并跳转</td><td>暴力搜索开销；内存随数据线性增长</td></tr>
+            </tbody>
+        </table>
+
+        <p>这条演化路线可以用一张图串起来：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart LR
+    A["PlayAnim：播放单个片段"] --> B["状态机：节点爆炸"]
+    B --> C["Blend Tree / 参数化混合：只能沿预设维度"]
+    C --> D["Motion Graphs：图上的路径"]
+    D --> E["Motion Fields：高维向量场"]
+    E --> F["Motion Matching：每帧暴力找最佳帧"]
+    F --> G["Learned Motion Matching：用网络替代数据库"]
+</pre>
+            <figcaption>技术进步不是单纯“更复杂”，而是一路在减少手工结构：从手连状态/混合树，到让数据自己决定下一帧</figcaption>
+        </figure>
+
+        <h2>为什么“暴力搜索”在这个问题里成立</h2>
+
+        <p>到这里 Clavet 终于给出 Motion Matching 的算法，只有三句话：</p>
+
+        <div class="steps">
+            <div class="step">
+                <div class="step-number">1</div>
+                <div class="step-content">
+                    <strong>Every frame, look at all mocap and jump at the best place.</strong> 每一帧遍历所有动捕帧，找一个最佳落点跳过去。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">2</div>
+                <div class="step-content">
+                    <strong>Every candidate jumping point has a cost.</strong> 每个候选帧都有一个代价。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">3</div>
+                <div class="step-content">
+                    <strong>If the candidate matches the current situation and the piece of motion that follows brings us where we want, then the cost is zero.</strong> 代价由两部分组成：候选帧与当前处境有多匹配，以及从候选帧往后播放会把你带到哪里。
+                </div>
+            </div>
+        </div>
+
+        <div class="callout callout-info">
+            <strong>为什么这能成立？</strong> 因为游戏动画本来就是在已有动捕中做选择。传统方法把“选择”压缩成手工状态机和混合权重；Motion Matching 把“选择”还给了数据本身：只要代价函数设计得对，遍历所有帧反而比手写转移更简单、更灵活。Clavet 的现场演示甚至关掉混合、允许每秒切换多次，角色仍然能跑动——虽然看起来“非常疲惫”，但说明这个朴素循环已经能工作。
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>状态机和 Blend Tree 的本质是“人预先写死候选和转移”，动作越多越难维护。</li>
+            <li>Motion Graphs 把片段变成图上的路径，但需要稠密图，构图和运行时都不轻松；Motion Fields 用高维场替代图，理论优雅但实现复杂。</li>
+            <li>Motion Matching 借用“任意帧都能跳”的直觉，把问题化为每帧对所有候选帧打分。</li>
+            <li>代价函数 = 当前处境匹配 + 后续运动是否把角色带向目标；这是后面所有工程细节的出发点。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>对应原文</strong>：Clavet GDC 2016 幻灯片前半部分——从《This Talk》到《Introducing Motion Matching》之前；Holden 2020 论文 Section 2.1–2.2 也有一份简短的学术版本相关工作综述。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="01-overview.html">← 上一章：导读：Motion Matching 是什么，两份材料怎么读</a>
+            <a href="03-clavet-algorithm.html">下一章：Clavet 原版 Motion Matching：每帧暴力搜索 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>03 · 数据与相位标注、地形拟合 - PFNN 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-网络结构与相位函数.html">← 上一章</a>
+        <a href="04-输入输出与归一化.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>数据与相位标注、地形拟合</h1>
+
+        <p class="intro">
+            论文 §4 是很多二手总结会略过的部分，但它决定了 PFNN 能不能在真实场景中工作。
+            这一章分两块：§4.1 讲动捕数据、半自动相位标注、步态标签与镜像；§4.2 讲论文的第二项贡献——用真实地形 patch 拟合每个运动周期。
+        </p>
+
+        <h2>3.1 动捕数据与控制参数</h2>
+
+        <p>
+            论文使用的原始动捕数据约 <strong>1 小时、60 fps、1.5 GB</strong>，骨架包含 <strong>30 个旋转关节加 1 个根节点</strong>（共 31 个关节）。
+            数据在预处理阶段被整理成四类信息：相位、步态标签、轨迹与地形高度。下面逐项说明。
+        </p>
+
+        <h3>相位：从脚跟/脚尖速度到人工修正</h3>
+
+        <p>
+            相位不是网络学出来的，而是从接触事件里标出来的。论文 §4.1 的流程是：
+        </p>
+
+        <ol>
+            <li>计算脚跟与脚尖关节的速度幅度，用阈值判断“接触帧”。阈值思路来自 Lee et al. 2002：速度低于阈值时认为脚在地面上。</li>
+            <li>自动检测后，由人检查并手动修正接触帧；这一步不能省，因为跳跃、蹲姿、拖步等动作的速度曲线并不总是干净。</li>
+            <li>规定右脚接触帧相位为 <code>0</code>，下一次左脚接触帧为 <code>π</code>，再下一次右脚接触帧为 <code>2π</code>；中间帧线性插值。</li>
+            <li>站立不动时没有新的接触事件，论文用一个约 <strong>0.25 秒</strong>的最小周期让相位继续循环，避免“静止时相位冻结、无法决定先迈哪只脚”。</li>
+        </ol>
+
+        <p>
+            这一步结束后，每个训练帧都带有一个标量相位。代码仓库里相位归一化为 <code>φ ∈ [0, 1)</code>，
+            对应论文的 <code>p = 2πφ</code>。相位最终写到 <code>Input.txt</code> 的最后一列，训练时作为 <code>Θ(p; β)</code> 的自变量；
+            训练完成后，运行时不再读取这列标注，而是由网络输出的相位增量推进。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>为什么一定是右脚 0、左脚 π？</strong>这只是一种约定，不是数学要求。只要整个数据集使用同一套左右脚编号，
+                相位就能把“左脚在前”和“右脚在前”分到同一周期的不同区段。换一套约定（例如左脚 0、右脚 π）也可以，
+                但训练数据与运行时推进的相位值必须一致，否则网络会用到错位的控制点权重。</p>
+        </div>
+
+        <h3>步态标签、镜像与轨迹</h3>
+
+        <ul>
+            <li><strong>步态标签</strong>：每个采样点带 5 维二进制标签，表示站立、行走、慢跑、跳跃、蹲下（蹲下同时编码天花板高度信息）。
+                这 5 维会作为输入的一部分，让网络知道当前处于哪种运动语义。</li>
+            <li><strong>镜像数据</strong>：把动作左右镜像，同时交换相位中的左右脚编号，使训练集翻倍。
+                镜像不是简单复制，它为相位周期提供了左右对称的另一半样本，让 <code>Θ</code> 在四个控制点之间更均衡地分配样本。</li>
+            <li><strong>轨迹</strong>：输入包含过去约 1.0 秒、未来约 0.9 秒的轨迹，每 10 帧采一个点，共 <code>t = 12</code> 个采样；
+                每个采样包含二维位置与二维方向。轨迹投影到地形上，再取中心与左右各 25 cm 三个点的高度。
+                未来轨迹不是直接来自动捕原始未来，而是按控制信号与网络预测混合生成（见第 5 章）。</li>
+        </ul>
+
+        <h2>3.2 地形拟合：让地形输入进入训练分布</h2>
+
+        <p>
+            如果只用平地训练，网络学到的只是“脚底高度等于地面高度”；
+            运行时一旦遇到斜坡、台阶、石块，地形高度输入就落在训练分布之外，角色会出现悬空、穿地或抬腿过高。
+            论文 §4.2 的解决办法是从真实游戏场景的地形库里，为每个运动周期挑选最匹配的地形，再把脚部接触点拟合上去。
+        </p>
+
+        <h3>地形库</h3>
+
+        <p>
+            论文从 Source Engine 场景的高度图中垂直打射线，生成 <strong>1 px/in</strong> 的高度图；
+            然后随机裁出约 <strong>20,000 块 3 m × 3 m 的 patch</strong>，作为候选地形库。
+            每个 patch 都是真实场景里可能出现的一块地面，而不是用平滑函数合成的规则曲面。
+        </p>
+
+        <h3>拟合误差与选择</h3>
+
+        <p>
+            对每一段 locomotion cycle，论文计算它与每个候选 patch 的拟合误差：
+        </p>
+
+        <div class="formula">
+            <span class="eq-no">(6)</span>
+            E<sub>fit</sub> = E<sub>down</sub> + E<sub>up</sub> + E<sub>over</sub>
+        </div>
+
+        <ul>
+            <li><code>E<sub>down</sub></code>：让接触帧的脚贴在地面上，不允许悬空。</li>
+            <li><code>E<sub>up</sub></code>：让非接触帧的脚不穿过地面。</li>
+            <li><code>E<sub>over</sub></code>：只在跳跃时激活，要求地面低于脚约 <strong>30 cm</strong>，从而让跳得高的动作匹配到有更大障碍的地形。</li>
+        </ul>
+
+        <p>
+            对每段运动周期，论文取 <code>E<sub>fit</sub></code> 最小的 <strong>10 块</strong> patch；
+            再用二维径向基函数（RBF，线性核）对高度图做微调，把接触帧的脚底残差抹平。
+            整个地形库的处理在 Intel i7-6700 单线程上约需 <strong>3 小时</strong>。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["原始动捕：约 1 h、60 fps、1.5 GB"] --> B["接触检测 + 人工修正<br/>右脚 0 → 左脚 π → 右脚 2π"]
+    A --> C["步态标签 5 维<br/>站 / 走 / 慢跑 / 跳 / 蹲"]
+    A --> D["轨迹采样 t = 12<br/>过去 1.0 s、未来 0.9 s"]
+    E["真实场景高度图<br/>约 20,000 块 3 m × 3 m patch"] --> F["按 E_fit 选误差最小的 10 块"]
+    B --> G["地形拟合与 RBF 微调"]
+    F --> G
+    G --> H["扩增后的训练样本<br/>约 400 万个数据点"]
+    C --> H
+    D --> H
+            </div>
+            <figcaption>论文 §4 的数据流：动捕提供动作与相位，真实高度图库提供地形，二者通过地形拟合合成带地形高度的训练样本。</figcaption>
+        </figure>
+
+        <h3>为什么不能只用“把脚拉平”的简单地形</h3>
+
+        <p>
+            论文 Fig.13 给了一个很直观的对照：如果从平地出发，只把接触帧的脚往下拉平，生成的地形会过于平滑；
+            网络在这种平滑地形上训练后，到了运行时会过拟合这种平滑性，遇到真实的大石块或台阶就产生奇怪动作。
+            使用真实场景 patch 库并经过 <code>E_fit</code> 选择，地形高度分布更接近实际游戏场景，泛化明显更好。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>常见误区：</strong>把 §4.2 当成“数据增强的小技巧”。实际上它直接影响运行时地形高度输入 <code>th</code> 的分布：
+                没有地形拟合，网络看到的输入高度永远是平地或人工平滑地形；一旦部署到崎岖场景，<code>th</code> 落在训练分布之外，
+                再好的网络结构也救不回来。</p>
+        </div>
+
+        <h2>3.3 数据规模与训练样本</h2>
+
+        <p>
+            论文报告经地形拟合与增强后约有 <strong>400 万个数据点</strong>。这个数字来自三部分叠加：
+            原始 1 小时 60 fps 动捕（约 21.6 万帧）、每个运动周期匹配的地形变体、以及左右镜像数据。
+            训练时这些数据点被打散，每个点包含第 4 章要讲的约 330 维输入、约 335 维输出，以及一列相位。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>项目</th>
+                    <th>论文数值</th>
+                    <th>备注</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>原始动捕</td><td>约 1 小时，60 fps，1.5 GB</td><td>30 个旋转关节 + 1 个根</td></tr>
+                <tr><td>地形 patch 库</td><td>约 20,000 块 3 m × 3 m</td><td>Source Engine 高度图，1 px/in</td></tr>
+                <tr><td>每周期匹配地形</td><td>误差最小的 10 块</td><td>按 <code>E_fit</code> 排序</td></tr>
+                <tr><td>地形处理耗时</td><td>约 3 小时</td><td>Intel i7-6700 单线程</td></tr>
+                <tr><td>增强后训练样本</td><td>约 400 万个数据点</td><td>含地形变体与镜像</td></tr>
+                <tr><td>站立段最小相位周期</td><td>约 0.25 秒</td><td>让静止时相位继续循环</td></tr>
+            </tbody>
+        </table>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>原始动捕约 1 小时、60 fps、1.5 GB，骨架为 30 个旋转关节加 1 个根节点。</li>
+            <li>相位由脚跟/脚尖速度阈值自动找接触帧，再人工修正；右脚接触为 0、左脚为 π、下一次右脚为 2π，中间插值；站立段用约 0.25 s 最小周期继续循环。</li>
+            <li>训练数据还包含 5 维步态二进制标签（站、走、慢跑、跳、蹲）、过去 1.0 s 与未来 0.9 s 每 10 帧采样的轨迹，以及左右镜像副本。</li>
+            <li>地形拟合是论文第二项贡献：从约 20,000 块 3 m × 3 m 真实地形 patch 中按 <code>E_fit = E_down + E_up + E_over</code> 选误差最小的 10 块，再用线性核二维 RBF 微调；处理约 3 小时。</li>
+            <li>简单拉平脚底会得到过于平滑的地形，导致运行时泛化差；真实 patch 库让地形高度输入接近实际游戏场景。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>数据准备好之后，它们如何被拼成网络输入 <code>x</code> 与输出 <code>y</code>？为什么相位不在 <code>x</code> 里？训练代码又为什么先抽出最后一列再归一化？</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="02-网络结构与相位函数.html">← 上一章：网络结构与相位函数</a>
+            <a href="04-输入输出与归一化.html">下一章：输入输出与归一化 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

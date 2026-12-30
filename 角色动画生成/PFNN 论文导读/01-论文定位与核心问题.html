@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>01 · 论文定位与核心问题 - PFNN 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-网络结构与相位函数.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>论文定位与核心问题</h1>
+
+        <p class="intro">
+            PFNN 是 SIGGRAPH 2017 的论文，作者 Daniel Holden、Taku Komura、Jun Saito。
+            它的目标不是训练一个更大的网络，而是解决角色控制里的一个结构性矛盾：
+            <strong>同一个控制输入，在动作数据里往往对应多个都正确的姿态</strong>。
+            本章先把这个“一对多”问题说清楚，再看论文的两项贡献，以及它在角色动画研究脉络中的位置。
+        </p>
+
+        <h2>1.1 实时角色控制需要什么</h2>
+
+        <p>
+            论文开头给出的场景很具体：在一个交互式游戏或实时场景里，玩家用摇杆控制角色移动，
+            系统要根据当前按键和角色上一帧状态，逐帧生成下一帧姿态。这类系统通常同时受四个约束：
+        </p>
+
+        <ul>
+            <li><strong>动作要自然</strong>：不能出现脚底打滑、双腿交叉、根节点漂浮、膝关节反向弯曲等明显伪影。</li>
+            <li><strong>要能跟随控制</strong>：玩家改变方向和速度时，角色要在合理延迟内响应。</li>
+            <li><strong>要能处理复杂环境</strong>：崎岖地面、低矮天花板、障碍物、窄梁等不是训练集里的简单平地。</li>
+            <li><strong>要实时</strong>：每一帧的推理时间必须控制在毫秒级，内存也要能装进当时的主机或游戏设备。</li>
+        </ul>
+
+        <p>
+            论文用约 1 小时、60 fps 的动捕数据训练；在 2017 年的硬件上（论文实验用 GTX 660 训练、Intel i7-6700 单线程测推理），
+            同时满足上面四条并不容易。循环网络（RNN）会在长序列上累积误差，基于高斯过程（GP）的方法推理太慢，
+            逐帧检索的运动匹配（motion matching）则受数据库规模和搜索代价限制。
+        </p>
+
+        <h2>1.2 一对多歧义：为什么普通 MLP 会“漂浮”</h2>
+
+        <p>
+            先看一个最小例子。玩家把摇杆推到“正前方 2 m/s，不转向”。在动捕数据中，这个输入出现过几千次：
+            一部分帧角色左脚在前，另一部分帧右脚在前。两种姿态都能继续往前走，都是合法答案。
+        </p>
+
+        <p>
+            如果直接把控制信号 <code>x</code> 喂给普通 MLP，用均方误差训练它预测下一帧姿态，
+            网络会学到条件均值 <code>E[y | x]</code>。两组合法姿态关于中立位对称时，条件均值恰好落在中间：
+            两只脚都悬在对方前面半步的位置。视觉上就是“腿在交叉、脚底既不贴地也不腾空”。
+        </p>
+
+        <p>
+            这不是训练不充分。把网络加宽、加层、换优化器、加长训练时间，都不会让条件均值消失；
+            它只是把同一个平均值拟合得更稳定。要消除歧义，必须给网络补充一个能区分两个分支的信息，
+            或者改变模型结构，让它在不同条件下表达不同的映射。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["控制输入 x：正前方 2 m/s"] --> B["数据中两个合法姿态<br/>左脚在前 / 右脚在前"]
+    B --> C["均方误差回归<br/>学到条件均值 E[y|x]"]
+    C --> D["两脚之间的中间姿态<br/>表现为漂浮、交叉、滑步"]
+    E["补充相位 p<br/>周期中的当前位置"] --> F["相位函数生成网络权重<br/>α = Θ(p; β)"]
+    F --> G["不同相位用不同权重<br/>两个分支不再互相平均"]
+            </div>
+            <figcaption>PFNN 的逻辑起点：一对多歧义无法靠“更大的 MLP”解决；相位被用来区分同一控制信号下的不同周期位置。</figcaption>
+        </figure>
+
+        <div class="callout callout-warning">
+            <p><strong>怎么区分“缺容量”和“歧义”？</strong> 如果输出在两个合法姿态之间高频抖动，通常是容量或数据噪声；
+                如果输出<strong>稳定地</strong>停在中间姿态上，而且继续训练、加宽网络都没有改善，那就是一对多歧义，
+                不能靠调超参解决。</p>
+        </div>
+
+        <h2>1.3 相位：被忽视的潜变量</h2>
+
+        <p>
+            动作数据本身带有周期结构：走、跑、跳都在重复，重复就有周期，周期就有“当前处在哪个位置”的量。
+            论文把这个量称为相位 <code>p</code>，并把它归一化到 <code>[0, 2π)</code>。
+            它不增加新的自由度，只是把一个已经存在于数据里、但控制信号没有提供的潜变量显式地使用起来。
+        </p>
+
+        <p>
+            直觉上，如果告诉网络“现在处于步态周期的前脚落地阶段”，那么同样是 2 m/s 的前进，
+            网络就不必在两个脚序之间平均。问题变成：<strong>怎样把相位交给网络，才能让网络真的使用它？</strong>
+        </p>
+
+        <p>
+            最直接的做法是把相位当作一列输入拼到 <code>x</code> 后面。论文在 §8 做了对照：
+            在同样容量的 MLP 里加入相位输入后，网络对相位的敏感度
+            <code>‖δy/δp‖</code> 只有约 <code>0.001</code>；而用相位函数调制权重的 PFNN，同一指标约为 <code>0.05</code>，差约 50 倍。
+            论文把原因归结为两点：相位会被高维输入和 dropout 稀释，网络更容易学会忽略它。
+        </p>
+
+        <p>
+            PFNN 的选择是：<strong>不把相位拼进输入，而是让相位生成网络的权重</strong>。
+            网络仍是普通的三层 MLP，但它的权重 <code>α</code> 是相位的函数 <code>Θ(p; β)</code>；
+            相位每变一点，整个网络的权重都随之平滑变化。这样，相位不再是一个“可选输入”，而成为模型结构中不可绕过的一部分。
+        </p>
+
+        <h2>1.4 论文的两项贡献</h2>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>贡献</th>
+                    <th>内容</th>
+                    <th>对应论文章节</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>PFNN 网络结构</strong></td>
+                    <td>用四个控制点的循环三次 Catmull-Rom 样条生成 MLP 的全部权重；相位是权重函数的参数，不是输入通道。结构简单、可微、可按相位连续变化。</td>
+                    <td>§5.1–§5.2</td>
+                </tr>
+                <tr>
+                    <td><strong>地形拟合流程</strong></td>
+                    <td>从游戏场景高度图库中为每个运动周期挑选最匹配的地形 patch，再用 RBF 微调，使脚在接触帧贴地，让地形高度输入在训练时具有真实分布。</td>
+                    <td>§4.2</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            第一项贡献经常被讨论，第二项却容易在二手总结里被一句话带过。实际上，论文 §4.2 专门用一节讲地形拟合，
+            因为运行时角色要上坡、跨石、跳障碍，如果训练时的地形输入只是简单平地，网络就无法泛化到这些情况。
+            第 3 章会展开这一点。
+        </p>
+
+        <h2>1.5 在角色动画研究脉络中的位置</h2>
+
+        <p>
+            PFNN 是 AI4Animation 系列的起点。理解它的位置，有助于明白后面几篇论文各自在补什么：
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>工作</th>
+                    <th>核心做法</th>
+                    <th>PFNN 的局限对应</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>PFNN（2017）</strong></td>
+                    <td>一个全局标量相位，四个控制点调制一套 MLP 权重</td>
+                    <td>—</td>
+                </tr>
+                <tr>
+                    <td><strong>MANN（2018）</strong></td>
+                    <td>门控网络根据相位与任务产生多个专家的混合权重，再用运动学 IK 处理场景交互</td>
+                    <td>单一网络难以表达多种动作技能和复杂场景交互</td>
+                </tr>
+                <tr>
+                    <td><strong>NSM（2019）</strong></td>
+                    <td>神经状态机 + 任务相位，处理目标导向交互与多阶段动作</td>
+                    <td>非周期动作与场景语义控制覆盖不足</td>
+                </tr>
+                <tr>
+                    <td><strong>Local Motion Phases（2020）</strong></td>
+                    <td>为脚、手、球等接触部位分别提取局部相位，门控混合专家</td>
+                    <td>一个全局相位假设全身按同一节拍运动</td>
+                </tr>
+                <tr>
+                    <td><strong>DeepPhase（2022）</strong></td>
+                    <td>周期自编码器从动作中学习多个周期通道，构造二维相位流形</td>
+                    <td>相位依赖人工/半自动标注，无法覆盖多周期与无接触动作</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <p><strong>读 PFNN 时要始终记住一个前提：</strong>PFNN 假设“一个运动族对应一个标量周期”。
+                它对行走、慢跑、跳跃、攀爬这类周期运动很有效；一旦场景里同时存在多种步态、多个接触部位或异步肢体，
+                就需要后面的 MANN、局部相位和 DeepPhase。第 7 章会详细讨论这个边界。</p>
+        </div>
+
+        <h2>1.6 论文结构速读</h2>
+
+        <p>
+            原文共 13 页。第一遍读可以先看 §1、§3 和 Fig.2，知道问题、系统三阶段与两条贡献；
+            第二遍读 §4–§6，把数据、相位函数、输入输出和运行时串起来；第三遍再读 §8 的对照实验与 §9 的讨论。
+            下表给出各节在整条论证链上的位置。
+        </p>
+
+        <table class="table-symbol">
+            <thead>
+                <tr>
+                    <th>论文章节</th>
+                    <th>回答的问题</th>
+                    <th>对应的教程章节</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>§1 Introduction</td><td>问题、两条贡献、系统要满足的实时约束</td><td>第 1 章</td></tr>
+                <tr><td>§2 Related Work</td><td>线性/核方法、自回归、优化/RL、乘法网络的位置</td><td>第 1、7 章</td></tr>
+                <tr><td>§3 System Overview</td><td>预处理 → 训练 → 运行时三阶段；<code>Φ</code> 与 <code>Θ</code> 的分工</td><td>第 2、5 章</td></tr>
+                <tr><td>§4.1 Motion Capture</td><td>动捕数据、相位标注、轨迹、步态、镜像</td><td>第 3 章</td></tr>
+                <tr><td>§4.2 Terrain Fitting</td><td>地形 patch 库与 <code>E_fit</code> 误差</td><td>第 3 章</td></tr>
+                <tr><td>§4.3 Input / Output</td><td>约 330 维输入、约 335 维输出及运行时角色</td><td>第 4 章</td></tr>
+                <tr><td>§5.1–§5.2 PFNN</td><td>三层 MLP、ELU、四控制点 Catmull-Rom</td><td>第 2 章</td></tr>
+                <tr><td>§5.3 Training</td><td>MSE + L1、dropout、优化器与训练时长</td><td>第 5 章</td></tr>
+                <tr><td>§6 Runtime</td><td>相位推进、轨迹混合、接触 IK、预计算</td><td>第 5 章</td></tr>
+                <tr><td>§7–§8 Results &amp; Evaluation</td><td>五类场景展示；与 NN / ERD / GP / PFGP 的量化对照</td><td>第 6 章</td></tr>
+                <tr><td>§9–§10 Discussion &amp; Conclusion</td><td>设计取舍、局限性、未来工作</td><td>第 7 章</td></tr>
+            </tbody>
+        </table>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>PFNN 解决的是角色控制中的一对多歧义：同一控制输入下存在多个合法姿态，普通 MLP 的 MSE 回归会输出条件均值，表现为漂浮与交叉。</li>
+            <li>动作本身具有周期结构，相位 <code>p</code> 表示当前处在周期中的位置；PFNN 不把相位拼进输入，而是用相位生成网络权重。</li>
+            <li>两项贡献：四控制点循环三次 Catmull-Rom 的 PFNN 结构，以及基于真实地形 patch 库的地形拟合流程。</li>
+            <li>PFNN 是后续 MANN、NSM、Local Motion Phases 与 DeepPhase 的共同起点；它的单一全局相位假设正是后续工作要突破的边界。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>拆开论文 §5.1–§5.2 的公式，看三层 MLP 如何被四个控制点的相位函数调制，以及公式与仓库代码怎样一一对应。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="02-网络结构与相位函数.html">下一章：网络结构与相位函数 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

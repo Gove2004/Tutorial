@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>课程总结 - PFNN 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">← 返回目录</a>
+        <a href="01-论文定位与核心问题.html">回到第一章</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>课程总结</h1>
+
+        <p class="intro">
+            把整篇论文压缩成一张地图、七张卡片和几组速查表。复习时先看知识地图与公式，再回忆每个模块解决什么问题；
+            卡住的地方点回对应章节，不必从头重读。
+        </p>
+
+        <h2>知识地图</h2>
+
+        <p>
+            七章的依赖关系：第 1 章明确一对多歧义；第 2 章给出相位函数网络；第 3 章准备数据与地形；第 4 章拼装输入输出；第 5 章讲训练与运行时；第 6 章用实验验证；第 7 章划清边界并给出复现路线。
+        </p>
+
+        <figure class="diagram">
+            <pre class="mermaid">
+flowchart TD
+    A["01 论文定位与核心问题"] --> B["02 网络结构与相位函数"]
+    B --> C["03 数据与相位标注、地形拟合"]
+    C --> D["04 输入输出与归一化"]
+    D --> E["05 训练与运行时"]
+    E --> F["06 实验与评估"]
+    F --> G["07 讨论、局限与复现路线"]
+            </pre>
+            <figcaption>章节递进：问题 → 相位函数与网络 → 数据与地形 → 输入输出 → 训练与运行时 → 实验对照 → 边界与复现。</figcaption>
+        </figure>
+
+        <h2>逐章要点</h2>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-论文定位与核心问题.html">01 · 论文定位与核心问题</a></h3>
+                <ul>
+                    <li>出处：ACM TOG 36(4), Article 42, SIGGRAPH 2017；作者 Daniel Holden、Taku Komura、Jun Saito；13 页。</li>
+                    <li>问题：同一控制输入对应多个合法姿态，普通 MLP 的 MSE 回归输出条件均值，表现为漂浮与双腿交叉；加宽网络无效。</li>
+                    <li>核心思路：用相位 <code>p</code> 表示周期位置，不把 <code>p</code> 拼进输入，而是让它生成网络权重。</li>
+                    <li>两项贡献：四控制点循环三次 Catmull-Rom 的 PFNN 结构；基于真实地形 patch 的地形拟合流程。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：一对多歧义不是容量不足；稳定停在中间姿态时，应先检查输入是否缺少区分分支的信息，而不是继续加宽网络。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-网络结构与相位函数.html">02 · 网络结构与相位函数</a></h3>
+                <ul>
+                    <li>网络：三层 MLP，两个隐层宽度 <code>h=512</code>，ELU；<code>Φ(x; α)=W₂·ELU(W₁·ELU(W₀x+b₀)+b₁)+b₂</code>。</li>
+                    <li>相位函数：<code>α=Θ(p; β)</code>，四个控制点 <code>α₀..α₃</code>，每个控制点是一整套 <code>{W₀,W₁,W₂,b₀,b₁,b₂}</code>。</li>
+                    <li><code>w=(4p/2π) mod 1</code>，<code>k_n=(⌊4p/2π⌋+n−1) mod 4</code>；式 (5) 为均匀三次 Catmull-Rom，C¹ 连续、周期闭合。</li>
+                    <li>代码用 <code>φ=p/2π∈[0,1)</code>，<code>pscale=4φ</code>；<code>PFNNParameter.cubic</code> 与式 (5) 逐项一致，下标取模防止接缝跳变。</li>
+                    <li>不把相位当输入：§8 的 <code>‖δy/δp‖</code> 从约 0.001 提升到约 0.05，约 50 倍。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：Catmull-Rom 是 C¹ 不是 C∞；控制点数是 4，不是余弦基或 50；仓库方法名 <code>cotrol</code> 是原拼写。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="03-数据与相位标注.html">03 · 数据与相位标注、地形拟合</a></h3>
+                <ul>
+                    <li>原始动捕约 1 小时、60 fps、1.5 GB；30 个旋转关节 + 1 个根；增强后约 400 万数据点。</li>
+                    <li>相位：脚跟/脚尖速度阈值找接触帧 + 人工修正；右脚 0、左脚 π、下一次右脚 2π，中间插值；站立段约 0.25 s 最小周期。</li>
+                    <li>步态 5 维二进制标签：站、走、慢跑、跳、蹲；轨迹过去约 1.0 s、未来约 0.9 s，每 10 帧采样；左右镜像使数据翻倍。</li>
+                    <li>地形拟合：从 Source Engine 高度图随机取约 20,000 块 3 m × 3 m patch；按 <code>E_fit=E_down+E_up+E_over</code> 选最小 10 块，再用二维线性核 RBF 微调；约 3 小时。</li>
+                    <li><code>E_over</code> 只在跳跃时激活，要求地面低于脚约 30 cm；简单拉平脚底会得到过于平滑的地形，运行时泛化差。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：地形拟合不是可省的“数据增强技巧”；它决定 <code>th</code> 在训练时的分布，省掉后崎岖地形会崩。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-输入输出与归一化.html">04 · 输入输出与归一化</a></h3>
+                <ul>
+                    <li>输入约 330 维：轨迹位置 24、方向 24、高度 36、步态 60、上一帧关节位置 93、速度 93；相位不在 <code>x</code> 里。</li>
+                    <li>输出约 335 维：下一帧轨迹 48、关节位置 93、速度 93、关节角 93、根速度 3、相位增量 1、接触标签 4。</li>
+                    <li><code>main.py</code> 先从 <code>Input.txt</code> 抽出最后一列相位，再归一化其余列与输出，最后把相位原样拼回。</li>
+                    <li>关节输入乘 0.1 以降低其影响，让轨迹更主导；输出按 <code>Ymean/Ystd</code> 反标准化。</li>
+                    <li>归一化统计量与权重必须同批导出、同批部署；<code>Xdim/Ydim</code> 随骨架与采样配置变化。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：不要把相位列一起归一化；不要把 330/335 写死；不要把弧度传给 <code>φ</code>。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-训练与运行时.html">05 · 训练与运行时</a></h3>
+                <ul>
+                    <li>损失 <code>MSE(Y, Φ(X; Θ(P; β))) + γ|β|</code>，<code>γ=0.01</code>；Adam、dropout 保留率 0.7、batch 32、20 epochs；Theano / GTX 660 约 30 小时，仓库为 TensorFlow 1.x。</li>
+                    <li>运行时：相位按网络输出增量推进并对 <code>2π</code> 取模；上一帧关节状态自回归；轨迹按 Eq.9 混合，<code>τ_v=0.5</code>、<code>τ_d=2.0</code>；接触标签做两关节 IK，FK 还原姿态。</li>
+                    <li>导出：<code>save_network</code> 沿 <code>φ</code> 均匀采样 50 个切片，3 层 × 50 × (W+b) = 300 个 <code>.bin</code> 加 4 个统计量，共 304 个文件。</li>
+                    <li>Table 1：cubic 0.0018 s / 10 MB；linear 0.0014 s / 25 MB；constant 0.0008 s / 125 MB；论文结果全部用 constant。</li>
+                    <li>四个控制点是训练参数，50 个切片是运行时缓存；切片近似用约 12.5 倍权重体积换掉每帧样条计算。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：4 不是 50；10 MB 不是 constant 模式；跳过相位增量推进会让角色卡在某个相位。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="06-实验与评估.html">06 · 实验与评估</a></h3>
+                <ul>
+                    <li>五类场景：平地转向、崎岖地形、低天花板下蹲、障碍前跳跃、窄梁平衡；所有结果使用 constant 50 切片近似。</li>
+                    <li>Table 1：普通 MLP 3 h / 0.0008 s / 10 MB；MLP+相位输入同量级但动作僵硬；ERD 9 h / 0.0009 s / 10 MB；GP 10 min / 0.0219 s / 100 MB（仅 3000 平地样本）；PFGP 1 h / 0.0427 s / 1000 MB；PFNN 30 h。</li>
+                    <li>相位敏感度 <code>‖δy/δp‖</code>：带相位输入的 MLP 约 0.001，PFNN 约 0.05，相差约 50 倍。</li>
+                    <li>Table 2：<code>(τv,τd)</code> 从 (0.5,2.0) → (2.0,5.0) → (5.0,10.0)，Wave 17.29 → 10.66 → 8.88 cm，Square 21.26 → 11.25 → 8.17 cm，Circle 13.70 → 8.03 → 5.82 cm；代价是动作质量略降。</li>
+                    <li>地形拟合对照是定性的：真实 patch 库优于从平地拉平脚底。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：不要拿 GP 的 10 分钟训练与 PFNN 的 30 小时直接比较数据效率；不要把这个 50 倍结论推广成“相位输入永远无效”。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="07-讨论局限与复现路线.html">07 · 讨论、局限与复现路线</a></h3>
+                <ul>
+                    <li>§9 认为简单 MLP + 相位函数是设计选择；非周期动作可换非循环相位函数，但论文没有给出实验。</li>
+                    <li>明确局限：相位人工/半自动标注；单一全局相位只适合周期运动；不覆盖精细手部交互；轨迹每 10 帧采样、高度仅三点，漏尖锐小障碍；不可达轨迹外推（Fig.15）；训练慢、结果难编辑。</li>
+                    <li>演进：PFNN 2017 → MANN 2018（门控混合专家）→ NSM 2019（场景交互）→ Local Motion Phases 2020（局部相位）→ DeepPhase 2022（周期自编码器）→ Codebook Matching 2024。</li>
+                    <li>复现顺序：动捕与骨架 → 相位标注 → 地形拟合 → 样本拼装 → 训练 → 导出 50 切片 → 运行时闭环。</li>
+                    <li>代码入口：<code>PFNNParameter.py</code> → <code>main.py</code> → <code>trained_Adam/</code> → Unity <code>Controller.cs</code> 与数据模块。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：相位标注和地形拟合是最容易被省略、却最影响结果的两步；运行时的严格闭环不能靠离线预测替代。
+                </div>
+            </div>
+        </div>
+
+        <h2>概念与配置速查</h2>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>项目</th>
+                    <th>数值 / 定义</th>
+                    <th>所在章节</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>论文出处</td><td>ACM TOG 36(4), Article 42, SIGGRAPH 2017；DOI 10.1145/3072959.3073663</td><td>第 1 章</td></tr>
+                <tr><td>网络结构</td><td>三层 MLP，隐层 512、512，ELU</td><td>第 2 章</td></tr>
+                <tr><td>相位函数</td><td>4 个控制点的循环三次 Catmull-Rom，C¹ 连续</td><td>第 2 章</td></tr>
+                <tr><td>相位单位</td><td>论文 <code>p∈[0,2π)</code>；代码 <code>φ=p/2π∈[0,1)</code></td><td>第 2、4 章</td></tr>
+                <tr><td>输入 / 输出维度</td><td>约 330 维 / 约 335 维（<code>t=12, j=31</code>）</td><td>第 4 章</td></tr>
+                <tr><td>动捕数据</td><td>约 1 小时、60 fps、1.5 GB；30 旋转关节 + 根</td><td>第 3 章</td></tr>
+                <tr><td>地形库</td><td>约 20,000 块 3 m × 3 m patch；每周期取 <code>E_fit</code> 最小 10 块；约 3 小时</td><td>第 3 章</td></tr>
+                <tr><td>增强后样本</td><td>约 400 万个数据点</td><td>第 3、5 章</td></tr>
+                <tr><td>训练配置</td><td>MSE + 0.01 L1；Adam；dropout 保留率 0.7；batch 32；20 epochs；约 30 小时</td><td>第 5 章</td></tr>
+                <tr><td>运行时混合</td><td><code>τv=0.5</code>、<code>τd=2.0</code>（Eq.9）</td><td>第 5 章</td></tr>
+                <tr><td>导出切片</td><td>50 个相位切片，300 个 <code>.bin</code> + 4 个统计量 = 304 个文件</td><td>第 5 章</td></tr>
+                <tr><td>运行时开销</td><td>cubic 1.8 ms / 10 MB；linear 1.4 ms / 25 MB；constant 0.8 ms / 125 MB</td><td>第 5、6 章</td></tr>
+                <tr><td>相位敏感度</td><td>带相位输入 MLP 约 0.001；PFNN 约 0.05（约 50 倍）</td><td>第 6 章</td></tr>
+                <tr><td>Table 2 默认误差</td><td>Wave 17.29 cm；Square 21.26 cm；Circle 13.70 cm（<code>(0.5,2.0)</code>）</td><td>第 6 章</td></tr>
+            </tbody>
+        </table>
+
+        <h2>核心公式速查</h2>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>公式</th>
+                    <th>表达式</th>
+                    <th>用途</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>网络前向</td><td><code>Φ(x;α)=W₂·ELU(W₁·ELU(W₀x+b₀)+b₁)+b₂</code></td><td>三层 MLP，ELU 激活</td></tr>
+                <tr><td>参数生成</td><td><code>α=Θ(p;β)</code></td><td>相位决定整套权重与偏置</td></tr>
+                <tr><td>段内参数</td><td><code>w=(4p/2π) mod 1</code></td><td>四次区段中的位置</td></tr>
+                <tr><td>控制点下标</td><td><code>k_n=(⌊4p/2π⌋+n−1) mod 4</code></td><td>取模环绕，周期闭合</td></tr>
+                <tr><td>Catmull-Rom</td><td><code>α_k1 + w(½α_k2−½α_k0) + w²(α_k0−5/2α_k1+2α_k2−½α_k3) + w³(3/2α_k1−3/2α_k2+½α_k3−½α_k0)</code></td><td>四个控制点插值整层参数</td></tr>
+                <tr><td>地形误差</td><td><code>E_fit=E_down+E_up+E_over</code></td><td>挑选最匹配的 10 块地形 patch</td></tr>
+                <tr><td>训练损失</td><td><code>Cost=MSE(Y,Φ(X;Θ(P;β)))+γ|β|</code></td><td><code>γ=0.01</code> 的 L1 正则</td></tr>
+                <tr><td>相位推进</td><td><code>p←(p+p_i) mod 2π</code></td><td>运行时闭环更新相位</td></tr>
+            </tbody>
+        </table>
+
+        <h2>全课程陷阱清单</h2>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>症状</th>
+                    <th>原因</th>
+                    <th>解决</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>双腿交叉、根漂浮，加宽网络无效</td>
+                    <td>一对多歧义，MSE 输出条件均值</td>
+                    <td>引入相位并让它真正影响输出（权重调制或条件结构）</td>
+                </tr>
+                <tr>
+                    <td>每周期固定频率“啪”一下抖动</td>
+                    <td><code>pindex_0..3</code> 漏取模，<code>φ</code> 回绕时权重跳变</td>
+                    <td>所有下标对 K 取模，保持样条周期闭合</td>
+                </tr>
+                <tr>
+                    <td>姿态与相位错配、高抬腿或脚滑</td>
+                    <td>把弧度 <code>p</code> 直接当 <code>φ</code> 传入，或裁剪动作后没重标相位</td>
+                    <td>统一 <code>φ=p/2π</code>；动作修改后重跑接触检测与人工修正</td>
+                </tr>
+                <tr>
+                    <td>换角色/拷贝权重后输出乱飞</td>
+                    <td>权重与 <code>Xmean/Xstd/Ymean/Ystd</code> 不同批</td>
+                    <td>权重和 4 个统计量同批导出、同批部署</td>
+                </tr>
+                <tr>
+                    <td>周期某些段过拟合，调大 K 没改善</td>
+                    <td>控制点变多、每个控制点样本变少，参数量线性增加</td>
+                    <td>优先 K=4；增大 K 时检查每个控制点的样本与验证误差</td>
+                </tr>
+                <tr>
+                    <td>运行时内存数字对不上</td>
+                    <td>把 cubic 的 10 MB 当成 constant 模式的内存</td>
+                    <td>区分 cubic 10 MB、linear 25 MB、constant 125 MB</td>
+                </tr>
+                <tr>
+                    <td>角色卡在某个姿势、不循环</td>
+                    <td>运行时跳过相位增量累加</td>
+                    <td>每帧执行相位推进并取模</td>
+                </tr>
+                <tr>
+                    <td>崎岖地形动作怪异</td>
+                    <td>只用平地或简单拉平脚底训练，<code>th</code> 不在训练分布内</td>
+                    <td>使用真实地形 patch 库、<code>E_fit</code> 选择与 RBF 微调</td>
+                </tr>
+                <tr>
+                    <td>引用训练时间得出结论偏差</td>
+                    <td>拿 GP 的 10 分钟（仅 3000 平地样本）与 PFNN 的 30 小时直接比较</td>
+                    <td>同时说明数据规模、推理时间与内存，再做对比</td>
+                </tr>
+                <tr>
+                    <td>把 4 与 50 混为一谈</td>
+                    <td>控制点数 K=4 与运行时切片数 50 是两个量</td>
+                    <td>训练参数 4 个控制点；导出 50 切片；文件名三位数是切片号</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>进阶路径</h2>
+
+        <ol>
+            <li><strong>读原文与代码：</strong>按第 1 章的三遍读法过一遍论文，再按 <code>PFNNParameter.py</code> → <code>main.py</code> → <code>trained_Adam/</code> → Unity <code>Controller.cs</code> 的顺序读代码。</li>
+            <li><strong>做最小复现：</strong>用 NumPy 或 PyTorch 实现式 (5) 的四控制点插值与三层 MLP，在小规模数据上验证“相位调制 vs 相位输入”的差异；注意 C¹ 与周期闭合测试。</li>
+            <li><strong>读后续论文：</strong>先读 <a href="../MANN论文精读教程/index.html">MANN 2018</a> 看门控混合专家，再读 <a href="../Local Motion Phases 论文导读/index.html">Local Motion Phases 2020</a> 看局部相位，最后读 <a href="../DeepPhase 论文导读/index.html">DeepPhase 2022</a> 看可学习相位流形。</li>
+            <li><strong>扩展到多相位：</strong>思考如何把 PFNN 的“一组控制点调制一套权重”推广为“多个局部相位各自调制一组专家”，以及如何处理走/跑/跳切换时的相位重映射。</li>
+            <li><strong>回到工程：</strong>如果要部署自己的角色控制器，先确保数据、相位标注与地形拟合可靠，再考虑切换网络结构；否则更复杂的模型也只会把错误分布学得更复杂。</li>
+        </ol>
+
+        <div class="callout callout-info">
+            <p><strong>原文与资源：</strong>Daniel Holden, Taku Komura, Jun Saito,
+                <em>Phase-Functioned Neural Networks for Character Control</em>,
+                ACM Transactions on Graphics 36(4), Article 42, SIGGRAPH 2017。
+                <a href="https://theorangeduck.com/media/uploads/other_stuff/phasefunction.pdf" target="_blank" rel="noopener">作者版 PDF</a>；
+                <a href="https://doi.org/10.1145/3072959.3073663" target="_blank" rel="noopener">DOI</a>；
+                <a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">AI4Animation</a>。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="07-讨论局限与复现路线.html">回到最后一章</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

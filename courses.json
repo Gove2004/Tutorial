@@ -90,6 +90,18 @@
     "updated": "2026-12-16"
   },
   {
+    "dir": "角色动画生成/MotionMatching论文精读教程",
+    "title": "Motion Matching 论文精读教程",
+    "chapters": 8,
+    "updated": "2026-12-24"
+  },
+  {
+    "dir": "角色动画生成/PFNN 论文导读",
+    "title": "PFNN 论文导读 - SIGGRAPH 2017",
+    "chapters": 7,
+    "updated": "2026-12-30"
+  },
+  {
     "dir": "角色动画生成/发展史",
     "title": "角色动画生成的深度学习发展史 - 完整教程",
     "chapters": 8,

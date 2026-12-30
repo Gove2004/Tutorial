@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>串联 PFNN、MANN 与 Motion Matching：对比、批判与读原文路线 - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="07-learned-experiments.html">← 上一章</a>
+        <a href="conclusion.html">总结 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>串联 PFNN、MANN 与 Motion Matching：对比、批判与读原文路线</h1>
+
+        <p class="intro">PFNN、MANN、Motion Matching 和 Learned Motion Matching 都在解决同一个问题：给定上一帧状态和玩家控制，怎么产生下一帧自然、可控的姿态。它们的分歧不在任务，而在“动作究竟从哪里来、知识存在哪里、时间连续性靠什么保证”。这一章把四条路线放在同一张表里，再给出两份原文的阅读路线。</p>
+
+        <h2>三条路线解决同一个问题</h2>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 960 300" role="img" aria-label="三条路线：检索式 Basic Motion Matching 直接检索真实动捕帧；混合式 Learned Motion Matching 用网络模拟检索的三个阶段；生成式 PFNN 与 MANN 用条件神经网络直接回归姿态">
+                <defs>
+                    <marker id="arrow08" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+                        <path d="M0,0 L10,5 L0,10 Z" fill="var(--text-muted)"/>
+                    </marker>
+                </defs>
+                <!-- Input -->
+                <rect x="20" y="108" width="190" height="78" rx="10" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="115" y="136" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">上一帧状态</text>
+                <text x="115" y="156" text-anchor="middle" fill="var(--text-muted)" font-size="13">姿态 / 速度 / 脚接触</text>
+                <text x="115" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="13">用户控制：目标轨迹 / 步态</text>
+
+                <!-- Branch arrows -->
+                <line x1="210" y1="132" x2="262" y2="64" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow08)"/>
+                <line x1="210" y1="148" x2="262" y2="148" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow08)"/>
+                <line x1="210" y1="164" x2="262" y2="232" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow08)"/>
+
+                <!-- Retrieval -->
+                <rect x="268" y="28" width="300" height="78" rx="10" fill="var(--callout-info-bg)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="418" y="54" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">检索式：Basic Motion Matching</text>
+                <text x="418" y="76" text-anchor="middle" fill="var(--text-muted)" font-size="13">特征 + 轨迹代价 → 最近邻帧 → 跳转混合</text>
+                <text x="418" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">动作来自真实动捕；不需要训练</text>
+
+                <!-- Hybrid -->
+                <rect x="268" y="112" width="300" height="78" rx="10" fill="var(--callout-tip-bg)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="418" y="138" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">混合式：Learned Motion Matching</text>
+                <text x="418" y="160" text-anchor="middle" fill="var(--text-muted)" font-size="13">Projector 模拟最近邻 → Stepper 推进 → D 解码</text>
+                <text x="418" y="178" text-anchor="middle" fill="var(--text-muted)" font-size="13">网络拟合检索行为，不存数据库</text>
+
+                <!-- Generative -->
+                <rect x="268" y="196" width="300" height="78" rx="10" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="2"/>
+                <text x="418" y="222" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">生成式：PFNN / MANN</text>
+                <text x="418" y="244" text-anchor="middle" fill="var(--text-muted)" font-size="13">PFNN：相位调制专家权重；MANN：模式门控</text>
+                <text x="418" y="262" text-anchor="middle" fill="var(--text-muted)" font-size="13">网络直接回归下一帧姿态</text>
+
+                <!-- to output -->
+                <line x1="568" y1="67" x2="636" y2="130" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow08)"/>
+                <line x1="568" y1="151" x2="636" y2="151" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow08)"/>
+                <line x1="568" y1="235" x2="636" y2="170" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow08)"/>
+
+                <!-- Output -->
+                <rect x="642" y="108" width="220" height="84" rx="10" fill="var(--bg-surface)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="752" y="138" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">下一帧姿态序列</text>
+                <text x="752" y="160" text-anchor="middle" fill="var(--text-muted)" font-size="13">自然度 / 可控性 / 多样性</text>
+                <text x="752" y="178" text-anchor="middle" fill="var(--text-muted)" font-size="13">内存 / 推理延迟 / 训练成本</text>
+
+                <!-- bottom note -->
+                <text x="480" y="294" text-anchor="middle" fill="var(--text-muted)" font-size="13">区别在于：动作是“从真实数据里选出来”，还是“由网络生成/重建出来”</text>
+            </svg>
+            <figcaption>同一个输入输出问题，三种不同的知识存放方式：真实数据检索（MM）、网络模拟检索（LMM）、条件神经网络生成（PFNN/MANN）</figcaption>
+        </figure>
+
+        <h2>四条路线横向对比</h2>
+
+        <table>
+            <thead>
+                <tr><th>维度</th><th>PFNN（2017）</th><th>MANN（2018）</th><th>Basic Motion Matching（2016）</th><th>Learned Motion Matching（2020）</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>核心机制</strong></td>
+                    <td>相位函数化神经网络：按相位混合多组专家权重</td>
+                    <td>模式自适应网络：门控网络动态混合专家权重</td>
+                    <td>每帧遍历全部动捕帧，按代价函数选最近帧并跳转</td>
+                    <td>Projector 近似最近邻 + Stepper 推进 + Decompressor 解码</td>
+                </tr>
+                <tr>
+                    <td><strong>动作来源</strong></td>
+                    <td>网络回归姿态</td>
+                    <td>网络回归姿态</td>
+                    <td>真实动捕帧原样播放</td>
+                    <td>网络重建姿态（由特征与隐变量解码）</td>
+                </tr>
+                <tr>
+                    <td><strong>是否需要相位/步态标签</strong></td>
+                    <td>需要相位信号</td>
+                    <td>不需要人工相位；需要动作/模式数据驱动门控</td>
+                    <td>不需要相位；可选离散特征/步态标签</td>
+                    <td>同 Basic MM；特征与匹配权重仍可调</td>
+                </tr>
+                <tr>
+                    <td><strong>需要的数据与训练</strong></td>
+                    <td>动捕数据 + 训练；地形场景需地形高度输入</td>
+                    <td>多动作/多步态动捕数据 + 训练</td>
+                    <td>动捕数据 + 特征预处理与建索引；无需训练</td>
+                    <td>同 Basic MM 数据；需训练 C/D/S/P，数小时到隔夜</td>
+                </tr>
+                <tr>
+                    <td><strong>内存与扩展</strong></td>
+                    <td>网络权重小，但训练与模型结构固定</td>
+                    <td>网络权重小；多专家带来额外推理成本</td>
+                    <td>X/Y 随帧数和特征维数线性增长（Bear 约 995.6 MB）</td>
+                    <td>只存网络权重（Bear 约 7.1 MB）；Projector 占主要内存</td>
+                </tr>
+                <tr>
+                    <td><strong>推理速度</strong></td>
+                    <td>神经网络前向推理</td>
+                    <td>多专家 + 门控，CPU 上较慢（Dog 场景 2440 μs）</td>
+                    <td>最近邻检索；O(N) 扫描或加速结构（Locomotion 约 90 μs）</td>
+                    <td>比 PFNN/MANN 快（Dog 262 μs）；多数场景比 Basic MM 慢（Locomotion 197 μs）</td>
+                </tr>
+                <tr>
+                    <td><strong>控制与调试</strong></td>
+                    <td>通过输入轨迹与相位条件控制；网络内部较黑</td>
+                    <td>通过目标轨迹与模式门控控制；模式切换可解释性中等</td>
+                    <td>极强：特征权重、responsivity、轨迹、站姿均可调；能直接看到匹配到了哪一帧</td>
+                    <td>保留特征权重语义；可单独开关/调试 D、S、P；但仍需调权重</td>
+                </tr>
+                <tr>
+                    <td><strong>动作细节与多样性</strong></td>
+                    <td>平滑、适应地形，但可能丢失原数据细节</td>
+                    <td>自然，但论文对比中细节/质量不如 LMM</td>
+                    <td>等于原始动捕质量，多样性受数据覆盖限制</td>
+                    <td>比 PFNN 保留更多细节和多样性，更接近原始数据；比 MANN 细节更好</td>
+                </tr>
+                <tr>
+                    <td><strong>能否生成训练集外的新动作</strong></td>
+                    <td>能在状态空间插值/泛化出连续动作</td>
+                    <td>能通过门控组合模式，但仍受数据分布约束</td>
+                    <td>不能，只能选已有帧（靠程序化 warping 微调）</td>
+                    <td>作者明确不追求：Projector 模拟最近邻，不插值新动作</td>
+                </tr>
+                <tr>
+                    <td><strong>主要短板</strong></td>
+                    <td>需要相位；可能过度平滑；训练成本</td>
+                    <td>多专家推理慢；依赖模式数据覆盖</td>
+                    <td>内存随数据线性增长；O(N) 检索；手工特征/后处理</td>
+                    <td>Projector 精度瓶颈；训练长；小数据集不如 DMM 划算；需数据覆盖</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <strong>表格里的数字来自哪里</strong>：PFNN/MANN 与 LMM 的推理时间和内存来自 Holden 2020 Table 3；Basic MM 的 Locomotion 90 μs、Bear 995.6 MB 以及 LMM 的 197 μs、7.1 MB 也来自同一张表。PFNN/MANN 的“CPU 上较慢”是论文在相同 CPU 环境下的测量结果，不代表 GPU 部署时的表现。
+        </div>
+
+        <h2>四条路线背后的四个设计问题</h2>
+
+        <h3>1. 动作是“选”还是“算”？</h3>
+        <p>Basic MM 把动作当成检索问题：答案一定来自真实动捕；PFNN/MANN 把动作当成函数逼近问题：网络可以组合出训练集中没有见过的连续姿态；LMM 介于两者之间——它仍然在拟合“最近邻匹配”的行为，但输出由网络重建，因此更接近“学出来的检索器”，而不是“生成模型”。</p>
+
+        <h3>2. 用户控制从哪里进入系统？</h3>
+        <p>PFNN 通过相位和轨迹输入条件化整个网络；MANN 通过模式门控选择专家组合；Basic MM 把用户目标编码成目标轨迹点与事件约束，与姿态特征一起进代价函数；LMM 把这些特征拼成查询 \(\hat x\)，由 Projector 映射到匹配特征和隐变量。对动画师来说，Basic MM 和 LMM 的“权重—行为”关系最直接；对研究员来说，PFNN/MANN 的端到端条件生成更统一。</p>
+
+        <h3>3. 时间一致性靠什么保证？</h3>
+        <p>PFNN/MANN 依赖网络在时间上的连续输入与输出（没有显式跳转）；Basic MM 依赖每帧/每 N 帧检索 + 位移连续 + 混合（0.25 秒 crossfade 或 inertialization）；LMM 用 Stepper 保持帧间推进，用 Projector 每 N 帧“重置”避免自回归漂移，再用惯性化混合衔接跳转。这也是 LMM 把“检索”与“生成”分开的关键：Stepper 负责短时动力学，Projector 负责把系统拉回数据流形。</p>
+
+        <h3>4. 质量与多样性来自哪里？</h3>
+        <p>Basic MM 的质量上限等于动捕数据质量，多样性取决于数据库覆盖；LMM 继承这一性质，同时通过隐变量和 FK 损失尽量保留原数据细节；PFNN/MANN 的质量取决于训练数据和损失设计，常见风险是过度平滑和平均姿态。论文用视觉对比和用户研究支持“LMM 比 PFNN 更保留细节、比 MANN 更接近原数据”，但这些对比没有统一 benchmark，更多是定性证据。</p>
+
+        <h2>批判性小结：不要把它们排成一条简单的进化链</h2>
+
+        <ul>
+            <li><strong>PFNN/MANN 不是“落后版本”</strong>：它们在需要连续泛化、减少数据库依赖、地形自适应等场景仍有优势；如果数据量小、需要快速迭代，Basic MM 仍然是最省事的起点。</li>
+            <li><strong>LMM 不是“纯神经生成”</strong>：它的核心是学习 Motion Matching 的三个阶段，而不是用神经网络端到端创造动作；作者明确说它不插值训练集外动作。</li>
+            <li><strong>“省内存”不等于“全场景更省”</strong>：Chair 场景 LMM 10.7 MB 高于 DMM 6.3 MB；Locomotion LMM 推理更慢；Decompressor 单独使用（DMM）在数据量小时是更好的折中。</li>
+            <li><strong>“更难分辨”不等于“质量更高”</strong>：用户研究 34 人，质量无显著偏好，响应性略偏 Basic MM；论文的贡献是证明“可以学出一个几乎等价但更省的替代品”，不是证明它全面胜出。</li>
+            <li><strong>后处理和数据覆盖仍然关键</strong>：Clavet 的程序化修补、LMM 的 IK / 脚接触 / 任务输出、PFNN 的地形输入都说明：没有哪一个模型能脱离数据覆盖和工程后处理独立成立。</li>
+        </ul>
+
+        <h2>读原文路线：Clavet 2016 幻灯片</h2>
+
+        <p>Clavet 的 107 页幻灯片是演讲记录，不是论文，信息密度不均。建议分三遍读，按标题定位而不是逐页读：</p>
+
+        <div class="steps">
+            <div class="step">
+                <div class="step-number">1</div>
+                <div class="step-content">
+                    <strong>第一遍：只看骨架（约 20 页）</strong><br>
+                    《Animation Goals》→《This Talk》→《Question 1: Where would you put this animation?》→《Question 2》→《Motion Graphs》→《Motion Fields》→《We can jump to any other frame whenever we want》→《Question 4》→《Introducing Motion Matching》→《Algorithm: Every frame, look at all mocap and jump at the best place》→《Step 2: Code》→《ComputeCost》→《Workflow / Pipeline》→《Conclusion: DATA → MATCHING ← GOAL》。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">2</div>
+                <div class="step-content">
+                    <strong>第二遍：补工程细节</strong><br>
+                    《Pose Matching Disabled》《Trajectory Matching》《Responsivity》《Future Stance Matching》《Trajectory Simulation》《Orientation Corrections》《Timescale》《Sliding Prevention》《Slope Warping》《Spine Pitch Bending》《All together now》。读的时候对照本教程第 3、4 章，问自己：这一步是“匹配”还是“修补”？如果没有它，画面会坏在哪里？
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">3</div>
+                <div class="step-content">
+                    <strong>第三遍：看演示页和上下文</strong><br>
+                    看 switch 频繁时“非常疲惫”的演示、关闭混合的演示、坡面/滑步对比、所有修补叠加的演示；留意哪些截图只是幽默或现场效果，哪些页给出了真正的工程参数（0.2 秒、0.25 秒、0.8 秒事件、15 cm 钳制）。
+                </div>
+            </div>
+        </div>
+
+        <h2>读原文路线：Holden 2020 论文</h2>
+
+        <div class="steps">
+            <div class="step">
+                <div class="step-number">1</div>
+                <div class="step-content">
+                    <strong>第一遍：建立算法骨架</strong><br>
+                    Abstract → Introduction（1–2 页）→ Figure 2（Basic MM 图）→ Section 3 的定义与式 (1) → Figure 3（LMM 图）→ Section 4 开头对三个阶段的描述。暂时跳过损失细节和实验，先把“X/Y 是什么、三个网络各自接什么”记清楚。
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">2</div>
+                <div class="step-content">
+                    <strong>第二遍：四个网络与训练</strong><br>
+                    Section 4.1 Decompressor + Algorithm 1 + Table 1 → Section 4.2 Stepper + Algorithm 2 → Section 4.3 Projector + Algorithm 3 → Section 4.4 Training。边读边回答：为什么需要隐变量 z？为什么不用 MSE？Projector 的距离损失在约束什么？为什么先训练 C/D，再并行训练 S/P？
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-number">3</div>
+                <div class="step-content">
+                    <strong>第三遍：场景、实验和讨论</strong><br>
+                    Section 5（六个场景）→ Table 2 → Section 6.1（与 MM/PFNN/MANN 对比）→ Table 3（内存与时间）→ Section 6.3（路径跟随、IK、数值精度）→ Section 6.4 + Figures 11–14（用户研究）→ Section 7（多网络、泛化）→ Section 8（局限与未来工作）→ Appendix A–D。重点看作者的措辞：哪些是定量结果，哪些是定性观察，哪些是作者自己也承认的局限。
+                </div>
+            </div>
+        </div>
+
+        <h2>如果想动手实现：建议顺序</h2>
+
+        <ol>
+            <li><strong>先实现 Basic MM</strong>：准备一段带轨迹和脚部特征的动捕数据，写特征提取、归一化、代价函数、全库扫描、跳转与混合；先不要 KD-Tree，用暴力搜索验证代价函数是否合理。</li>
+            <li><strong>加轨迹模拟与朝向修正</strong>：用 spring-damper 生成目标速度、预测未来轨迹、做实体相对模拟点的钳制，再叠加朝向修正。此时应该已经能得到一个可玩的移动原型。</li>
+            <li><strong>训练 Decompressor + Compressor（DMM）</strong>：先用 32 维隐变量替换 Y，观察重建误差和脚接触预测；再考虑给 D 增加任务输出（脚接触、未来脚尖位置）。</li>
+            <li><strong>加入 Stepper 和 Projector（LMM）</strong>：按论文的自回归窗口训练 Stepper，用噪声增强训练 Projector；推理时每 N 帧用 Projector 重置、每帧用 Stepper 推进、Decompressor 解码。最后再接 IK 与后处理。</li>
+        </ol>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>四条路线解决同一问题，但知识存放方式不同：PFNN/MANN 存在网络参数里，Basic MM 存在动捕数据库里，LMM 把检索过程学进网络参数里。</li>
+            <li>Basic MM 的优势是真实数据质量、可解释、可调；PFNN/MANN 的优势是连续泛化和较少依赖数据库；LMM 试图在两者之间取得内存与可控制性的平衡。</li>
+            <li>批判性看：LMM 不是端到端生成模型，不插值新动作；小数据集未必比 DMM 省；用户研究说明“接近”而非“全面超越”。</li>
+            <li>读原文顺序：Clavet 先看骨架再补工程细节；Holden 先看图 2/3 和 Section 3–4，再看损失与实验，最后读讨论与附录。</li>
+            <li>实践路线：Basic MM → 轨迹模拟/朝向修正 → DMM（C+D）→ LMM（加 S、P）→ IK 与后处理。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>对应原文</strong>：Clavet GDC 2016 全部演讲结构；Holden 2020 Sections 1–9、Tables 1–3、Algorithms 1–3、Figures 2–16、Appendices A–D。PFNN/MANN 的详细内容分别见 Holden et al. 2017 与 Zhang et al. 2018。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="07-learned-experiments.html">← 上一章：Learned Motion Matching 的实验、用户研究与讨论</a>
+            <a href="conclusion.html">下一章：课程总结 — 快速复习 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

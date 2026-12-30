@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Learned Motion Matching 的基础：Basic MM 形式化与瓶颈 - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="04-clavet-production.html">← 上一章</a>
+        <a href="06-learned-architecture.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>Learned Motion Matching 的基础：Basic MM 形式化与瓶颈</h1>
+
+        <p class="intro">到 2020 年，论文要解决的不是“Motion Matching 能不能用”，而是“它太吃内存，能不能学一个更小的替代品”。在动手换网络之前，作者先用两节把 Basic Motion Matching 写成特征向量、姿态向量和最近邻检索——这一章就是那份形式化，以及它暴露出来的三个瓶颈。</p>
+
+        <h2>为什么需要 Learned：Motion Matching 的固定权衡</h2>
+
+        <p>论文开头承认 Basic Motion Matching 的优势：<strong>动作质量高</strong>（原样播放训练数据）、<strong>灵活</strong>（特征权重可调）、<strong>可预测</strong>、<strong>预处理好</strong>、<strong>方便调试</strong>。但它也列出三项代价：<strong>内存</strong>和部分<strong>运行时开销</strong>随动画数据量、特征维数<strong>线性增长</strong>；这形成“表达能力 vs 预算”的固定权衡。具体说，数据越多，候选越多，既需要更大的匹配库，需要保存的姿态/动画库也越大。</p>
+
+        <p>另一条路是 PFNN、MANN 这类神经生成模型：网络压缩得很小，推理快，可扩展到大数据；但缺点也同样明确——<strong>难控制、行为不可预测、训练时间长、质量可能低于原始训练数据</strong>（论文点名：脚滑、过度平滑、向平均姿态坍塌）。Learned Motion Matching 的目标因此很具体：</p>
+
+        <div class="definition">
+            <h4>Learned Motion Matching 的目标</h4>
+            <p>保留 Motion Matching 的<strong>质量、控制性和可调试性</strong>，同时<strong>不存动画数据、不存匹配元数据</strong>，只保留网络参数。换句话说，它不要求网络“生成新动作”，而是让网络<strong>模仿 Motion Matching 的三个运行时阶段</strong>。</p>
+        </div>
+
+        <p>论文里的“基本版”并不是复刻 Clavet 2016 的代码，而是作者所在团队在多个 3A 项目中使用的 Motion Matching 实现。先把输入输出写成向量，后面三个网络才有可学习的对象。</p>
+
+        <h2>特征向量 x：27 维的 Locomotion 例子</h2>
+
+        <p>在 Locomotion 场景下，论文把查询向量定义为 \(\mathbf{x}\in\mathbb{R}^{27}\)：</p>
+
+        <p>\[
+\mathbf{x} = \{\mathbf{t}^{t},\ \mathbf{t}^{d},\ \mathbf{f}^{t},\ \dot{\mathbf{f}}^{t},\ \dot{\mathbf{h}}^{t}\} \in \mathbb{R}^{27}
+\]</p>
+
+        <table>
+            <thead>
+                <tr><th>分量</th><th>维度</th><th>含义</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>\(\mathbf{t}^{t}\)</td><td>6</td><td>未来 20 / 40 / 60 帧（60 Hz 下）的 2D 轨迹位置，投影到地面，用本地坐标表示</td></tr>
+                <tr><td>\(\mathbf{t}^{d}\)</td><td>6</td><td>未来 20 / 40 / 60 帧的轨迹朝向</td></tr>
+                <tr><td>\(\mathbf{f}^{t}\)</td><td>6</td><td>双脚关节的本地位置</td></tr>
+                <tr><td>\(\dot{\mathbf{f}}^{t}\)</td><td>6</td><td>双脚关节的本地速度</td></tr>
+                <tr><td>\(\dot{\mathbf{h}}^{t}\)</td><td>3</td><td>髋关节的本地速度</td></tr>
+            </tbody>
+        </table>
+
+        <p>每个特征在数据集上按标准差归一化，用户还可以给各特征可选的权重；论文说默认权重 1 已经够用，权重也是后面调行为的主要旋钮。注意：27 维只是 Locomotion 例子，Table 2 中不同场景特征维数从 19 到 55 不等。</p>
+
+        <h2>姿态向量 y：要恢复的不只是关节角</h2>
+
+        <p>特征向量只描述“匹配时看什么”，而播放时需要完整姿态。论文把姿态向量写成：</p>
+
+        <p>\[
+\mathbf{y} = \{\mathbf{y}^{t},\ \mathbf{y}^{r},\ \dot{\mathbf{y}}^{t},\ \dot{\mathbf{y}}^{r},\ \dot{\mathbf{r}}^{t},\ \dot{\mathbf{r}}^{o},\ \mathbf{o}\}
+\]</p>
+
+        <ul>
+            <li>\(\mathbf{y}^{t}\)、\(\mathbf{y}^{r}\)：关节的局部平移和旋转；</li>
+            <li>\(\dot{\mathbf{y}}^{t}\)、\(\dot{\mathbf{y}}^{r}\)：关节的局部平移速度和旋转速度；</li>
+            <li>\(\dot{\mathbf{r}}^{t}\)、\(\dot{\mathbf{r}}^{o}\)：根节点相对于角色朝向的平移速度和旋转速度；</li>
+            <li>\(\mathbf{o}\)：额外的任务输出，例如脚接触标志（foot contact）、其他角色的位置/轨迹、某些关节的未来位置。</li>
+        </ul>
+
+        <p>旋转速度用 scaled angle-axis 表示；关节旋转本身是四元数，但送进网络前会转成 Zhang 等人 [2018] 的 2-axis rotation matrix 表示，网络输出后再转回四元数。论文也指出表示不是固定的，Holden 等人 [2017] 的 character-space 编码同样可用——这为后面 Decompressor 在“局部空间”和“角色空间”同时计算损失埋下伏笔。</p>
+
+        <h2>匹配数据库与运行时循环</h2>
+
+        <p>把所有帧堆在一起，得到两个数据库：匹配数据库 \(\mathbf{X}=[\mathbf{x}_0,\dots,\mathbf{x}_{n-1}]\) 和动画数据库 \(\mathbf{Y}=[\mathbf{y}_0,\dots,\mathbf{y}_{n-1}]\)，同一个索引 \(i\) 对应同一帧。运行时每 \(N\) 帧（或用户输入发生明显变化时）构造当前查询 \(\hat{\mathbf{x}}\)：姿态相关特征取自当前帧 \(i\) 在 \(\mathbf{X}\) 中的那一项，未来轨迹由用户输入经弹簧阻尼系统生成（论文引用 [Kerme 2004] 一类的角色控制）。</p>
+
+        <p>检索目标就是最小化平方欧氏距离：</p>
+
+        <p>\[
+k^* = \arg\min_k \|\hat{\mathbf{x}} - \mathbf{x}_k\|^2 \tag{1}
+\]</p>
+
+        <p>如果当前帧索引 \(i\neq k^*\)，就把播放头设到 \(i:=k^*\)，并用<strong>惯性化混合（inertialization blending）</strong>[Bollo 2016, 2017] 插入过渡；之后每帧简单地 \(i:=i+1\)，查表取 \(\mathbf{y}_i\)。与 Clavet 的 0.25 秒 crossfade 不同，惯性化混合在商业引擎里更常见，能在不重置动画的情况下平滑衔接速度/加速度。</p>
+
+        <p>一些工程细节也在 Section 3 里交代了：</p>
+
+        <ul>
+            <li><strong>离散特征</strong>：步态、标签这类二值/离散特征可以 one-hot 进 \(\mathbf{x}\)，也可以预先算出允许搜索的区间，限制候选范围。</li>
+            <li><strong>加速结构</strong>：论文提到 KD-Tree [Clavet 2016]、体素查找表 [Büttner 2018]、聚类 [Yi and Jee 2019]；作者自己用的是<strong>两层 AABB 包围盒层次结构</strong>：每 16 帧、64 帧各建一层包围盒（附录 B），按到 AABB 的最小距离提前剪枝。它比 KD-Tree 更可预测、内存更省，连续遍历也缓存友好。</li>
+            <li><strong>降维</strong>：PCA 可选，但论文没有把它作为核心贡献。</li>
+            <li><strong>Clip 结构</strong>（附录 A）：每个 clip 保存 start、end 和 anim_index，所有特征和姿态拼成矩阵；clip 结束时触发一次搜索；还会避免跳回当前 clip 末尾附近的帧，以免反复重触发。</li>
+        </ul>
+
+        <h2>瓶颈：数据规模一大，Basic MM 就吃不消</h2>
+
+        <p>下面是论文 Table 2 的七个场景数据集规模。帧数和特征维度直接对应 \(\mathbf{X}\) 与 \(\mathbf{Y}\) 的大小：</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-datasets" style="height:390px">
+                <p class="chart-fallback">Table 2 数据规模：Locomotion 89,480 帧 / 27 维；Terrain 170,534 帧 / 35 维；Chair 22,398 帧 / 19 维；Interaction 38,976 帧 / 32 维；Dog 124,418 帧 / 39 维；Bear 694,272 帧 / 55 维；User-Study 23,382 帧 / 27 维（全部 60 Hz，User-Study 为 30 Hz）。Bear 规模最大，约是 Locomotion 的 7.8 倍。</p>
+            </div>
+            <script type="application/json" id="spec-datasets">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 76, "right": 58, "top": 46, "bottom": 48 },
+                "xAxis": { "type": "category", "data": ["Locomotion", "Terrain", "Chair", "Interaction", "Dog", "Bear", "User-Study"] },
+                "yAxis": [
+                    { "type": "value", "name": "帧数", "min": 0 },
+                    { "type": "value", "name": "特征维度", "min": 0, "max": 60 }
+                ],
+                "series": [
+                    { "name": "帧数", "type": "bar", "barMaxWidth": 44,
+                      "itemStyle": { "borderRadius": [4, 4, 0, 0] },
+                      "data": [89480, 170534, 22398, 38976, 124418, 694272, 23382] },
+                    { "name": "特征维度", "type": "line", "yAxisIndex": 1, "symbolSize": 7,
+                      "label": { "show": true, "position": "top" },
+                      "data": [27, 35, 19, 32, 39, 55, 27] }
+                ]
+            }
+            </script>
+            <figcaption>论文 Table 2：场景规模差异很大，Bear 场景 694,272 帧、55 维特征；Basic MM 的匹配库和姿态库都随帧数线性增长</figcaption>
+        </figure>
+
+        <p>这些数字放到内存上更直观：Table 3 中，Bear 场景的 Basic MM 需要约 995.6 MB，使用 Decompressor 的 DMM 档位约 238.3 MB，而完整的 LMM 只需约 7.1 MB；Terrain 场景三者分别约为 104.7 MB、31.7 MB 和 5.5 MB。具体网络拆分的数据我们在第 7 章展开，但趋势已经清楚：数据库本身是最大开销，而 Learned 版的权重只占很小一部分。</p>
+
+        <h2>三个可被替换的阶段</h2>
+
+        <p>论文最关键的观察是：Basic Motion Matching 虽然看起来是“每帧对全库做最近邻”，实际上可以拆成三个独立阶段，每个阶段都可以用一个网络替代：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 960 350" role="img" aria-label="Basic Motion Matching 与 Learned Motion Matching 的管线对比：Basic 需要 Projection、Stepping、Decompression 三个显式阶段；Learned 用 Projector、Stepper、Decompressor 替换，并需要 Compressor 在训练时提供隐变量">
+                <defs>
+                    <marker id="arrow05" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+                        <path d="M0,0 L10,5 L0,10 Z" fill="var(--text-muted)"/>
+                    </marker>
+                </defs>
+                <!-- Basic row -->
+                <text x="20" y="32" fill="var(--text-strong)" font-size="15" font-weight="bold">Basic MM：显式数据库 + 三个操作</text>
+                <rect x="20" y="52" width="120" height="56" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="80" y="76" text-anchor="middle" fill="var(--text-strong)" font-size="14">查询 x̂</text>
+                <text x="80" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="13">用户输入 + 当前姿态</text>
+                <line x1="140" y1="80" x2="178" y2="80" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow05)"/>
+                <rect x="182" y="46" width="186" height="68" rx="8" fill="var(--callout-info-bg)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="275" y="72" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Projection</text>
+                <text x="275" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">在 X 中做最近邻，得到 k*</text>
+                <line x1="368" y1="80" x2="406" y2="80" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow05)"/>
+                <rect x="410" y="52" width="120" height="56" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="470" y="76" text-anchor="middle" fill="var(--text-strong)" font-size="14">索引 k* → i</text>
+                <text x="470" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="13">跳转 + 混合</text>
+                <line x1="530" y1="80" x2="568" y2="80" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow05)"/>
+                <rect x="572" y="46" width="186" height="68" rx="8" fill="var(--callout-info-bg)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="665" y="72" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Stepping / Decompression</text>
+                <text x="665" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">每帧 i:=i+1，查 Y[i]</text>
+                <line x1="758" y1="80" x2="796" y2="80" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow05)"/>
+                <rect x="800" y="52" width="130" height="56" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="865" y="76" text-anchor="middle" fill="var(--text-strong)" font-size="14">姿态 y_i</text>
+                <text x="865" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="13">播放 / 混合</text>
+                <text x="680" y="138" text-anchor="middle" fill="var(--text-muted)" font-size="13">运行时必须保存 X 和 Y 两个大矩阵</text>
+
+                <!-- separator -->
+                <line x1="20" y1="162" x2="940" y2="162" stroke="var(--border-soft)" stroke-width="1"/>
+
+                <!-- LMM row -->
+                <text x="20" y="192" fill="var(--text-strong)" font-size="15" font-weight="bold">Learned MM：不存数据库，网络模仿三个阶段</text>
+                <rect x="20" y="214" width="120" height="56" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="80" y="238" text-anchor="middle" fill="var(--text-strong)" font-size="14">查询 x̂</text>
+                <text x="80" y="258" text-anchor="middle" fill="var(--text-muted)" font-size="13">每 N 帧构造一次</text>
+                <line x1="140" y1="242" x2="176" y2="242" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow05)"/>
+                <rect x="180" y="208" width="170" height="68" rx="8" fill="var(--callout-tip-bg)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="265" y="234" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Projector P</text>
+                <text x="265" y="256" text-anchor="middle" fill="var(--text-muted)" font-size="13">x̂ → (x̄, z̄)</text>
+                <line x1="350" y1="242" x2="386" y2="242" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow05)"/>
+                <rect x="390" y="208" width="170" height="68" rx="8" fill="var(--callout-tip-bg)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="475" y="234" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Stepper S</text>
+                <text x="475" y="256" text-anchor="middle" fill="var(--text-muted)" font-size="13">每帧预测 δx, δz</text>
+                <line x1="560" y1="242" x2="596" y2="242" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow05)"/>
+                <rect x="600" y="208" width="180" height="68" rx="8" fill="var(--callout-tip-bg)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="690" y="234" text-anchor="middle" fill="var(--text-strong)" font-size="14" font-weight="bold">Decompressor D</text>
+                <text x="690" y="256" text-anchor="middle" fill="var(--text-muted)" font-size="13">(x_i, z_i) → 姿态 y_i</text>
+                <line x1="780" y1="242" x2="806" y2="242" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow05)"/>
+                <text x="848" y="238" text-anchor="middle" fill="var(--text-strong)" font-size="14">姿态 y_i</text>
+                <text x="848" y="258" text-anchor="middle" fill="var(--text-muted)" font-size="13">播放 / 混合</text>
+
+                <!-- Compressor -->
+                <rect x="390" y="290" width="380" height="44" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="6 4"/>
+                <text x="580" y="312" text-anchor="middle" fill="var(--text-muted)" font-size="13">Compressor C（仅训练时需要）：把姿态 y 压成隐变量 z，z 的维度为 32</text>
+                <text x="690" y="334" text-anchor="middle" fill="var(--text-muted)" font-size="13">运行时只需 D、S、P 三个网络；C 可移除</text>
+            </svg>
+            <figcaption>Basic MM 的三个阶段：Projection、Stepping、Decompression；Learned MM 用 Projector、Stepper、Decompressor 分别替代，Compressor 只在训练时提供隐变量 z</figcaption>
+        </figure>
+
+        <p>这张图就是论文第 4 节的总纲。下一章会看到：</p>
+        <ul>
+            <li><strong>Projection → Projector</strong>：直接学习“查询 \(\hat{\mathbf{x}}\) 应该匹配到哪个特征和隐变量”；</li>
+            <li><strong>Stepping → Stepper</strong>：学习在特征/隐空间里自主往前走一步的动力学，不再查索引；</li>
+            <li><strong>Decompression → Decompressor</strong>：从特征 + 隐变量重建完整姿态；</li>
+            <li><strong>Compressor</strong>：训练时把姿态压成低维隐变量，因为 27 维特征不足以唯一确定全身姿态；训练完可以用来替代动画数据库 \(\mathbf{Y}\)。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>LMM 的动机是消除 Basic MM 的“内存/运行时间随数据线性增长”权衡；它不追求生成新动作，而是模仿 MM 的三个阶段。</li>
+            <li>Locomotion 的特征向量是 27 维：未来 20/40/60 帧轨迹位置与朝向、双脚位置与速度、髋速度；按标准差归一化，权重默认 1。</li>
+            <li>姿态向量包括关节平移/旋转及其速度、根节点速度，以及任务相关输出（脚接触、其他角色信息等）。</li>
+            <li>Basic MM 用平方欧氏距离找最近邻（式 1）；跳转后用惯性化混合；加速结构可用 KD-Tree、体素表、聚类，论文采用两层 AABB 层次结构。</li>
+            <li>三个可替换阶段：Projection（检索）、Stepping（推进）、Decompression（取姿态）；Compressor 提供训练时隐变量。</li>
+            <li>Table 2 表明数据集规模差异巨大（最大 Bear 694,272 帧、55 维特征），这正是 Basic MM 内存开销的来源。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>对应原文</strong>：Holden et al., <em>Learned Motion Matching</em>, Sections 1–3、Table 2、Appendix A–B；Clavet 2016 对应《Algorithm》与《Step 2: Code》。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="04-clavet-production.html">← 上一章：Clavet 的工程工作流：事件、轨迹与程序化修补</a>
+            <a href="06-learned-architecture.html">下一章：四个网络：Projector、Stepper、Decompressor、Compressor →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

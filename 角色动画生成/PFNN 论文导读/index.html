@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>PFNN 论文导读 - SIGGRAPH 2017</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div class="page-toolbar">
+        <a href="conclusion.html" style="margin-right: 0.85em;">课程总结</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
+    <main>
+        <h1>PFNN 论文导读</h1>
+
+        <p class="intro">
+            精读 Daniel Holden、Taku Komura、Jun Saito 发表于 SIGGRAPH 2017 的
+            <em>Phase-Functioned Neural Networks for Character Control</em>。
+            这篇论文第一次把“相位”从普通输入通道里拿出来，用周期函数直接生成整个网络的权重，
+            用很小的参数增量解决实时角色控制中的“同一个输入对应多个合法姿态”问题。
+            它也是后续 MANN、NSM、Local Motion Phases 与 DeepPhase 的共同起点。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>论文信息</strong></p>
+            <ul>
+                <li><strong>标题</strong>：Phase-Functioned Neural Networks for Character Control</li>
+                <li><strong>作者</strong>：Daniel Holden、Taku Komura、Jun Saito</li>
+                <li><strong>机构</strong>：University of Edinburgh、Square Enix</li>
+                <li><strong>出处</strong>：ACM Transactions on Graphics 36(4), Article 42, July 2017（SIGGRAPH 2017），13 页</li>
+                <li><strong>DOI</strong>：10.1145/3072959.3073663</li>
+                <li><strong>代码与项目</strong>：<a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">sebastianstarke/AI4Animation</a>（<code>SIGGRAPH_2017/</code>）</li>
+            </ul>
+        </div>
+
+        <div class="callout callout-tip">
+            <p><strong>先记住三句话</strong></p>
+            <ol>
+                <li><strong>问题</strong>：同一个转向/速度输入在数据里对应左脚在前和右脚在前两类合法姿态，普通 MLP 用均方误差回归会输出两者的平均，表现为双腿交叉与根漂浮。</li>
+                <li><strong>方法</strong>：网络仍是三层 MLP（两个 512 宽隐层、ELU），但它的权重不是常数，而是相位 <code>p</code> 的循环三次 Catmull-Rom 样条函数；相位通过一个函数同时改变所有层的权重。</li>
+                <li><strong>结果</strong>：在平地、崎岖地形、低顶、跳跃和窄梁等场景中实时驱动角色；与带相位输入的普通 MLP 相比，输出对相位的敏感度高约 50 倍；所有实验使用相位函数的常量切片近似（125 MB、0.0008 s）。</li>
+            </ol>
+        </div>
+
+        <h2>这门课怎么读</h2>
+
+        <p>
+            七章正文沿着“问题 → 网络结构与相位函数 → 数据与地形拟合 → 输入输出 → 训练与运行时 → 实验 → 局限与复现”展开。
+            如果只想抓方法，读第 1、2 章；如果关心怎么训练、怎么在游戏里跑，读第 4、5 章；要做复现或对照后续论文，补第 3、6、7 章。
+        </p>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-论文定位与核心问题.html">01 · 论文定位与核心问题</a></h3>
+                <p>从一对多歧义出发，解释为什么普通 MLP 会均值坍缩，以及 PFNN 用相位函数调制权重的基本思路与两项贡献。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-网络结构与相位函数.html">02 · 网络结构与相位函数</a></h3>
+                <p>三层 MLP、ELU、四个控制点的循环三次 Catmull-Rom 样条，逐项对齐论文公式与 <code>PFNNParameter.py</code>。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="03-数据与相位标注.html">03 · 数据与相位标注、地形拟合</a></h3>
+                <p>动捕规模、半自动相位标注、步态标签；以及论文的第二项贡献：用真实地形 patch 拟合每个运动周期。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-输入输出与归一化.html">04 · 输入输出与归一化</a></h3>
+                <p>约 330 维输入与 335 维输出的逐项构成，为什么相位不在输入向量里，以及训练代码的归一化顺序。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-训练与运行时.html">05 · 训练与运行时</a></h3>
+                <p>MSE + L1 损失、训练超参、相位推进、轨迹混合、接触 IK，以及 4 控制点到 50 个权重切片的预计算。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="06-实验与评估.html">06 · 实验与评估</a></h3>
+                <p>与普通 MLP、ERD、GP、PFGP 的系统对照，相位敏感度约 50 倍差异，Table 1 与 Table 2 的完整数据。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="07-讨论局限与复现路线.html">07 · 讨论、局限与复现路线</a></h3>
+                <p>相位标注与单一全局相位的代价、§9 讨论中的五类局限、从数据到运行时的复现顺序，以及和 MANN、DeepPhase 的关系。</p>
+            </div>
+
+            <div class="chapter-item">
+                <h3><a href="conclusion.html">课程总结 — 快速复习</a></h3>
+                <p>知识地图、逐章要点、公式与配置速查、全课程陷阱清单，以及进一步阅读与动手路线。</p>
+            </div>
+        </div>
+
+        <h2>前置知识</h2>
+        <ul>
+            <li><strong>角色动画基础</strong>：骨骼层级、局部关节位置/速度、根节点平移与朝向、动作捕捉数据的基本形式。</li>
+            <li><strong>深度学习基础</strong>：多层感知机、ELU、均方误差、L1 正则、dropout、Adam；不需要 Transformer 或扩散模型背景。</li>
+            <li><strong>三维数学</strong>：旋转的指数映射、轨迹方向、高度场与二维插值的基本概念。</li>
+            <li><strong>后续论文</strong>：知道 MANN 的混合专家、Local Motion Phases 的局部相位、DeepPhase 的周期自编码器会更容易理解第 7 章，但不是读前六章的前提。</li>
+        </ul>
+
+        <h2>配套阅读</h2>
+        <ul>
+            <li><a href="https://theorangeduck.com/media/uploads/other_stuff/phasefunction.pdf" target="_blank" rel="noopener">论文作者版 PDF</a> — 本教程中的 §、Fig.、Table 编号均指原文。</li>
+            <li><a href="../AI4Animation 深度学习角色动画教程/06-PFNN相位函数神经网络.html">AI4Animation 教程第 6 章：PFNN 代码走读</a> — 逐行读 <code>PFNNParameter.py</code>、<code>main.py</code> 与 Unity 运行时，与本教程第 2、4、5 章互补。</li>
+            <li><a href="../MANN论文精读教程/index.html">MANN 论文精读教程</a> — 看同一个团队如何在 2018 年处理多种运动技能与场景交互。</li>
+            <li><a href="../Local Motion Phases 论文导读/index.html">Local Motion Phases 论文导读（2020）</a> 与 <a href="../DeepPhase 论文导读/index.html">DeepPhase 论文导读（2022）</a> — 看相位如何从人工标注走向局部接触、再走向可学习表示。</li>
+        </ul>
+    </main>
+
+    <script src="assets/script.js"></script>
+</body>
+</html>

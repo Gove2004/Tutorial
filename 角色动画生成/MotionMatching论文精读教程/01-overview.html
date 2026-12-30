@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>导读：Motion Matching 是什么，两份材料怎么读 - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <span>第一章</span>
+        <a href="02-history.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>导读：Motion Matching 是什么，两份材料怎么读</h1>
+
+        <p class="intro">如果只用一句话概括 Motion Matching：它不训练一个“生成动作的函数”，而是在每一帧拿当前处境和用户目标去动作数据库里检索最合适的一帧，然后从那里继续播放。Clavet 2016 讲的是这套方法在《For Honor》里怎么落地，Holden 2020 讲的是怎么把它形式化，并把检索数据库换成神经网络。</p>
+
+        <h2>一句话本质：DATA + GOAL → MATCHING</h2>
+
+        <div class="definition">
+            <h4>Motion Matching 的核心等式</h4>
+            <p>Clavet 在演讲结尾把整套方法压成一张图：左侧是动捕数据 <strong>DATA</strong>，右侧是玩法目标 <strong>GOAL</strong>，中间是 <strong>MATCHING</strong>。每一帧（或每隔 N 帧）遍历所有候选帧，找一个“当前姿态接得上、接下来又最符合目标”的帧；如果最佳候选不是当前播放位置，就直接跳过去并做一次短混合。</p>
+        </div>
+
+        <p>它和 PFNN、MANN 的根本差别在于“动作从哪里来”：</p>
+
+        <table>
+            <thead>
+                <tr><th>维度</th><th>PFNN / MANN</th><th>Motion Matching（Basic）</th><th>Learned Motion Matching</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>动作表示</td><td>神经网络回归出的姿态</td><td>真实动捕帧，原样播放</td><td>网络重建出的姿态，不再存储动捕库</td></tr>
+                <tr><td>核心操作</td><td>前向推理 <code>pose = f(state)</code></td><td>最近邻检索 + 跳帧 + 混合</td><td>Projector 近似最近邻，Stepper 推进，Decompressor 解码姿态</td></tr>
+                <tr><td>训练</td><td>需要训练网络</td><td>不需要训练，只需要预处理和建索引</td><td>四个网络分别训练</td></tr>
+                <tr><td>是否要相位/步态标签</td><td>PFNN 要相位；MANN 要动作类型</td><td>不需要相位，不需要步态标签；靠特征权重控制</td><td>同 Basic MM，但特征和数据库都被网络“吸收”</td></tr>
+                <tr><td>主要代价</td><td>可能平滑、平均化、控制性较弱</td><td>内存与运行时随数据量线性增长</td><td>训练更复杂；Projector 精度决定上限</td></tr>
+            </tbody>
+        </table>
+
+        <p>这也解释了为什么 Motion Matching 会被游戏工业长期采用：动作质量等于原始动捕质量，动画师可以实时调特征权重来改行为，出错时能直接看到匹配到了哪一帧、为什么匹配。代价是数据库越大越吃内存，而 Learned Motion Matching 正是冲着这个代价来的。</p>
+
+        <h2>两份材料的分工</h2>
+
+        <table>
+            <thead>
+                <tr><th>材料</th><th>它是什么</th><th>重点回答的问题</th><th>局限</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Clavet 2016 GDC 幻灯片</strong><br><code>Motion Matching and The Road to Next-Gen Animation</code></td>
+                    <td>Ubisoft Montreal 的 Simon Clavet 在 GDC 2016 的演讲，107 页幻灯片，以《For Honor》为案例</td>
+                    <td>为什么传统状态机/混合树撑不住；Motion Matching 的暴力检索思想；姿态/轨迹/站姿匹配；生产工作流、事件系统、程序化修补（朝向、时间缩放、滑步、坡面、脊柱俯仰）</td>
+                    <td>没有实验数据、没有严格公式；大量页面是梗图、引擎截图和现场演示；优化只列了 LOD、KD-Tree、Motion Shaders 等方向，没有展开</td>
+                </tr>
+                <tr>
+                    <td><strong>Holden 2020《Learned Motion Matching》</strong><br>ACM TOG 39(4), SIGGRAPH 2020</td>
+                    <td>Ubisoft La Forge 与 Concordia University 的正式论文，13 页</td>
+                    <td>把 Basic Motion Matching 写成“特征向量 + 匹配库 + 最近邻”的形式；用 Projector、Stepper、Decompressor 替换三个阶段；Compressor 提供隐变量；网络结构、损失、训练细节、场景实验、性能与用户研究</td>
+                    <td>作者自己承认：Projector 没有插值出训练集外的新动作；训练是分阶段而非端到端；某些场景动作更平滑、被部分被试认为不如原版“脆”</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>两条时间线并行：一条是检索式动画从 Motion Graphs、Motion Fields 走到 Motion Matching；另一条是神经网络生成从 PFNN、MANN 走到 Learned Motion Matching。下图把这两条线和本教程的章节位置放在一起：</p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 980 300" role="img" aria-label="动画控制发展时间线：2002 Motion Graphs、2010 Motion Fields、2013 GDC Hitman RL、2016 GDC Motion Matching、2017 PFNN、2018 MANN、2020 Learned Motion Matching">
+                <line x1="40" y1="150" x2="950" y2="150" stroke="var(--text-muted)" stroke-width="2"/>
+                <polygon points="950,145 960,150 950,155" fill="var(--text-muted)"/>
+                <!-- 2002 上 -->
+                <circle cx="90" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="90" y1="144" x2="90" y2="112" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="90" y="96" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2002</text>
+                <text x="90" y="76" text-anchor="middle" fill="var(--text-muted)" font-size="13">Motion Graphs</text>
+                <!-- 2010 下 -->
+                <circle cx="220" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="220" y1="156" x2="220" y2="188" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="220" y="208" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2010</text>
+                <text x="220" y="228" text-anchor="middle" fill="var(--text-muted)" font-size="13">Motion Fields</text>
+                <!-- 2013 上 -->
+                <circle cx="350" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="350" y1="144" x2="350" y2="112" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="350" y="96" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2013</text>
+                <text x="350" y="76" text-anchor="middle" fill="var(--text-muted)" font-size="13">GDC：Hitman RL 移动</text>
+                <!-- 2016 下，高亮 -->
+                <circle cx="495" cy="150" r="8" fill="var(--callout-warning-bar)"/>
+                <line x1="495" y1="158" x2="495" y2="188" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <text x="495" y="208" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2016</text>
+                <text x="495" y="228" text-anchor="middle" fill="var(--callout-warning-bar)" font-size="13">GDC：Motion Matching</text>
+                <!-- 2017 上 -->
+                <circle cx="630" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="630" y1="144" x2="630" y2="112" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="630" y="96" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2017</text>
+                <text x="630" y="76" text-anchor="middle" fill="var(--text-muted)" font-size="13">PFNN</text>
+                <!-- 2018 下 -->
+                <circle cx="745" cy="150" r="6" fill="var(--primary)"/>
+                <line x1="745" y1="156" x2="745" y2="188" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="745" y="208" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2018</text>
+                <text x="745" y="228" text-anchor="middle" fill="var(--text-muted)" font-size="13">MANN（SIGGRAPH）</text>
+                <!-- 2020 上 -->
+                <circle cx="870" cy="150" r="7" fill="var(--callout-tip-bar)"/>
+                <line x1="870" y1="144" x2="870" y2="112" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="870" y="96" text-anchor="middle" fill="var(--text-strong)" font-size="15" font-weight="bold">2020</text>
+                <text x="870" y="76" text-anchor="middle" fill="var(--callout-tip-bar)" font-size="13">Learned Motion Matching</text>
+                <!-- 分段标注 -->
+                <text x="170" y="278" text-anchor="middle" fill="var(--text-muted)" font-size="13">检索式动画：图 / 场 → 直接匹配</text>
+                <text x="755" y="278" text-anchor="middle" fill="var(--text-muted)" font-size="13">神经生成与可学习匹配</text>
+            </svg>
+            <figcaption>Motion Matching（橙色）是检索式动画路线的分水岭；PFNN/MANN 是并行分支；2020 年 Learned Motion Matching 把两者接在一起</figcaption>
+        </figure>
+
+        <h2>两份材料的章节依赖</h2>
+
+        <p>先读“前史”，再读 Clavet 的核心算法与工程实践；第 5 章开始进入 Holden 的论文。第 8 章把所有路线合并对比，最后回到原文：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A["01 导读"] --> B["02 前史：状态机到运动场"]
+    B --> C["03 Clavet 核心算法"]
+    C --> D["04 Clavet 工程工作流"]
+    C --> E["05 Basic MM 形式化"]
+    E --> F["06 四个网络与训练"]
+    F --> G["07 实验、用户研究与讨论"]
+    D --> H["08 横向对比与读原文路线"]
+    G --> H
+</pre>
+            <figcaption>章节递进：Clavet 侧是“思想 → 工程”，Holden 侧是“形式化 → 架构 → 实验”，第 8 章收束</figcaption>
+        </figure>
+
+        <h2>怎么读这两份原文</h2>
+
+        <div class="callout callout-tip">
+            <strong>读 Clavet 幻灯片</strong>：不要逐页精读梗图和引擎截图。先读第 2 章了解它要回答的四个问题，再按以下线索翻：
+            <ul>
+                <li>前半段（状态机、Blend Tree、Motion Graphs、Motion Fields）：看问题是怎么被逼出来的；</li>
+                <li>“Algorithm: Every frame, look at all mocap and jump at the best place”：这是全篇核心；</li>
+                <li>“Step 2: Code”和“ComputeCost”几页：把伪代码和代价函数抄下来；</li>
+                <li>后半段“Workflow”到“Spine Pitch Bending”：看工业落地要补哪些程序化层；</li>
+                <li>最后“Conclusion”的 DATA → MATCHING ← GOAL 和三个优势，是全篇论点。</li>
+            </ul>
+        </div>
+
+        <div class="callout callout-tip">
+            <strong>读 Holden 论文</strong>：第 3 节（Basic Motion Matching）和第 4 节（Learned Motion Matching）是核心；第 5–6 节是场景与实验；附录 A–D 讲工程细节。建议先读第 3 节检查自己对 Basic MM 的形式化是否和论文一致，再读第 4 节的 D/C/S/P 四个网络，最后看第 6.2 节的性能表和 6.4 节的用户研究——你会发现作者并没有宣称 Learned 版在所有方面完胜原版。
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>Motion Matching 的本质是“每帧在动捕库里检索最合适的帧并跳转”，不是训练一个姿态回归器；公式上就是 DATA 与 GOAL 的匹配。</li>
+            <li>Clavet 2016 是工程演讲：算法核心只有几页，后半段大量篇幅在讲事件、轨迹模拟和程序化修补。</li>
+            <li>Holden 2020 把 Basic MM 形式化为特征向量、姿态向量和最近邻检索，再用 Projector、Stepper、Decompressor 三个网络替换三个阶段，用 Compressor 提供隐变量。</li>
+            <li>学习顺序：先建立 Clavet 的直觉，再看论文形式化，最后看 Learned 版如何保留 MM 的性质并去掉数据库。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>延伸阅读</strong>：
+            <ul>
+                <li>Simon Clavet, <em>Motion Matching and The Road to Next-Gen Animation</em>, GDC 2016（本地 PDF）</li>
+                <li>Daniel Holden et al., <em>Learned Motion Matching</em>, ACM TOG 39(4), 2020（本地 PDF）</li>
+                <li>AI4Animation 代码仓库：<a href="https://github.com/sebastianstarke/AI4Animation" target="_blank">github.com/sebastianstarke/AI4Animation</a>（包含 PFNN、MANN 与 Learned Motion Matching 相关实现）</li>
+            </ul>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="02-history.html">下一章：前史：从状态机爆炸到运动图与运动场 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

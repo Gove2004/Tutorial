@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>课程总结 - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div class="page-toolbar">
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
+    <main>
+        <h1>课程总结</h1>
+        <p class="intro">全课程知识点浓缩，供快速复习。每条结论都能独立成立；需要展开时点卡片标题回到对应章节。</p>
+
+        <h2>知识地图</h2>
+        <p>两条主线在第 8 章汇合：左边是 Clavet 的检索式工程路线，右边是 Holden 对 Basic MM 的形式化与可学习替代：</p>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A["01 导读：DATA + GOAL → MATCHING"] --> B["02 前史：状态机到运动场"]
+    B --> C["03 Clavet 算法：每帧暴力搜索"]
+    C --> D["04 Clavet 工程：事件、轨迹与修补"]
+    C --> E["05 Basic MM 形式化：X/Y 与最近邻"]
+    E --> F["06 四个网络：C、D、S、P"]
+    F --> G["07 实验、用户研究与讨论"]
+    D --> H["08 横向对比与读原文路线"]
+    G --> H
+    E --> H
+    F --> H
+    H --> I["conclusion：快速复习"]
+</pre>
+            <figcaption>章节依赖：理解 Clavet 的代价函数后才能读 Basic MM 形式化；四个网络建立在 X/Y/Z 定义之上；第 8 章需要两侧都读过</figcaption>
+        </figure>
+
+        <h2>逐章要点</h2>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-overview.html">01 - 导读：Motion Matching 是什么，两份材料怎么读</a></h3>
+                <ul>
+                    <li>Motion Matching 的本质是每帧/每 N 帧在动捕库里检索最合适的帧并跳转，不是训练一个姿态回归器。</li>
+                    <li>Clavet 2016 是 GDC 工程演讲（107 页幻灯片）；Holden 2020 是 SIGGRAPH 论文（13 页），把 Basic MM 形式化并替换成四个网络。</li>
+                    <li>发展线：状态机/Blend Tree → Motion Graphs → Motion Fields → Motion Matching（2016）→ Learned Motion Matching（2020）；PFNN（2017）/MANN（2018）是并行的神经生成支线。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：把 Learned Motion Matching 当成“像 PFNN 一样生成新动作”的模型；它实际是在学习 Motion Matching 的三个运行时阶段，作者明确不追求插值新动作。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-history.html">02 - 前史：从状态机爆炸到运动图与运动场</a></h3>
+                <ul>
+                    <li>状态机和 Blend Tree 的问题是组合爆炸和手工维度：动作越多、输入越自由，过渡边和树越难维护。</li>
+                    <li>Motion Graphs 把片段变成图上的路径，但需要稠密图；Motion Fields 用高维向量场替代图，数学门槛高。</li>
+                    <li>Motion Matching 只借 Motion Fields 的核心直觉：<strong>We can jump to any other frame whenever we want.</strong></li>
+                    <li>候选代价 = 当前处境匹配 + 后续运动是否把角色带向目标；两者都为 0 时代价为 0。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：以为 Motion Matching 复现了 Motion Fields 的向量场方程；Clavet 明确说“我们不打算碰那些可怕的方程”，只借“任意帧可跳”的想法。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="03-clavet-algorithm.html">03 - Clavet 原版 Motion Matching：每帧暴力搜索</a></h3>
+                <ul>
+                    <li>每帧遍历全部候选帧：<code>totalCost = ComputeCurrentCost + responsivity × ComputeFutureCost</code>，取最小。</li>
+                    <li>当前代价匹配少量姿态/速度特征：局部速度、双脚位置与速度、武器位置等；特征随动画预计算。</li>
+                    <li>未来代价比较候选的预测轨迹与目标轨迹（位置、朝向、速度/加速度），并可加入未来站姿匹配来发现过渡。</li>
+                    <li>同位置容差 0.2 秒（同 AnimIndex 且时间差 &lt; 0.2s 不重触发），跳转时用 0.25 秒混合。</li>
+                    <li>responsivity 滑块在 Realism 与 Comfort 之间权衡；原版是 O(N) 全库扫描。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：只按目标轨迹选候选而忽略当前姿态/速度匹配，角色姿态会跳变漂移；去掉 0.2 秒同位置容差则容易每帧反复重启混合，动作抖动。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-clavet-production.html">04 - Clavet 的工程工作流：事件、轨迹与程序化修补</a></h3>
+                <ul>
+                    <li>流水线：动捕标注 → Gameplay 发 request（目标轨迹 + 事件约束）→ 匹配 → Procedural Warping 精确对齐场景。</li>
+                    <li>事件系统允许片段请求“开始后 0.8 秒触发某事件”，事件带类型与约束（如方向、对手站姿），由匹配器同时检查。</li>
+                    <li>轨迹模拟：代码控制 simulation point，spring-damper 平滑速度，约 15 cm 实体钳制；未来轨迹用真实物理模拟预测，遇墙/台阶会被挡住。</li>
+                    <li>程序化修补：朝向修正、时间缩放（宁可滑步也不极端放快）、脚尖锁定、坡面变形、脊柱俯仰；IK 只补动画缺失部分。</li>
+                    <li>结论：DATA → MATCHING ← GOAL；优势是高质量、可控响应、最少手工过渡。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：把程序化修补当成可选项。坡面变形要“宁滑不穿、绝不反关节”；没有这些层，纯匹配在墙、坡、急停处会穿地、滑步或偏离玩法位置。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-learned-foundations.html">05 - Learned Motion Matching 的基础：Basic MM 形式化与瓶颈</a></h3>
+                <ul>
+                    <li>Basic MM 的强项是质量、灵活、可预测、易调试；代价是内存/运行时间随数据与特征维数线性增长。</li>
+                    <li>Locomotion 特征 \(\mathbf{x}\in\mathbb{R}^{27}\)：未来 20/40/60 帧轨迹位置与朝向、双脚位置与速度、髋速度；按标准差归一化，默认权重 1。</li>
+                    <li>姿态 \(\mathbf{y}\) 含关节平移/旋转与速度、根速度及任务输出 \(\mathbf{o}\)；匹配库 \(\mathbf{X}\)、动画库 \(\mathbf{Y}\) 同索引。</li>
+                    <li>检索式 (1)：\(k^*=\arg\min_k\|\hat{\mathbf{x}}-\mathbf{x}_k\|^2\)；跳转后用惯性化混合；加速可用 KD-Tree、体素表、聚类，论文用两层 AABB（16/64 帧分组）。</li>
+                    <li>三个可替换阶段：Projection（检索）→ Stepping（推进）→ Decompression（取姿态）。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：把 27 维当成所有场景的固定特征维数（Table 2 中从 19 到 55 维都有）；或者以为特征向量能唯一确定全身姿态——正因为不能，才需要隐变量 \(z\)。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="06-learned-architecture.html">06 - 四个网络：Projector、Stepper、Decompressor、Compressor</a></h3>
+                <ul>
+                    <li>Compressor \(\mathcal{C}\)（5×512 ELU）把姿态压成 32 维隐变量 \(z\)；Decompressor \(\mathcal{D}\)（3×512 ReLU）从 \((x,z)\) 重建姿态。</li>
+                    <li>\(\mathcal{D}\) 的损失用 FK 计算局部/角色空间位置误差，加局部/隐变量速度项与 \(z\) 的 L2/L1/时间平滑正则；朴素 MSE 会抖。</li>
+                    <li>Stepper \(\mathcal{S}\)（4×512 ReLU）输出 \((\delta x,\delta z)\)，在 \(s=2N\) 窗口上自回归训练；损失为特征/隐变量的值误差与速度误差。</li>
+                    <li>Projector \(\mathcal{P}\)（6×512 ReLU）对 \(X\) 加幅度可调的噪声，回归真实最近邻 \(x_{k^*},z_{k^*}\)，并加距离损失；最大、对质量影响最大。</li>
+                    <li>训练：PyTorch + RAdam，batch 32，lr 0.001 每 1000 步 ×0.99，z 32 维，最多 500k 迭代，CPU 单线程；先 C+D 得到 Z，再并行训练 S/P。</li>
+                    <li>部署三档：MM（X+Y）、DMM（X+Z，D 解码）、LMM（仅网络权重，P 每 N 帧重置 + S 每帧推进 + D 解码）。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：以为只用 D+S 就能不存 X/Z；启动时的初始特征/隐变量仍需从 X、Z 查得（或由 Projector 给出），只有完整的 LMM（含 P）才完全去掉数据库。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="07-learned-experiments.html">07 - Learned Motion Matching 的实验、用户研究与讨论</a></h3>
+                <ul>
+                    <li>六个场景：Locomotion、Terrain（脚尖地形高度 + 地毯展开增强）、Chair、Interaction、Dog、Bear；另有 User-Study 54 关节 30 Hz 数据。</li>
+                    <li>视觉上 LMM 与 Basic MM 难以分辨；相对 PFNN/MANN，LMM 保留更多原始细节，Dog 场景 LMM 262 μs vs MANN 2440 μs。</li>
+                    <li>内存：Bear Basic MM 995.6 MB → DMM 238.3 MB → LMM 7.1 MB；但小数据 Chair 场景 LMM 10.7 MB 高于 DMM 6.3 MB；Locomotion 推理 90 μs → 197 μs。</li>
+                    <li>Decompressor 在 Terrain 上平均位置误差 1.4 cm（std 1.1 cm）；路径跟随权重需按目标调；崎岖地形必须同时有地形数据和 IK。</li>
+                    <li>用户研究（34 人）：质量无显著偏好（2/10/11/10/1），响应性略偏 Basic MM（2/13/13/4/2），10 次分类正确数集中在 4–7 次；32/34 认为可互相替代。</li>
+                    <li>讨论：多网络利于调试、D 可单独用、不同动力学分工、Projector 负责重置；作者故意不追求泛化，不插值新动作；Projector 是最大瓶颈。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：把用户研究读成“LMM 质量显著更高”或把“内存更省”推广到所有场景；论文明确说质量无显著偏好，小数据场景 DMM 更划算。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="08-lineage-and-reading.html">08 - 串联 PFNN、MANN 与 Motion Matching：对比、批判与读原文路线</a></h3>
+                <ul>
+                    <li>四条路线解决同一问题：PFNN/MANN 用条件网络生成姿态；Basic MM 检索真实动捕；LMM 用网络模拟检索的三个阶段。</li>
+                    <li>PFNN 需要相位；MANN 用模式门控；Basic MM 不要相位但需数据库；LMM 保留特征权重语义但要训练、且不泛化新动作。</li>
+                    <li>批判性视角：不要排成简单进化链；LMM 不是纯生成模型；“难分辨”不等于“质量更高”；数据覆盖和后处理始终关键。</li>
+                    <li>读原文路线：Clavet 先看骨架再补工程细节；Holden 先看图 2/3 + Section 3–4，再看 Algorithm 1–3 与实验，最后读讨论/附录。</li>
+                    <li>实践顺序：Basic MM → 轨迹模拟与朝向修正 → DMM（C+D）→ LMM（加 S、P）→ IK 与后处理。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：把 PFNN/MANN 当作“过时方案”或把 LMM 当作“全面替代”。它们分别适合不同预算、数据规模和控制需求；论文的贡献是给出一种可行的折中。
+                </div>
+            </div>
+        </div>
+
+        <h2>核心概念速查表</h2>
+
+        <table>
+            <thead>
+                <tr><th>概念</th><th>一句话结论</th><th>出处</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Motion Matching 本质</td><td>每帧/每 N 帧在动捕库中检索总代价最小的帧，必要时跳转并混合</td><td><a href="01-overview.html">第 1 章</a></td></tr>
+                <tr><td>状态机/Blend Tree 问题</td><td>候选与过渡靠人工预设，动作/输入一多就组合爆炸</td><td><a href="02-history.html">第 2 章</a></td></tr>
+                <tr><td>Motion Graphs / Motion Fields</td><td>前者是动画图上的路径；后者是高维运动场；MM 只借“任意帧可跳”</td><td><a href="02-history.html">第 2 章</a></td></tr>
+                <tr><td>代价函数</td><td><code>currentCost + responsivity × futureCost</code></td><td><a href="03-clavet-algorithm.html">第 3 章</a></td></tr>
+                <tr><td>姿态/速度匹配</td><td>只匹配少量特征（局部速度、双脚位置与速度、武器位置等），预计算保存</td><td><a href="03-clavet-algorithm.html">第 3 章</a></td></tr>
+                <tr><td>轨迹匹配</td><td>比较候选预测轨迹与目标轨迹的位置、朝向、速度/加速度；可加未来站姿</td><td><a href="03-clavet-algorithm.html">第 3 章</a></td></tr>
+                <tr><td>0.2 s / 0.25 s</td><td>同 AnimIndex 且时间差 &lt; 0.2s 不跳转；真跳转用 0.25s 混合</td><td><a href="03-clavet-algorithm.html">第 3 章</a></td></tr>
+                <tr><td>responsivity</td><td>未来代价的权重，Realism ↔ Comfort 连续滑块</td><td><a href="03-clavet-algorithm.html">第 3 章</a></td></tr>
+                <tr><td>事件匹配</td><td>片段请求“开始后 0.8 秒发生某事件”，事件有类型和约束，与 Goal 一起匹配</td><td><a href="04-clavet-production.html">第 4 章</a></td></tr>
+                <tr><td>实体钳制</td><td>动画位移相对玩法模拟点最多偏约 15 cm，防止角色脱离权威位置</td><td><a href="04-clavet-production.html">第 4 章</a></td></tr>
+                <tr><td>Procedural Warping</td><td>朝向修正、时间缩放、脚尖锁定、坡面变形、脊柱俯仰；IK 只补缺失</td><td><a href="04-clavet-production.html">第 4 章</a></td></tr>
+                <tr><td>特征向量 \(x\)</td><td>Locomotion 为 27 维；未来轨迹、双脚、髋速度；按标准差归一化</td><td><a href="05-learned-foundations.html">第 5 章</a></td></tr>
+                <tr><td>式 (1)</td><td>\(k^*=\arg\min_k\|\hat{x}-x_k\|^2\)</td><td><a href="05-learned-foundations.html">第 5 章</a></td></tr>
+                <tr><td>惯性化混合</td><td>Basic MM 跳转后使用的平滑衔接方式（inertialization blending）</td><td><a href="05-learned-foundations.html">第 5 章</a></td></tr>
+                <tr><td>AABB 层次</td><td>论文用 16 帧、64 帧两层轴对齐包围盒加速最近邻，比 KD-Tree 更可预测</td><td><a href="05-learned-foundations.html">第 5 章</a></td></tr>
+                <tr><td>Compressor \(\mathcal{C}\)</td><td>姿态 + FK 编码 → 32 维隐变量；仅训练时需要，5×512 ELU</td><td><a href="06-learned-architecture.html">第 6 章</a></td></tr>
+                <tr><td>Decompressor \(\mathcal{D}\)</td><td>\((x,z)\) → 姿态；3×512 ReLU；用 FK 位置 + 速度损失，非 MSE</td><td><a href="06-learned-architecture.html">第 6 章</a></td></tr>
+                <tr><td>Stepper \(\mathcal{S}\)</td><td>\((x_i,z_i)\) → \((\delta x,\delta z)\)；自回归窗口 \(s=2N\)；4×512 ReLU</td><td><a href="06-learned-architecture.html">第 6 章</a></td></tr>
+                <tr><td>Projector \(\mathcal{P}\)</td><td>查询 \(\hat{x}\) → 近似 \((x_{k^*},z_{k^*})\)；带噪声增强与距离损失；6×512 ReLU</td><td><a href="06-learned-architecture.html">第 6 章</a></td></tr>
+                <tr><td>MM / DMM / LMM</td><td>MM 存 X+Y；DMM 存 X+Z 用 D 解码；LMM 只存 D/S/P 权重</td><td><a href="06-learned-architecture.html">第 6 章</a></td></tr>
+                <tr><td>Table 3 内存</td><td>Bear 995.6 → 238.3 → 7.1 MB；Locomotion 52.1 → 21.4 → 5.3 MB；Chair LMM 10.7 MB &gt; DMM 6.3 MB</td><td><a href="07-learned-experiments.html">第 7 章</a></td></tr>
+                <tr><td>用户研究</td><td>34 人；质量无显著偏好，响应性略偏 Basic MM；32/34 接受相互替代</td><td><a href="07-learned-experiments.html">第 7 章</a></td></tr>
+                <tr><td>泛化态度</td><td>作者故意不泛化、不插值新动作；靠数据覆盖和特征权重控制行为</td><td><a href="07-learned-experiments.html">第 7 章</a></td></tr>
+            </tbody>
+        </table>
+
+        <h2>算法与关键数字速查</h2>
+
+        <p><strong>Basic MM 单帧更新（Clavet 结构）：</strong></p>
+
+<pre><code class="language-csharp">// 每帧：推进、采样、全库扫描、判断是否需要跳转
+currentTime += dt;
+currentPose = Evaluate(currentAnimIndex, currentTime);
+best = argmin over all candidates:
+    cost = currentCost(currentPose, candidate)
+         + responsivity * futureCost(candidate, goal);
+if (!(best.animIndex == currentAnimIndex &amp;&amp; abs(currentTime - best.time) &lt; 0.2f))
+{
+    currentAnimIndex = best.animIndex;
+    currentTime = best.time;
+    PlayAnimStartingAtTime(currentAnimIndex, currentTime, 0.25f);
+}
+</code></pre>
+
+        <p><strong>LMM 推理循环（每 N 帧一次 Projector）：</strong></p>
+
+<pre><code class="language-text">每 N 帧或输入显著变化：
+    (x̄, z̄) = P(x̂)                     # 近似最近邻
+    跳到 (x̄, z̄)，必要时 inertialization blending
+每帧：
+    (δx, δz) = S(x, z)
+    x ← x + δx; z ← z + δz
+    pose = D(x, z)                       # 含脚接触等任务输出
+</code></pre>
+
+        <p><strong>必须记住的数字：</strong></p>
+        <ul>
+            <li>Clavet：同位置容差 0.2 s；混合 0.25 s；事件示例 0.8 s；实体钳制约 15 cm；responsivity 默认约 1.0。</li>
+            <li>LMM：Locomotion 特征 27 维；隐变量 32 维；网络隐藏层 512；Stepper 窗口 \(s=2N\)，\(N\approx10\)；batch 32；学习率 0.001；每 1000 步 ×0.99。</li>
+            <li>结构：C 5 层 ELU；D 3 层 ReLU；S 4 层 ReLU；P 6 层 ReLU。</li>
+            <li>结果：Decompressor Terrain 平均位置误差 1.4 cm（std 1.1 cm）；Locomotion 推理 90→197 μs；Bear 946→340 μs，内存 995.6→7.1 MB；Dog LMM 262 μs vs MANN 2440 μs。</li>
+            <li>用户研究：34 人（17 名业内人士）；质量 2/10/11/10/1；响应性 2/13/13/4/2；32/34 认为可替代。</li>
+        </ul>
+
+        <h2>全课程陷阱清单</h2>
+
+        <table>
+            <thead>
+                <tr><th>症状</th><th>原因</th><th>解决</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>角色每帧抖动、反复重启混合</td><td>没有同位置容差，最优候选微小变化就触发跳转</td><td>同一动画且时间差 &lt; 0.2 s 视为同位置；仅真跳转时用 0.25 s 混合</td></tr>
+                <tr><td>角色朝目标移动但姿态乱跳/漂移</td><td>没做姿态/速度匹配，或特征未预计算</td><td>匹配少量关键特征（局部速度、双脚位置与速度等）并随动画预计算</td></tr>
+                <tr><td>角色选到“穿墙”的动画片段</td><td>未来轨迹靠线性外推，没有考虑碰撞</td><td>用真实模拟代码预测未来轨迹，遇到墙/台阶截断</td></tr>
+                <tr><td>角色逐渐偏离碰撞体或交互点</td><td>动画位移与玩法模拟点越飘越远</td><td>代码控制 simulation point，spring-damper 速度，实体钳制约 15 cm</td></tr>
+                <tr><td>斜坡上穿地、膝盖反关节或身体抖动</td><td>坡面变形不平滑、髋部下拉过猛、IK 强行拉直腿</td><td>平滑地面、hip 平滑下拉、“宁滑不穿”、绝不 hyper-extend；IK 只补缺失</td></tr>
+                <tr><td>支撑脚在地上滑</td><td>频繁混合/追赶 gameplay 速度，没有脚锁</td><td>脚在主动画中几乎不动时 lock toe；宁接受少量滑动，不极端缩放时间</td></tr>
+                <tr><td>Decompressor 重建动作抖、带噪声</td><td>使用了朴素 MSE 损失</td><td>FK 局部/角色空间位置 L1 + 局部/隐变量速度 L1 + z 的 L2/L1/时间平滑正则</td></tr>
+                <tr><td>LMM 运行一段时间后卡进小循环或漂离数据分布</td><td>Stepper 自回归累积误差</td><td>Projector 每 N 帧重置状态 + inertialization blending 衔接跳转</td></tr>
+                <tr><td>小数据集上 LMM 内存反而更大、训练很久</td><td>网络权重是固定开销，小数据无法摊薄</td><td>小数据用 DMM（Basic MM 检索 + D）；LMM 留给大数据或可接受训练成本的场景</td></tr>
+                <tr><td>崎岖地形脚穿地或动作不自然</td><td>关闭 IK，或训练数据只有平地</td><td>输出脚接触 + IK；用覆盖地形的数据（如“地毯展开”增强）训练</td></tr>
+                <tr><td>用户觉得 LMM 更平滑但不够“脆”</td><td>Projector 网络大、回归倾向平滑；用户研究观察</td><td>调特征权重/模型规模/混合；接受这是感知折中，不声称全面超越</td></tr>
+                <tr><td>把用户研究误读成“质量显著更高”</td><td>34 人、单一项目、主观 Likert；质量无显著偏好</td><td>记住结论是“难以分辨、响应性略偏 MM、32/34 接受替代”</td></tr>
+            </tbody>
+        </table>
+
+        <h2>进阶学习路径</h2>
+
+        <ol>
+            <li><strong>精读三篇前置/对照论文</strong>：Holden et al. 2017（PFNN，相位函数化神经网络）、Zhang et al. 2018（MANN，模式自适应网络）、Starke et al. 2019（端到端神经角色控制器），再回看 Learned Motion Matching 的第 6–8 节，会比较清楚“生成式 vs 检索式”的取舍。</li>
+            <li><strong>看补充材料与演示</strong>：Holden 2020 的 supplementary video 中有视觉对比、路径跟随、IK/地形消融和用户研究片段；Clavet 2016 的现场演示能帮助理解“关掉混合”“关掉姿态匹配”“全修补叠加”的差别。</li>
+            <li><strong>读代码</strong>：从 <a href="https://github.com/sebastianstarke/AI4Animation" target="_blank">AI4Animation</a> 入手，重点看 Motion Matching 与 Learned Motion Matching 的特征构造、网络定义、训练循环和推理调度；对照本教程第 5–6 章，确认每个张量的含义。</li>
+            <li><strong>做一个小实现</strong>：按第 8 章的顺序，从 Basic MM 的暴力检索开始，逐步加轨迹模拟、朝向修正、DMM、LMM 和 IK；每一步都保留失败样例，这比只跑通成功样例更能理解各模块的边界。</li>
+            <li><strong>继续关注的方向</strong>：memory layers 提升 Projector 精度而不涨运行时、端到端训练、更多“匹配对象”（表面、交互伙伴、多角色同步）、以及把 Learned MM 与物理模拟/程序化动作结合。</li>
+        </ol>
+
+        <div class="callout callout-tip">
+            <strong>复习建议</strong>：先只看知识地图和速查表回忆细节，卡住的条目再点回对应章节——比通读一遍更有效。如果只能记三件事，就记：<strong>DATA + GOAL → MATCHING</strong>、<strong>Projector / Stepper / Decompressor 各自替代什么</strong>、<strong>Table 3 的内存收益与用户研究的真实结论</strong>。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="08-lineage-and-reading.html">回到第 8 章 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

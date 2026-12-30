@@ -30,51 +30,53 @@
             font-size: 1.1rem;
         }
         .catalog {
-            display: flex;
-            flex-direction: column;
-            gap: 1rem;
             max-width: 960px;
             margin: 2rem auto;
             padding: 0 2rem 4rem;
         }
-        .category {
+        .view {
+            animation: viewIn 0.22s ease-out;
+        }
+        @keyframes viewIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .category-list {
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+        }
+        .category-card {
+            display: flex;
+            align-items: center;
+            gap: 0.85rem;
+            padding: 1.35rem 1.5rem;
             background: #1e293b;
             border: 1px solid #334155;
             border-radius: 12px;
-            overflow: hidden;
-            transition: border-color 0.2s, box-shadow 0.2s;
+            color: inherit;
+            text-decoration: none;
+            transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s, background 0.2s;
         }
-        .category[open] {
-            border-color: #475569;
-            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+        .category-card:hover {
+            transform: translateY(-2px);
+            border-color: #818cf8;
+            background: #202e44;
+            box-shadow: 0 8px 24px rgba(129, 140, 248, 0.12);
         }
-        .category-head {
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
-            padding: 1.2rem 1.4rem;
-            cursor: pointer;
-            user-select: none;
-            list-style: none;
-            transition: background 0.2s;
-        }
-        .category-head::-webkit-details-marker {
-            display: none;
-        }
-        .category-head:hover {
-            background: #243247;
-        }
-        .category-head:focus-visible {
+        .category-card:focus-visible,
+        .back-link:focus-visible {
             outline: 2px solid #818cf8;
-            outline-offset: -2px;
+            outline-offset: 2px;
         }
-        .category-head h2 {
-            font-size: 1.25rem;
+        .category-card h2 {
+            font-size: 1.3rem;
             font-weight: 600;
             color: #f1f5f9;
             letter-spacing: 0.01em;
         }
-        .category-head h2::before {
+        .category-card h2::before,
+        .detail-head h2::before {
             content: "";
             display: inline-block;
             width: 4px;
@@ -93,29 +95,41 @@
             background: #172033;
             white-space: nowrap;
         }
-        .category-chevron {
+        .category-arrow {
             margin-left: auto;
-            flex: 0 0 auto;
-            width: 9px;
-            height: 9px;
-            margin-right: 0.2rem;
-            border-right: 1.8px solid #94a3b8;
-            border-bottom: 1.8px solid #94a3b8;
-            transform: rotate(45deg) translate(-2px, -2px);
-            transition: transform 0.2s, border-color 0.2s;
+            color: #64748b;
+            font-size: 1.2rem;
+            line-height: 1;
+            transition: transform 0.2s, color 0.2s;
         }
-        .category[open] .category-chevron {
-            transform: rotate(-135deg) translate(-2px, -2px);
-            border-color: #a5b4fc;
+        .category-card:hover .category-arrow {
+            color: #a5b4fc;
+            transform: translateX(4px);
         }
-        .category-body {
-            padding: 1.25rem 1.4rem 1.4rem;
-            border-top: 1px solid #334155;
-            animation: reveal 0.2s ease-out;
+        .back-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            margin-bottom: 1.1rem;
+            color: #94a3b8;
+            font-size: 0.92rem;
+            text-decoration: none;
+            transition: color 0.2s;
         }
-        @keyframes reveal {
-            from { opacity: 0; transform: translateY(-4px); }
-            to { opacity: 1; transform: translateY(0); }
+        .back-link:hover { color: #e2e8f0; }
+        .detail-head {
+            display: flex;
+            align-items: baseline;
+            gap: 0.75rem;
+            margin-bottom: 1.25rem;
+            padding-bottom: 0.85rem;
+            border-bottom: 1px solid #334155;
+        }
+        .detail-head h2 {
+            font-size: 1.45rem;
+            font-weight: 600;
+            color: #f1f5f9;
+            letter-spacing: 0.01em;
         }
         .courses {
             display: grid;
@@ -165,9 +179,9 @@
         @media (max-width: 480px) {
             .hero { padding: 2.5rem 1.25rem 1.5rem; }
             .hero h1 { font-size: 1.8rem; }
-            .catalog { padding: 0 1rem 3rem; gap: 0.75rem; }
-            .category-head { padding: 1rem 1.1rem; }
-            .category-body { padding: 1rem 1.1rem 1.1rem; }
+            .catalog { padding: 0 1rem 3rem; }
+            .category-card { padding: 1.1rem 1.15rem; }
+            .detail-head h2 { font-size: 1.3rem; }
             .courses { grid-template-columns: 1fr; }
             .card { padding: 1.25rem; }
         }
@@ -176,72 +190,247 @@
 <body>
     <div class="hero">
         <h1>Learning Hub</h1>
-        <p>系统化教程合集，双击即学</p>
+        <p>系统化教程合集，按大类进入学习</p>
     </div>
-    <div class="catalog" id="course-list"></div>
+    <main class="catalog" id="course-list" aria-live="polite"></main>
     <footer>Built with make-tutorial</footer>
 
     <script>
+    /* COURSE_DATA_START */
+    const FALLBACK_COURSES = [
+    {
+        "dir": "强化学习/pytorch-rl-tutorial",
+        "title": "PyTorch 强化学习教程 - 目录",
+        "chapters": 11,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "强化学习/rl-tutorial",
+        "title": "动手做强化学习 · 从直觉到实战的系统教程",
+        "chapters": 11,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "游戏开发/RainWorld源码导读",
+        "title": "Rain World 反编译源码深度导读",
+        "chapters": 15,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "游戏开发/Unity-DOTS-NGO-入门教程",
+        "title": "Unity DOTS 与 Netcode for GameObjects 入门教程",
+        "chapters": 11,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "游戏开发/Unity渲染教程",
+        "title": "Unity 渲染教程",
+        "chapters": 18,
+        "updated": "2026-11-25"
+    },
+    {
+        "dir": "游戏开发/ecs-dot-tutorial",
+        "title": "ECS 与 Unity DOTS 入门到精通",
+        "chapters": 10,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "游戏开发/unity-mirror-networking",
+        "title": "Unity Mirror 从入门到底层 - 教程目录",
+        "chapters": 10,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "游戏开发/游戏性能优化教程",
+        "title": "游戏性能优化实战教程 - 从策略到分析体系",
+        "chapters": 14,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "游戏开发/肉鸽游戏设计教程",
+        "title": "肉鸽游戏设计教程 - 从三大特征到七套系统",
+        "chapters": 11,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "研究报告/研究报告写作教程",
+        "title": "研究报告写作教程 · 从结构到文字",
+        "chapters": 8,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "算法竞赛/算法竞赛教程",
+        "title": "算法竞赛：从入门到进阶 · 教程总目录",
+        "chapters": 12,
+        "updated": "2026-11-18"
+    },
+    {
+        "dir": "角色动画生成/AI4Animation 深度学习角色动画教程",
+        "title": "AI4Animation 深度学习角色动画教程 - 目录",
+        "chapters": 19,
+        "updated": "2026-12-24"
+    },
+    {
+        "dir": "角色动画生成/DeepPhase 论文导读",
+        "title": "DeepPhase 论文导读 - SIGGRAPH 2022",
+        "chapters": 7,
+        "updated": "2026-12-30"
+    },
+    {
+        "dir": "角色动画生成/Local Motion Phases 论文导读",
+        "title": "Local Motion Phases 论文导读 - SIGGRAPH 2020",
+        "chapters": 7,
+        "updated": "2026-12-30"
+    },
+    {
+        "dir": "角色动画生成/MANN论文精读教程",
+        "title": "MANN 论文精读教程",
+        "chapters": 7,
+        "updated": "2026-12-16"
+    },
+    {
+        "dir": "角色动画生成/MotionMatching论文精读教程",
+        "title": "Motion Matching 论文精读教程",
+        "chapters": 8,
+        "updated": "2026-12-24"
+    },
+    {
+        "dir": "角色动画生成/PFNN 论文导读",
+        "title": "PFNN 论文导读 - SIGGRAPH 2017",
+        "chapters": 7,
+        "updated": "2026-12-30"
+    },
+    {
+        "dir": "角色动画生成/发展史",
+        "title": "角色动画生成的深度学习发展史 - 完整教程",
+        "chapters": 8,
+        "updated": "2026-12-24"
+    }
+];
+    /* COURSE_DATA_END */
+
+    const PREFERRED_CATEGORIES = ['角色动画生成', '游戏开发', '强化学习', '算法竞赛', '研究报告'];
+    let allCourses = [];
+    let groups = new Map();
+    let categories = [];
+
     function escapeHtml(value) {
         return String(value).replace(/[&<>"']/g, ch => ({
             '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
         })[ch]);
     }
 
-    fetch('courses.json')
-        .then(r => r.json())
-        .then(courses => {
-            const el = document.getElementById('course-list');
-            if (!courses.length) {
-                el.innerHTML = '<div class="empty">暂无教程</div>';
-                return;
-            }
+    function buildGroups(courses) {
+        groups = new Map();
+        courses.forEach(course => {
+            const parts = String(course.dir || '').split('/').filter(Boolean);
+            const category = parts.length > 1 ? parts[0] : '未分类';
+            if (!groups.has(category)) groups.set(category, []);
+            groups.get(category).push(course);
+        });
+        categories = Array.from(groups.keys()).sort((a, b) => {
+            const ia = PREFERRED_CATEGORIES.indexOf(a);
+            const ib = PREFERRED_CATEGORIES.indexOf(b);
+            if (ia !== -1 && ib !== -1) return ia - ib;
+            if (ia !== -1) return -1;
+            if (ib !== -1) return 1;
+            return a.localeCompare(b, 'zh-Hans-CN');
+        });
+    }
 
-            const groups = new Map();
-            courses.forEach(course => {
-                const parts = String(course.dir || '').split('/').filter(Boolean);
-                const category = parts.length > 1 ? parts[0] : '未分类';
-                if (!groups.has(category)) groups.set(category, []);
-                groups.get(category).push(course);
-            });
+    function categoryFromHash() {
+        const raw = location.hash.replace(/^#\/?/, '');
+        if (!raw) return null;
+        try {
+            return decodeURIComponent(raw);
+        } catch (e) {
+            return null;
+        }
+    }
 
-            const preferred = ['角色动画生成', '游戏开发', '强化学习', '算法竞赛', '研究报告'];
-            const categories = Array.from(groups.keys()).sort((a, b) => {
-                const ia = preferred.indexOf(a);
-                const ib = preferred.indexOf(b);
-                if (ia !== -1 && ib !== -1) return ia - ib;
-                if (ia !== -1) return -1;
-                if (ib !== -1) return 1;
-                return a.localeCompare(b, 'zh-Hans-CN');
-            });
+    function courseCard(course) {
+        const href = course.href ? encodeURI(course.href) : `${encodeURI(course.dir)}/index.html`;
+        const primaryMeta = course.meta
+            ? `<span>${escapeHtml(course.meta)}</span>`
+            : (course.chapters ? `<span>${course.chapters} 章</span>` : '');
+        return `
+            <a class="card" href="${href}">
+                <h3>${escapeHtml(course.title)}</h3>
+                <div class="card-meta">
+                    ${primaryMeta}
+                    ${course.updated ? `<span>${escapeHtml(course.updated)}</span>` : ''}
+                </div>
+            </a>
+        `;
+    }
 
-            el.innerHTML = categories.map(category => {
-                const items = groups.get(category).map(c => `
-                    <a class="card" href="${encodeURI(c.dir)}/index.html">
-                        <h3>${escapeHtml(c.title)}</h3>
-                        <div class="card-meta">
-                            ${c.chapters ? `<span>${c.chapters} 章</span>` : ''}
-                            ${c.updated ? `<span>${c.updated}</span>` : ''}
-                        </div>
+    function renderIndex() {
+        document.title = 'Learning Hub';
+        document.getElementById('course-list').innerHTML = `
+            <div class="view category-list">
+                ${categories.map(category => `
+                    <a class="category-card" href="#/${encodeURIComponent(category)}">
+                        <h2>${escapeHtml(category)}</h2>
+                        <span class="category-count">${groups.get(category).length} 门教程</span>
+                        <span class="category-arrow" aria-hidden="true">→</span>
                     </a>
-                `).join('');
+                `).join('')}
+            </div>
+        `;
+    }
 
-                return `
-                    <details class="category">
-                        <summary class="category-head">
-                            <h2>${escapeHtml(category)}</h2>
-                            <span class="category-count">${groups.get(category).length} 门教程</span>
-                            <span class="category-chevron" aria-hidden="true"></span>
-                        </summary>
-                        <div class="category-body">
-                            <div class="courses">${items}</div>
-                        </div>
-                    </details>
-                `;
-            }).join('');
+    function renderCategory(category) {
+        const items = groups.get(category) || [];
+        document.title = `${category} - Learning Hub`;
+        document.getElementById('course-list').innerHTML = `
+            <div class="view">
+                <a class="back-link" href="#/">← 全部大类</a>
+                <div class="detail-head">
+                    <h2>${escapeHtml(category)}</h2>
+                    <span class="category-count">${items.length} 门教程</span>
+                </div>
+                <div class="courses">${items.map(courseCard).join('')}</div>
+            </div>
+        `;
+    }
+
+    function render() {
+        const el = document.getElementById('course-list');
+        if (!allCourses.length) {
+            el.innerHTML = '<div class="empty">暂无教程</div>';
+            return;
+        }
+        const category = categoryFromHash();
+        if (category && groups.has(category)) {
+            renderCategory(category);
+        } else {
+            renderIndex();
+        }
+        window.scrollTo(0, 0);
+    }
+
+    function initCourses(courses) {
+        allCourses = Array.isArray(courses) ? courses : [];
+        buildGroups(allCourses);
+        render();
+    }
+
+    window.addEventListener('hashchange', () => {
+        if (allCourses.length) render();
+    });
+
+    fetch('courses.json', { cache: 'no-store' })
+        .then(r => {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
         })
+        .then(initCourses)
         .catch(() => {
-            document.getElementById('course-list').innerHTML = '<div class="empty">加载失败，请运行 update.bat 生成 courses.json</div>';
+            if (FALLBACK_COURSES.length) {
+                initCourses(FALLBACK_COURSES);
+            } else {
+                document.getElementById('course-list').innerHTML = '<div class="empty">加载失败，请运行 update.bat 生成 courses.json</div>';
+            }
         });
     </script>
 </body>

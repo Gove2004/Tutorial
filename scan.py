@@ -34,10 +34,25 @@ def scan_depth(base, max_depth):
             scan_depth(dirpath, max_depth)
 
 scan_depth(root, 2)
+
 courses.sort(key=lambda c: c['dir'])
 
 with open(os.path.join(root, 'courses.json'), 'w', encoding='utf-8') as f:
     json.dump(courses, f, ensure_ascii=False, indent=2)
+
+# Keep an inline snapshot in index.html so the hub also works when opened via file://
+index_path = os.path.join(root, 'index.html')
+if os.path.isfile(index_path):
+    with open(index_path, encoding='utf-8') as f:
+        html = f.read()
+    start = '/* COURSE_DATA_START */'
+    end = '/* COURSE_DATA_END */'
+    if start in html and end in html:
+        payload = json.dumps(courses, ensure_ascii=False, indent=4).replace('</', '<\\/')
+        block = f'{start}\n    const FALLBACK_COURSES = {payload};\n    {end}'
+        html = html[:html.index(start)] + block + html[html.index(end) + len(end):]
+        with open(index_path, 'w', encoding='utf-8') as f:
+            f.write(html)
 
 for c in courses:
     print(f'  Found: {c["title"]} ({c["chapters"]} chapters, {c["updated"]}) [{c["dir"]}]')

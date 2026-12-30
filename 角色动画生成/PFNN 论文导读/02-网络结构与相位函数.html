@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>02 · 网络结构与相位函数 - PFNN 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="01-论文定位与核心问题.html">← 上一章</a>
+        <a href="03-数据与相位标注.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>网络结构与相位函数</h1>
+
+        <p class="intro">
+            论文 §5.1–§5.2 的公式非常紧凑：网络是一个普通的三层 MLP，唯一的不同是参数 <code>α</code> 由相位 <code>p</code> 通过循环三次 Catmull-Rom 样条生成。
+            本章逐项拆开 <code>Φ(x; α)</code>、<code>α = Θ(p; β)</code> 与四个控制点插值，并把它们和仓库里的 <code>PFNNParameter.py</code> 对齐。
+        </p>
+
+        <h2>2.1 一个被相位调制的三层 MLP</h2>
+
+        <p>
+            先看网络本体。PFNN 的主体是一个三层全连接网络，两个隐藏层的宽度都是 <code>h = 512</code>，激活函数是 ELU（指数线性单元）。
+            对输入 <code>x</code>，前向传播为：
+        </p>
+
+        <div class="formula">
+            <span class="eq-no">(1)</span>
+            Φ(x; α) = W<sub>2</sub> · ELU(W<sub>1</sub> · ELU(W<sub>0</sub>x + b<sub>0</sub>) + b<sub>1</sub>) + b<sub>2</sub>
+        </div>
+
+        <p>
+            ELU 的定义是：
+        </p>
+
+        <div class="formula">
+            <span class="eq-no">(2)</span>
+            ELU(x) = max(x, 0) + exp(min(x, 0)) − 1
+        </div>
+
+        <p>
+            这里 <code>α = {W<sub>0</sub>, W<sub>1</sub>, W<sub>2</sub>, b<sub>0</sub>, b<sub>1</sub>, b<sub>2</sub>}</code> 表示整套网络参数。
+            如果 <code>α</code> 是常数，这就是一个普通 MLP；PFNN 的全部特殊性在于：
+        </p>
+
+        <div class="formula">
+            <span class="eq-no">(3)</span>
+            α = Θ(p; β)
+        </div>
+
+        <p>
+            也就是说，<code>β</code> 是真正被训练的参数，而 <code>α</code> 是在运行时由相位 <code>p</code> 代入函数 <code>Θ</code> 得到的一套“当前权重”。
+            在训练时，<code>β</code> 通过链式法则同时接收两种梯度：一种是普通网络权重的梯度，另一种是相位函数对相位与控制点的梯度。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 780 300" role="img" aria-label="PFNN 结构：相位 p 经 Θ 生成每一层的权重和偏置">
+                <defs>
+                    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                        <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--text-muted)"/>
+                    </marker>
+                </defs>
+
+                <rect x="20" y="30" width="120" height="46" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="80" y="58" text-anchor="middle" font-size="13" fill="var(--text-strong)">输入 x</text>
+
+                <rect x="210" y="20" width="136" height="66" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="1.5"/>
+                <text x="278" y="46" text-anchor="middle" font-size="13" fill="var(--text-strong)">线性 + ELU</text>
+                <text x="278" y="66" text-anchor="middle" font-size="12" fill="var(--text-muted)">W₀(p), b₀(p)</text>
+
+                <rect x="390" y="20" width="136" height="66" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="1.5"/>
+                <text x="458" y="46" text-anchor="middle" font-size="13" fill="var(--text-strong)">线性 + ELU</text>
+                <text x="458" y="66" text-anchor="middle" font-size="12" fill="var(--text-muted)">W₁(p), b₁(p)</text>
+
+                <rect x="570" y="20" width="150" height="66" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="1.5"/>
+                <text x="645" y="46" text-anchor="middle" font-size="13" fill="var(--text-strong)">线性输出</text>
+                <text x="645" y="66" text-anchor="middle" font-size="12" fill="var(--text-muted)">W₂(p), b₂(p)</text>
+
+                <path d="M140 53 L205 53" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+                <path d="M346 53 L385 53" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+                <path d="M526 53 L565 53" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+                <path d="M720 53 L756 53" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+                <text x="748" y="42" font-size="12" fill="var(--text-muted)">y</text>
+
+                <rect x="210" y="176" width="316" height="78" rx="10" fill="var(--callout-tip-bar)" opacity="0.14" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="368" y="202" text-anchor="middle" font-size="13" fill="var(--text-strong)">相位函数 Θ(p; β)：4 个控制点 + 循环三次样条</text>
+                <text x="368" y="224" text-anchor="middle" font-size="12" fill="var(--text-muted)">β = {α₀, α₁, α₂, α₃}，每个 αₖ 含一套完整 W 与 b</text>
+                <text x="368" y="242" text-anchor="middle" font-size="12" fill="var(--text-muted)">输入只有标量相位 p，输出整套网络参数 α</text>
+
+                <rect x="20" y="190" width="120" height="46" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="1.5"/>
+                <text x="80" y="218" text-anchor="middle" font-size="13" fill="var(--text-strong)">相位 p</text>
+
+                <path d="M140 213 L205 213" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+                <path d="M278 176 L278 90" stroke="var(--callout-tip-bar)" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+                <path d="M458 176 L458 90" stroke="var(--callout-tip-bar)" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+                <path d="M548 176 L645 90" stroke="var(--callout-tip-bar)" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+
+                <text x="20" y="286" font-size="12" fill="var(--text-muted)">相位不进入输入 x，而是直接决定每一层的权重 W(p) 与偏置 b(p)。</text>
+            </svg>
+            <figcaption>PFNN 的数据流。虚线是相位函数到每一层权重的调制路径：<code>p</code> 先经过 <code>Θ</code> 得到整套 <code>α</code>，再按普通 MLP 前向计算。</figcaption>
+        </figure>
+
+        <h2>2.2 相位函数：四个控制点的循环三次样条</h2>
+
+        <p>
+            论文把 <code>Θ(p; β)</code> 定义成一条以 <code>2π</code> 为周期的闭合曲线。曲线上只有四个控制点
+            <code>α₀, α₁, α₂, α₃</code>，每个控制点是一整套网络权重与偏置；控制点之间用均匀三次 Catmull-Rom 样条连接。
+            对任意相位 <code>p ∈ [0, 2π)</code>，先计算：
+        </p>
+
+        <div class="formula">
+            <span class="eq-no">(4)</span>
+            w = (4p / 2π) mod 1
+            &nbsp;&nbsp;&nbsp;&nbsp;
+            k<sub>n</sub> = (⌊4p / 2π⌋ + n − 1) mod 4，n = 0, 1, 2, 3
+        </div>
+
+        <p>
+            其中 <code>⌊4p / 2π⌋</code> 决定当前落在四个区段中的哪一段，
+            <code>w ∈ [0, 1)</code> 是段内位置，<code>k<sub>0</sub>..k<sub>3</sub></code> 是围绕当前区段的四个控制点下标，
+            下标都对 4 取模，因此第一段和最后一段首尾相接。插值公式为：
+        </p>
+
+        <div class="formula">
+            <span class="eq-no">(5)</span>
+            Θ(p; β) = α<sub>k₁</sub><br>
+            + w · (½α<sub>k₂</sub> − ½α<sub>k₀</sub>)<br>
+            + w² · (α<sub>k₀</sub> − 5/2·α<sub>k₁</sub> + 2α<sub>k₂</sub> − ½α<sub>k₃</sub>)<br>
+            + w³ · (3/2·α<sub>k₁</sub> − 3/2·α<sub>k₂</sub> + ½α<sub>k₃</sub> − ½α<sub>k₀</sub>)
+        </div>
+
+        <p>
+            这条公式对权重矩阵和偏置向量分别做逐元素插值，因此 <code>Θ(p; β)</code> 输出的是一整套完整参数，而不是某一个输出值。
+            它有几个重要性质：
+        </p>
+
+        <ul>
+            <li><strong>在控制点处精确通过</strong>：<code>w = 0</code> 时结果为 <code>α<sub>k₁</sub></code>，<code>w → 1</code> 时趋向 <code>α<sub>k₂</sub></code>。</li>
+            <li><strong>一阶导数连续（C¹）</strong>：Catmull-Rom 是分段三次多项式，在控制点处的切线由相邻控制点决定；它不是 C∞，在控制点处二阶导数会跳变。</li>
+            <li><strong>周期闭合</strong>：<code>k<sub>0</sub>..k<sub>3</sub></code> 取模环绕，<code>p</code> 从接近 <code>2π</code> 回到 0 时，权重不会跳变。</li>
+            <li><strong>参数增量线性</strong>：控制点数从 4 增加到 K，参数量线性增加为 K 倍，而不是把整个网络复制成 K 个独立网络。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <p><strong>为什么四个控制点就够？</strong>论文原文说“a cyclic spline of only four control points was enough”。
+                从直觉上看，四段三次曲线已经能表达一个步态周期里的四个主要阶段（例如左右脚各自的支撑与摆动）；
+                继续增加控制点会让参数量线性增长，而每个控制点分到的训练样本变少，容易过拟合。第 7 章会把这一点列为常见陷阱。</p>
+        </div>
+
+        <p>
+            论文 §5.2 还特别强调：<strong>不是把相位当成输入，而是让相位成为所有层权重的函数</strong>。
+            这使得 <code>α</code> 在所有层同时变化，相位的影响不会被某一层或某一列输入稀释。
+            §8 的对照实验用 <code>‖δy/δp‖</code> 衡量这种影响：带相位输入的 MLP 约为 0.001，PFNN 约为 0.05，差约 50 倍。
+        </p>
+
+        <h2>2.3 公式和代码的逐项对应</h2>
+
+        <p>
+            论文用弧度 <code>p ∈ [0, 2π)</code>，仓库把同一个量归一化为 <code>φ = p / 2π ∈ [0, 1)</code>。
+            因此代码里的 <code>pscale = 4 · φ</code> 对应论文的 <code>4p / 2π</code>。
+            仓库中 <code>PFNNParameter.cubic</code> 就是式 (5) 的逐字实现：
+        </p>
+
+        <pre><code class="language-python"># SIGGRAPH_2017/TensorFlow/PFNN/PFNNParameter.py（第 69-74 行）
+def cubic(y0, y1, y2, y3, mu):
+    return (
+        (-0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3) * mu * mu * mu +
+        ( y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3) * mu * mu +
+        (-0.5 * y0 + 0.5 * y2) * mu +
+        (y1))</code></pre>
+
+        <p>
+            把 <code>y0..y3</code> 换成 <code>α<sub>k₀</sub>..α<sub>k₃</sub></code>、<code>mu</code> 换成 <code>w</code>，
+            逐项对照可以看到：三次项系数、二次项系数、一次项系数和常数项都与式 (5) 相同。
+            构造函数里对四个下标取模，保证周期闭合：
+        </p>
+
+        <pre><code class="language-python"># SIGGRAPH_2017/TensorFlow/PFNN/PFNNParameter.py（第 17-22 行，节选）
+self.pindex_1 = tf.cast(4 * phase, 'int32') % 4
+self.pindex_0 = (self.pindex_1 - 1) % 4
+self.pindex_2 = (self.pindex_1 + 1) % 4
+self.pindex_3 = (self.pindex_1 + 2) % 4
+self.weight   = self.cotrol(1)
+self.bias     = self.cotrol(0)</code></pre>
+
+        <p>
+            注意方法名 <code>cotrol</code> 是原仓库的拼写，代码中不要擅自改成 <code>control</code>；
+            另外 <code>self.alpha</code> 与 <code>self.beta</code> 分别是每个控制点的权重与偏置，形状为 <code>(4, out, in)</code> 与 <code>(4, out, 1)</code>。
+            同一目录下还有一个早期实现 <code>ControlPoints.py</code>，它把四个控制点的权重整体展开后加权求和，
+            语义与 <code>PFNNParameter</code> 一样，只是显存开销更大。
+        </p>
+
+        <table class="comparison">
+            <thead>
+                <tr>
+                    <th>论文符号</th>
+                    <th>仓库代码</th>
+                    <th>说明</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td><code>p ∈ [0, 2π)</code></td><td><code>phase ∈ [0, 1) = φ</code></td><td>代码把相位归一化，<code>φ = p / 2π</code></td></tr>
+                <tr><td><code>4p / 2π</code></td><td><code>nslices * phase</code>（K=4）</td><td>映射到四个区段</td></tr>
+                <tr><td><code>w</code></td><td><code>pamount = pscale % 1.0</code></td><td>段内插值参数 μ</td></tr>
+                <tr><td><code>k<sub>n</sub></code></td><td><code>pindex_0..3</code></td><td>取模环绕的四个控制点下标</td></tr>
+                <tr><td><code>α<sub>k</sub></code></td><td><code>alpha[k]</code> / <code>beta[k]</code></td><td>第 k 个控制点的一整套权重与偏置</td></tr>
+                <tr><td><code>Θ(p; β)</code></td><td><code>cubic(y0, y1, y2, y3, mu)</code></td><td>输出当前相位的整层权重</td></tr>
+                <tr><td><code>α</code></td><td><code>self.weight</code>、<code>self.bias</code></td><td>真正参与矩阵乘的参数</td></tr>
+            </tbody>
+        </table>
+
+        <h2>2.4 为什么不把相位当输入</h2>
+
+        <p>
+            第 1 章已经提到，论文 §8 发现带相位输入的 MLP 对相位不敏感。这里补充机制层面的解释：
+            在普通 MLP 中，相位只是输入向量中的一列；如果其他输入维度很多、训练时又使用 dropout，
+            这一列很容易被当作可忽略的噪声。网络在训练集上仍能通过其他输入拟合一个“平均可行”的解，
+            只是这个解在周期边界处不区分左右脚。
+        </p>
+
+        <p>
+            PFNN 用结构强制相位参与：只要相位变化，所有层的权重都会变，网络不可能通过把某一列权重置零来“忽略相位”。
+            代价是训练更慢：每个 minibatch 内不同样本的相位不同，不能只做一次固定的矩阵乘，
+            而要按样本查表、插值出各自的权重（或者像论文实现那样先把相位函数展开）。论文报告训练约 30 小时，
+            比普通 MLP 慢一个数量级，这是 PFNN 为消歧付出的主要成本。
+        </p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>PFNN 主体是三层 MLP：两个 512 宽隐藏层、ELU，输出层线性；形式为 <code>Φ(x; α)</code>。</li>
+            <li>参数不是常数，而是 <code>α = Θ(p; β)</code>：四个控制点的循环三次 Catmull-Rom 样条，每个控制点是一整套权重与偏置。</li>
+            <li>式 (5) 的 <code>w = (4p/2π) mod 1</code>、<code>k<sub>n</sub></code> 取模环绕与 <code>cubic</code> 函数逐项对应；样条 C¹ 连续、周期闭合，不是余弦基也不是 C∞。</li>
+            <li>代码用 <code>φ = p/2π ∈ [0,1)</code>，<code>pscale = 4φ</code>；不要把弧度直接传给仓库的 <code>phase</code>。</li>
+            <li>不把相位拼进输入，是因为真实设置下它会被高维输入和 dropout 稀释；PFNN 让相位改变所有层权重，敏感度约 50 倍。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>相位和网络都定义好了，接下来看训练数据从哪里来：动捕数据如何标注相位、步态和轨迹，以及论文的第二项贡献——地形拟合。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="01-论文定位与核心问题.html">← 上一章：论文定位与核心问题</a>
+            <a href="03-数据与相位标注.html">下一章：数据与相位标注、地形拟合 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

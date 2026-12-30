@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Clavet 原版 Motion Matching：每帧暴力搜索 - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-history.html">← 上一章</a>
+        <a href="04-clavet-production.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>Clavet 原版 Motion Matching：每帧暴力搜索</h1>
+
+        <p class="intro">这一章只做一件事：把 Clavet 在 GDC 2016 上给出的 Motion Matching 算法拆到能自己手写出来的程度。核心循环非常短——遍历所有候选帧，算代价，取最小，必要时跳转并混合——真正需要理解的是代价函数的两个部分。</p>
+
+        <h2>每帧只做一次全局检索</h2>
+
+        <p>Clavet 把运行时更新写成一个函数 <code>AMoUpdate</code>。它先按当前动画索引和时间推进一帧，得到当前姿态，然后遍历全部动捕姿态，找总代价最低的候选帧。如果最优帧不在“当前位置附近”，就把播放头跳过去，并用 0.25 秒把过渡混过去。</p>
+
+<pre><code class="language-csharp">// 按 Clavet 幻灯片中的代码结构整理，变量名保留原意
+void AMoUpdate(Goal goal, float dt)
+{
+    m_CurrentAnimTime += dt;
+
+    Pose currentPose =
+        EvaluateLerpedPoseFromData(m_CurrentAnimIndex, m_CurrentAnimTime);
+
+    float bestCost = FLT_MAX;
+    Pose  bestPose = null;
+
+    // 每帧遍历全部动捕帧
+    for (int i = 0; i &lt; m_Poses.Count; ++i)
+    {
+        Pose candidatePose = m_Poses[i];
+        float thisCost = ComputeCost(currentPose, candidatePose, goal);
+
+        if (thisCost &lt; bestCost)
+        {
+            bestCost   = thisCost;
+            bestPose   = candidatePose;
+        }
+    }
+
+    // 最优解是不是“当前正在播放的位置附近”？
+    bool theWinnerIsAtTheSameLocation =
+        m_CurrentAnimIndex == bestPose.m_AnimIndex &amp;&amp;
+        fabs(m_CurrentAnimTime - bestPose.m_AnimTime) &lt; 0.2f;
+
+    if (!theWinnerIsAtTheSameLocation)
+    {
+        m_CurrentAnimIndex = bestPose.m_AnimIndex;
+        m_CurrentAnimTime  = bestPose.m_AnimTime;
+
+        // 从新位置开始播放，并用 0.25 秒混合过去
+        PlayAnimStartingAtTime(m_CurrentAnimIndex, m_CurrentAnimTime, 0.25f);
+    }
+}
+</code></pre>
+
+        <p>这里有两个看起来不起眼、但决定动画是否稳定的阈值：</p>
+
+        <ul>
+            <li><strong>0.2 秒同位置容差</strong>：如果最优候选和当前正在播放的内容属于同一段动画，且时间差小于 0.2 秒，就认为“没换位置”，不重置播放，也不触发混合。否则每帧都可能因为微小代价波动重新启动混合，动作会抖。</li>
+            <li><strong>0.25 秒混合时间</strong>：真正跳转时，用 0.25 秒把旧姿态过渡到新片段。这个值不是算法推导出来的，而是演示里能兼顾响应和连续性的工程取值。</li>
+        </ul>
+
+        <p>伪代码本身是 O(N) 的全库扫描。Clavet 在演讲里直接把它放在“future talk”的优化清单里：LOD、KD-Tree、Motion Shaders 等都可以后续再加。先承认它暴力，恰恰是这套方法的美妙之处——算法正确性不依赖任何手工图结构。</p>
+
+        <h2>代价函数：当前 + 未来</h2>
+
+        <p>遍历时调用的 <code>ComputeCost</code> 只有两项：</p>
+
+        <div class="definition">
+            <p>\[
+\mathrm{ComputeCost}(\text{current},\ \text{candidate},\ \text{goal})
+=
+\mathrm{ComputeCurrentCost}(\text{current},\ \text{candidate})
++
+\mathrm{responsivity}\times
+\mathrm{ComputeFutureCost}(\text{candidate},\ \text{goal})
+\]</p>
+        </div>
+
+        <p>第一项问：“候选帧和当前姿态接得上吗？”第二项问：“从这个候选帧往后播放，会把角色带到目标吗？”中间乘一个 <code>responsivity</code> 系数，用来在自然度和可控性之间滑动。下面分别展开。</p>
+
+        <h2>当前代价：姿态匹配与速度匹配</h2>
+
+        <p>Clavet 把这一项称为 <strong>Pose Matching / Velocity Matching</strong>。它不是逐根骨骼比较，而是只挑少量最能代表当前状态的特征：</p>
+
+        <table>
+            <thead>
+                <tr><th>特征</th><th>作用</th><th>为什么重要</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>局部速度（local velocity）</td><td>描述角色当前移动方向和快慢</td><td>候选帧如果速度方向不符，接上后会突然“折返”</td></tr>
+                <tr><td>双脚位置（feet positions）</td><td>描述脚在局部空间的位置</td><td>脚的位置差太远，混合后会出现滑步、交叉或弹跳</td></tr>
+                <tr><td>双脚速度（feet velocities）</td><td>描述脚当前是支撑还是摆动</td><td>避免在支撑脚（planted foot）还在蹬地时切到另一条腿的摆动相</td></tr>
+                <tr><td>武器位置（weapon position）</td><td>描述持械姿态的局部位置</td><td>《For Honor》战斗角色有兵器，姿态匹配不能只看腿</td></tr>
+                <tr><td>其他少量骨骼特征</td><td>按角色和玩法定制</td><td>不需要全骨架；只匹配会影响视觉连续性的部分</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-tip">
+            <strong>实现要点：预计算</strong>。这些特征在游戏启动时随动画一起预计算并保存，运行时只做向量差或加权距离，不再逐帧从骨骼重算。否则游历全部候选的成本会高到不可接受。
+        </div>
+
+        <p>Clavet 现场演示过关掉姿态匹配的版本：只按未来目标选候选，角色也能朝目标走，但候选帧和当前姿态可能差很远，过渡靠混合硬接，画面会明显跳变、漂移，甚至出现脚步和身体不一致。相反，只匹配当前姿态而不看未来，角色就会停在原地或偏离玩家意图。所以两项缺一不可。</p>
+
+        <h2>未来代价：轨迹匹配</h2>
+
+        <p>第二项叫 <strong>Trajectory Matching</strong>。Clavet 特别强调：它不是拿完整曲线逐点比较，而是“如果播放这个候选片段，角色会被带到哪里”。也就是说，每个候选帧在预处理时记录它<strong>往后的预测轨迹</strong>，运行时和玩法给出的目标轨迹比较：</p>
+
+        <ul>
+            <li><strong>未来位置</strong>：20/40/60 帧后角色会在哪（Clavet 幻灯片里用蓝/红轨迹点示意）；</li>
+            <li><strong>未来朝向</strong>：未来位置的朝向是否对得上；</li>
+            <li><strong>未来速度 / 加速度</strong>：移动趋势是否一致；</li>
+            <li><strong>未来站姿（future stance）</strong>：下一步是左脚在前还是右脚在前。</li>
+        </ul>
+
+        <p>目标一侧在代码里表示为 <code>Goal</code>：</p>
+
+<pre><code class="language-csharp">struct Goal
+{
+    Array&lt;TrajectoryPoint&gt; m_DesiredTrajectory;
+    Stance                   m_DesiredStance;
+}
+
+struct TrajectoryPoint
+{
+    Vec3  Position;
+    Vec3  Sight;      // 该时刻期望的朝向/视线
+    float TimeDelay;  // 该轨迹点对应未来多少时间
+}
+</code></pre>
+
+        <p>候选一侧的预测轨迹在离线阶段就跟着动画帧一起存好，所以 <code>ComputeFutureCost</code> 仍然是查表加距离计算。姿态匹配保证“现在接得上”，轨迹匹配保证“接下来走得对”，两者相加就是 Motion Matching 最原始的代价函数。</p>
+
+        <h2>responsivity：自然度与可控性的滑块</h2>
+
+        <p>代码里 <code>responsivity</code> 乘在未来代价上，Clavet 在幻灯片上把它标成一个滑块：一端是 <strong>Realism</strong>，另一端是 <strong>Comfort</strong>。可以把它理解成一个连续旋钮：</p>
+
+        <ul>
+            <li><code>responsivity</code> 低：未来目标权重小，系统更愿意沿着当前动作继续播放，优先姿态和速度的连续性，看起来更自然、更“重”；</li>
+            <li><code>responsivity</code> 高：未来目标权重大，系统更积极选择能把角色带向目标轨迹的片段，响应输入更快、更“跟手”，但可能显得急、硬或被拉扯；</li>
+            <li>默认值通常取中间；Clavet 说不需要很复杂的调参，1.0 左右往往就够用。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>和 Learned Motion Matching 的联系</strong>：论文里的特征权重（foot positions、foot velocities、future trajectory 等）不是固定的，而是用户可调整的权重向量。这与 Clavet 的 <code>responsivity</code> 是同一类设计思想：用一组可解释的权重来调节匹配行为，而不是把这些权衡藏在模型里。
+        </div>
+
+        <h2>未来站姿匹配：过渡会“自己长出来”</h2>
+
+        <p>Clavet 还加了一项 <strong>Future Stance Matching</strong>：候选帧不仅看当前姿态，还看“从候选往后播一小段，角色会处于哪只脚在前的站姿”，再和 <code>Goal</code> 里的 <code>m_DesiredStance</code> 比较。它的意义在于：很多时候，正确的过渡片段本来就在数据库里，只是当前姿态和它接得上、后续站姿又符合目标，代价自然最低。演讲原话是：<em>“It elegantly finds transitions when they exist.”</em> 也就是说，不需要手工写“从待机到出招要先过渡到某段起手”的规则，站姿这一项会让系统自己挑到那段起手动作。</p>
+
+        <p>下一章会看到，Clavet 在工程实践中把“未来”做得更彻底：未来轨迹不是简单按当前速度外推，而是直接运行游戏真实的模拟代码，甚至能预测到角色会被墙或台阶边缘挡住；同时他还会在匹配结果之上叠加程序化朝向修正、时间缩放、滑步防止、坡面变形等“后处理”。</p>
+
+        <h2>一次更新的完整流程</h2>
+
+        <figure class="diagram">
+<pre class="mermaid">
+flowchart TD
+    A["推进当前动画时间 dt"] --> B["采样当前姿态 currentPose"]
+    B --> C["遍历全部候选帧 i = 0 ... N-1"]
+    C --> D["计算 totalCost = currentCost + responsivity × futureCost"]
+    D --> E{"是否还有候选?"}
+    E -- 是 --> C
+    E -- 否 --> F["取得 bestPose"]
+    F --> G{"同 AnimIndex 且时间差 < 0.2s?"}
+    G -- 是 --> A
+    G -- 否 --> H["跳到 bestPose 索引和时间"]
+    H --> I["PlayAnimStartingAtTime，0.25s 混合"]
+    I --> A
+</pre>
+            <figcaption>Clavet 原版每帧循环：先全局扫描，再判断是否需要跳转；0.2 秒同位置容差和 0.25 秒混合共同保持稳定</figcaption>
+        </figure>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>Clavet 版 Motion Matching 每帧遍历全部候选帧，计算 <code>currentCost + responsivity × futureCost</code>，取最小值。</li>
+            <li>当前代价匹配少量姿态/速度特征（局部速度、双脚位置与速度、武器位置等），特征随动画预计算。</li>
+            <li>未来代价比较候选动画的预测轨迹与目标轨迹（位置、朝向、速度/加速度），并可加入未来站姿匹配来自然发现过渡。</li>
+            <li>同位置容差 0.2 秒、混合时间 0.25 秒是避免反复重触发、保持过渡稳定的工程阈值。</li>
+            <li>responsivity 在 Realism 和 Comfort 之间权衡；这是“可解释权重”思路的早期形态。</li>
+            <li>原版是 O(N) 全库扫描；LOD、KD-Tree、Motion Shaders 等优化在演讲中被留作后续话题。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>对应原文</strong>：Clavet GDC 2016 幻灯片——从《Introducing Motion Matching》到《Future Stance Matching》，包括《Step 2: Code》和《ComputeCost》。Holden 2020 论文 Section 3 给出了同一套逻辑的学术版形式化（见本教程第 5 章）。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="02-history.html">← 上一章：前史：从状态机爆炸到运动图与运动场</a>
+            <a href="04-clavet-production.html">下一章：Clavet 的工程工作流：事件、轨迹与程序化修补 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-csharp.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

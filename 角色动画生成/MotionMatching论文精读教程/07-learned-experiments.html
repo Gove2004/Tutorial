@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Learned Motion Matching 的实验、用户研究与讨论 - Motion Matching 论文精读教程</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="06-learned-architecture.html">← 上一章</a>
+        <a href="08-lineage-and-reading.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>Learned Motion Matching 的实验、用户研究与讨论</h1>
+
+        <p class="intro">论文的实验不是“跑个分证明新方法更好”，而是围绕三个问题展开：它和 Basic MM、PFNN、MANN 比到底像不像、质量如何？内存和推理时间换来了什么？玩家和动画师能不能分辨它和原版？这一章按场景、对比、性能、用户研究、讨论与局限梳理。</p>
+
+        <h2>六个应用场景与一个用户研究场景</h2>
+
+        <table>
+            <thead>
+                <tr><th>场景</th><th>做法与新增特征</th><th>关键结论</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Locomotion</strong></td>
+                    <td>脚相对根的位置和速度、髋速度、未来 20/40/60 帧轨迹位置与朝向、步态；Decompressor 额外输出二值脚接触信息，配合 IK 去除脚滑</td>
+                    <td>不需要相位或其他额外变量，动作自然、响应性好</td>
+                </tr>
+                <tr>
+                    <td><strong>Terrain</strong></td>
+                    <td>在 Locomotion 基础上加入未来 0/15/30/45 帧脚尖处地形高度（相对当前髋高）；Decompressor 输出未来 15/30/45 帧脚尖位置供运行时查询地形高度；附录 D 用最近邻回归拟合地形高度</td>
+                    <td>能用 3D 轨迹和地形特征处理崎岖地面；数据增强“地毯展开”从约 1 分钟、3,581 帧关键帧动画扩展出约 700,000 帧</td>
+                </tr>
+                <tr>
+                    <td><strong>Chair</strong></td>
+                    <td>标准 Locomotion 控制器 + 坐下/站起；加入椅子相对位置与方向；匹配代价低于阈值后切到椅子控制器并重新搜索；轨迹变形 + IK 保证精确落座、不滑步</td>
+                    <td>站起时匹配结束姿态与椅子位置、朝向；说明 LMM 能处理“精确目标位置”的交互</td>
+                </tr>
+                <tr>
+                    <td><strong>Interaction</strong></td>
+                    <td>玩家角色匹配交互时，输入包含另一个角色的位置、朝向、速度；非玩家角色匹配“玩家当前同步动画预测出的轨迹”；该轨迹由玩家角色的 Decompressor 输出</td>
+                    <td>双角色交互需要网络输出额外的任务特征 \(o\)</td>
+                </tr>
+                <tr>
+                    <td><strong>Dog / Bear</strong></td>
+                    <td>把特征扩展到四只爪的位置/速度、未来轨迹与步态；狗 58 关节、熊 75 关节；Decompressor 输出脚接触</td>
+                    <td>同一套方法自然扩展到四足，不需要相位或步态门控；Bear 694,272 帧验证大规模数据可扩展性</td>
+                </tr>
+                <tr>
+                    <td><strong>User-Study</strong></td>
+                    <td>54 关节、30 Hz、23,382 帧、27 维特征；在实际 3A 制作中替换原 Motion Matching 做三人称角色控制</td>
+                    <td>用于下面的感知实验（34 名受试者）</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-tip">
+            <strong>与 Clavet 的呼应</strong>：Clavet 在 2016 年说未来要“match more stuff：surfaces、interaction partners”；Learned Motion Matching 的地形高度特征、椅子、双角色交互和四足，基本就是这条线的延续。只不过 Clavet 用程序化 warping + IK 修补场景，而 LMM 还需要在特征和 Decompressor 的任务输出里显式表达场景/伙伴信息。
+        </div>
+
+        <h2>和 Basic MM、PFNN、MANN 比，像不像？</h2>
+
+        <p>作者先做了视觉对比（Section 6.1）：</p>
+
+        <ul>
+            <li><strong>vs Basic MM（图 7）</strong>：用相同输入、同一套前后处理，把系统并排运行并切换。作者说“很难分辨差别”，同时获得很大的内存收益。</li>
+            <li><strong>vs PFNN（图 8 上）</strong>：在崎岖地形数据集上，PFNN 能生成适应地形的动作，但 LMM 保留了更多原始数据细节，整体更平滑、更多样。</li>
+            <li><strong>vs MANN（图 8 下）</strong>：在四足数据集上，MANN 能生成自然动作，但细节/质量不如 LMM；LMM 更接近原始训练数据。</li>
+        </ul>
+
+        <p>所有对比都在相同数据、相同输入特征、相同预处理/后处理下训练，唯一例外是 PFNN 和 MANN 不需要动画混合；它们的训练和推理都在 CPU 上完成，与 LMM 一致。论文也强调，由于没有标准化 benchmark，这些对比主要是“同等条件下最大努力”的视觉与用户研究，而不是统一的量化指标。</p>
+
+        <h2>内存与推理性能：省了多少，慢了多少</h2>
+
+        <p>Table 3 的关键数据如下（单位 MB，均为总内存）。“DMM”指 Basic MM 检索 + Decompressor 的折中档位：</p>
+
+        <table>
+            <thead>
+                <tr><th>场景</th><th>Basic MM</th><th>DMM（检索 + D）</th><th>LMM（D + S + P）</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Locomotion</td><td>52.1</td><td>21.4</td><td>5.3</td><td>运行时间 90 μs → 197 μs（Table 3）</td></tr>
+                <tr><td>Terrain</td><td>104.7</td><td>31.7</td><td>5.5</td><td>省内存最典型的场景之一</td></tr>
+                <tr><td>Chair</td><td>12.3</td><td>6.3</td><td>10.7</td><td>数据量很小时，DMM 内存反而低于 LMM</td></tr>
+                <tr><td>Interaction</td><td>23.4</td><td>11.4</td><td>10.9</td><td>与 DMM 接近</td></tr>
+                <tr><td>Dog</td><td>136.5</td><td>36.3</td><td>6.5</td><td>MANN 内存 16.9 MB；推理 LMM 262 μs vs MANN 2440 μs</td></tr>
+                <tr><td>Bear</td><td>995.6</td><td>238.3</td><td>7.1</td><td>总耗时 946 μs → 340 μs（Table 3）</td></tr>
+                <tr><td>User-Study</td><td>23.4</td><td>7.0</td><td>6.1</td><td>54 关节、30 Hz</td></tr>
+            </tbody>
+        </table>
+
+        <p>解读这张表要注意几点：</p>
+
+        <ul>
+            <li>正文的总体结论是“比 Basic MM 推理更慢，但内存大幅下降”，不过这并非绝对的：Bear 这种数据量极大的场景，LMM 总耗时（340 μs）反而低于 Basic MM（946 μs）；而 Locomotion 这种中等数据量，LMM 从 90 μs 上升到 197 μs。</li>
+            <li>如果场景数据很少或对推理时间很敏感（如 Chair），单独使用 Decompressor（DMM）是更划算的折中。</li>
+            <li>论文提到网络权重可以用 16-bit 整数压缩，精度和运行时间损失不显著，内存理论上还能再降约一半。</li>
+            <li>LMM 需要动画混合，而自回归神经网络基线不需要；实验里混合开销约 20 μs/帧，但作者说即使算上这一差异，整体结论不变。</li>
+            <li>训练时间明显长于无需训练的 Basic MM；但实践流程可以是先用 Basic MM 快速迭代，满意后再把 LMM 作为 post-process 训练出来替换。</li>
+        </ul>
+
+        <h2>三个专项实验</h2>
+
+        <h3>1. Decompressor 的数值精度</h3>
+        <p>在 Terrain 场景下，Decompressor 重建姿态相对 ground truth 的关节位置误差平均为 <strong>1.4 cm</strong>，标准差 <strong>1.1 cm</strong>。作者还发现，如果改用标准均方误差（MSE）训练，动作会明显噪、抖（见补充材料视频）——这是他们设计 FK + 速度损失的直接原因。</p>
+
+        <h3>2. 路径跟随（图 9）</h3>
+        <p>让角色沿预设路径行走，LMM 能比较紧密地跟随。但作者提醒：特征权重是按“动作质量”调的，不是按“路径精度”调的；重加权脚的位置/速度特征可以提高路径跟随精度（这与 Clavet 2016 的经验一致）。也就是说，<strong>没有一组权重同时对“动作自然”和“路径精确”最优</strong>，需要按游戏需求调。</p>
+
+        <h3>3. 崎岖地形与 IK（图 10）</h3>
+        <p>论文做了两组消融：</p>
+        <ul>
+            <li>关闭 IK：LMM 在崎岖地形上出现脚滑和穿地；</li>
+            <li>打开 IK，但只用平地 locomotion 数据训练：动作看起来不自然、不平衡；</li>
+            <li>只有同时具备崎岖地形数据和 IK，才得到稳定自然的结果。</li>
+        </ul>
+        <p>这说明 Learned Motion Matching 并没有取代 IK 或数据覆盖：网络负责从匹配特征和隐变量重建姿态，脚与地面的最终贴合仍要靠任务输出（脚接触）和 IK 后处理，且训练数据必须覆盖实际地形。</p>
+
+        <h2>用户研究：34 人能不能分清 MM 和 LMM</h2>
+
+        <p>实验在育碧一个使用 Motion Matching 做三人称角色控制的 3A 项目中进行。34 名受试者：4 女 30 男，年龄 21–47 岁，73% 自认玩家；其中 17 人是业内人士，包括动画师、动画总监、动捕演员和游戏程序员。第一阶段的参考系统是 Basic Motion Matching（MM）；A、B 中被试随机看到一个原版和一个 LMM，但不知道哪个是哪个。</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-user-likert" style="height:400px">
+                <p class="chart-fallback">第一阶段 Likert 结果（34 人，A = Basic MM，B = Learned MM）：辨识测试（图 11）6 / 13 / 7 / 5 / 3；动作质量（图 12）2 / 10 / 11 / 10 / 1；响应性（图 13）2 / 13 / 13 / 4 / 2（依次为 Definitely A、Maybe A、Not sure、Maybe B、Definitely B）。质量上无偏好，响应性略偏向 MM，辨识有正确趋势但很多人不确定。</p>
+            </div>
+            <script type="application/json" id="spec-user-likert">
+            {
+                "tooltip": { "trigger": "axis" },
+                "legend": { "top": 0 },
+                "grid": { "left": 52, "right": 24, "top": 46, "bottom": 56 },
+                "xAxis": { "type": "category", "data": ["Definitely A", "Maybe A", "Not sure", "Maybe B", "Definitely B"] },
+                "yAxis": { "type": "value", "name": "人数", "max": 14 },
+                "series": [
+                    { "name": "辨识测试（图 11）", "type": "bar", "barGap": "10%", "barMaxWidth": 26,
+                      "itemStyle": { "borderRadius": [4, 4, 0, 0] },
+                      "label": { "show": true, "position": "top" }, "data": [6, 13, 7, 5, 3] },
+                    { "name": "动作质量（图 12）", "type": "bar", "barMaxWidth": 26,
+                      "itemStyle": { "borderRadius": [4, 4, 0, 0] },
+                      "label": { "show": true, "position": "top" }, "data": [2, 10, 11, 10, 1] },
+                    { "name": "响应性（图 13）", "type": "bar", "barMaxWidth": 26,
+                      "itemStyle": { "borderRadius": [4, 4, 0, 0] },
+                      "label": { "show": true, "position": "top" }, "data": [2, 13, 13, 4, 2] }
+                ]
+            }
+            </script>
+            <figcaption>A = Basic Motion Matching，B = Learned Motion Matching；质量评价集中在“不确定/略偏 A/B”，响应性略偏 Basic MM</figcaption>
+        </figure>
+
+        <p>第一阶段的结果：</p>
+        <ul>
+            <li><strong>辨识测试（图 11）</strong>：受试者总体上有一点正确识别参考系统的趋势（19 人偏向 A，8 人偏向 B，7 人不确定），但很多人选错或不确定。</li>
+            <li><strong>动作质量（图 12）</strong>：2 / 10 / 11 / 10 / 1，分布接近对称，<strong>没有显著偏好</strong>。</li>
+            <li><strong>响应性（图 13）</strong>：2 / 13 / 13 / 4 / 2，<strong>略偏向 Basic MM</strong>（认为原版更“跟手”）。</li>
+        </ul>
+
+        <p>第二阶段：受试者重新熟悉参考系统几分钟，然后面对 10 个随机选取的未知系统（MM 或 LMM），逐个判断是不是参考系统。</p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="spec-user-class" style="height:340px">
+                <p class="chart-fallback">第二阶段分类测试（图 14，34 人）：10 个未知系统中正确识别 0–10 次的人数分别为 0、0、0、2、7、9、8、5、2、1、0；大多数人答对 4–7 个，没有人全对或全错。</p>
+            </div>
+            <script type="application/json" id="spec-user-class">
+            {
+                "tooltip": { "trigger": "axis" },
+                "grid": { "left": 52, "right": 24, "top": 40, "bottom": 56 },
+                "xAxis": { "type": "category", "name": "正确识别次数", "data": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"] },
+                "yAxis": { "type": "value", "name": "人数", "max": 10 },
+                "series": [
+                    { "name": "受试者人数", "type": "bar", "barMaxWidth": 38,
+                      "itemStyle": { "borderRadius": [4, 4, 0, 0] },
+                      "label": { "show": true, "position": "top" }, "data": [0, 0, 0, 2, 7, 9, 8, 5, 2, 1, 0] }
+                ]
+            }
+            </script>
+            <figcaption>图 14：34 名受试者在 10 次判断中的正确次数分布，集中在 4–7 次，说明多数人难以稳定区分两个系统</figcaption>
+        </figure>
+
+        <p>用户研究的文字结论同样重要：</p>
+        <ul>
+            <li>受试者普遍表示“要说出两个系统差别很难”，有些人必须强迫自己盯着平时不会注意的细节；</li>
+            <li>第二阶段中正确率与经验<strong>没有相关性</strong>；一些经验最丰富的动画导演在阶段一/二都没能识别参考系统；</li>
+            <li>得分最高的人花了显著更长时间在 A/B 间来回切换，发现细微差异主要出现在循环动画或过渡处；</li>
+            <li>有经验者更喜欢 Learned 版的“更平滑的过渡”，而 Basic MM 被形容为“更动态、更脆、更有冲击力”，尤其在 plant-and-turn（急停转向）类动作上；</li>
+            <li>当问“如果只能留一个系统，你是否接受另一个替代”时，34 人中有 32 人给出正面回答，并强调两者非常接近；2 人反对——一人更喜欢学习版的平滑，另一人更喜欢原版的脆/灵敏。</li>
+        </ul>
+
+        <div class="callout callout-warning">
+            <strong>正确解读用户研究</strong>：它<strong>不是</strong>“LMM 全面优于 MM”的证据。它说明的是：在真实 3A 场景中，LMM 与 MM 的感知质量非常接近，多数人无法稳定分辨；响应性上 MM 略有优势；LMM 的差异更多体现在“更平滑”而不是“更准确”。同时样本只有 34 人、单一项目、主观 Likert 量表，不能当成统计意义上的强证据。
+        </div>
+
+        <h2>讨论：为什么拆成三个网络</h2>
+
+        <p>Section 7.1 回答了一个自然问题：为什么不用一个端到端网络，而要用 Projector、Stepper、Decompressor 三个？论文给出四个理由：</p>
+
+        <ol>
+            <li><strong>可独立训练、调试、验证和开关</strong>：每个网络负责的行为可以单独检查，出问题时知道是哪一段；</li>
+            <li><strong>Decompressor 单独就很有用</strong>：数据量不大时，DMM 档位已经是合理的折中；</li>
+            <li><strong>不同子问题适合不同动力学</strong>：Projector 负责把用户控制映射到训练分布并周期性“重置”，Stepper 负责连续时间推进，Decompressor 负责姿态空间重建；分而治之更稳定、更容易理解和简化；例如要支持可变时间步长，只需按比例缩放 Stepper 的输出，而端到端模型（如 Starke et al. [2019]）可能需要大量重新训练；</li>
+            <li><strong>理论上的分工</strong>：Projector 有两个明确角色——一是把用户控制映射到训练数据分布（当用户输入超出训练分布时尤其重要），二是定期“重置”自回归系统，避免状态“衰减”、卡在小循环里或漂离数据流形（论文引用 Fragkiadaki et al. [2015] 对循环模型的批评）。</li>
+        </ol>
+
+        <h2>泛化：作者故意不让它“泛化”</h2>
+
+        <p>Section 7.2 的观点非常值得注意：与常见神经模型不同，LMM <strong>主动鼓励系统不要泛化</strong>，因为 Projector 模拟的是最近邻搜索。它有两面：</p>
+
+        <ul>
+            <li><strong>缺点</strong>：模型不会插值生成训练数据中不存在的新动作；它对训练数据分布的覆盖要求更高。</li>
+            <li><strong>优点</strong>：因为紧密拟合训练集、避免外推，系统状态总是接近训练时见过的状态，不会跑到不可控的姿态；缺覆盖可以通过数据增强（“地毯展开”之类）补齐，并能用标注验证覆盖范围；调整匹配特征权重还能改变 Projector 的检索行为，让动画师在“没有明显正确答案”时也能控制行为；网络规模受限本身也防止过拟合，对输入的小差异仍有一定鲁棒性。</li>
+        </ul>
+
+        <h2>局限与未来工作</h2>
+
+        <ul>
+            <li><strong>Projector 是最大瓶颈</strong>：它的最终精度对整体质量影响最大；同时它是三个网络中最大、占内存最多的一个。</li>
+            <li><strong>增加层数能提质，但会超出运行时预算</strong>：论文认为这也可能是用户研究中部分被试觉得 LMM “更平滑”的原因——更大的模型带来额外平滑。</li>
+            <li><strong>训练是两阶段，不是端到端</strong>：C+D 先得到 Z，再训练 S 和 P；未来希望端到端训练。</li>
+            <li><strong>未来方向：memory layers</strong>：论文提出用 memory layers [Lample et al. 2019] 在不大幅增加运行时开销的前提下提高精度。</li>
+        </ul>
+
+        <h2>附录中的工程细节</h2>
+
+        <ul>
+            <li><strong>附录 A：Clip 结构</strong>：每个 clip 记录 start、end、anim_index；X/Y 拼成大矩阵；clip 结束时触发搜索；禁止跳回当前 clip 末尾附近的帧，避免反复触发同一个结束事件。</li>
+            <li><strong>附录 B：AABB 搜索加速</strong>：两层轴对齐包围盒，分别按 16 帧和 64 帧分组；查询时用查询点到 AABB 的最小距离做下界剪枝，连续遍历对缓存友好；作者认为它比 KD-Tree 更简单、结果可复现且内存低。</li>
+            <li><strong>附录 C：Forward Kinematics</strong>：用于把关节局部旋转/平移转成角色空间位置，是 Decompressor 损失和评估的基础。</li>
+            <li><strong>附录 D：地形拟合</strong>：用最近邻回归从脚的位置 \((x,y)\) 回归地形高度 \(z\)；作者说“简单的最近邻回归比复杂拟合更不容易过拟合”，并生成了图 16 那种带台阶感的地形，用来测试角色在不平整地面上的适应。</li>
+        </ul>
+
+        <h2>批判性阅读：读这篇论文时要追问什么</h2>
+
+        <ul>
+            <li><strong>对比的公平性</strong>：PFNN/MANN 与 LMM 使用相同数据、输入特征和前后处理，但 PFNN/MANN 不做 blending；LMM 多了约 20 μs/帧的混合时间。作者说结论不变，但读 Table 3 时要把这个差异记在心里。</li>
+            <li><strong>“更快”是相对的</strong>：LMM 比 PFNN/MANN 快很多，但比 Basic MM 慢；只有数据量很大的场景（Bear）才反超。DMM 在数据量小时反而更省内存。</li>
+            <li><strong>用户研究只说明“难分辨”，不说明“更好”</strong>：质量无显著偏好、响应性略偏 MM；34 人、单一项目、主观评分。</li>
+            <li><strong>Projector 精度依赖数据覆盖</strong>：作者明确说不追求插值新动作；如果训练数据缺少某种转向或地形，模型不会“创造”它。</li>
+            <li><strong>任务输出与后处理仍然重要</strong>：脚接触、IK、椅子对齐、双角色同步轨迹都需要额外设计；Learned Motion Matching 不是“网络一接就全自动”。</li>
+            <li><strong>训练成本</strong>：Basic MM 无需训练，LMM 需要数小时到隔夜；论文建议先用 Basic MM 迭代，再训练 LMM 替换。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>论文在 Locomotion、Terrain、Chair、Interaction、Dog、Bear 六个场景和 User-Study 数据上验证了 LMM，覆盖四足、地形、椅子和双角色交互。</li>
+            <li>视觉上 LMM 与 Basic MM 难以分辨；相对 PFNN/MANN，LMM 更接近原始训练数据的细节与质量。</li>
+            <li>内存收益显著：Bear 从 Basic MM 的 995.6 MB 降到 LMM 的 7.1 MB；但小数据场景（Chair）LMM 的 10.7 MB 反而高于 DMM 的 6.3 MB；推理时间多数场景更慢，Bear 例外（946→340 μs）。</li>
+            <li>Decompressor 在 Terrain 上平均位置误差 1.4 cm；路径跟随权重需要专门调；崎岖地形必须同时有地形数据和 IK。</li>
+            <li>用户研究（34 人）显示质量无显著偏好、响应性略偏 Basic MM，多数人难以稳定分辨；LMM 的感知差异主要是“更平滑”。</li>
+            <li>多网络设计换来可调试性、可单独使用 D、不同动力学分工和 Projector 的“重置”机制；代价是不插值新动作、Projector 是最大瓶颈、训练不是端到端。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <strong>对应原文</strong>：Holden et al., Sections 5–8、Table 2–3、Figures 7–16、Appendices A–D。
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="06-learned-architecture.html">← 上一章：四个网络：Projector、Stepper、Decompressor、Compressor</a>
+            <a href="08-lineage-and-reading.html">下一章：串联 PFNN、MANN 与 Motion Matching：对比、批判与读原文路线 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

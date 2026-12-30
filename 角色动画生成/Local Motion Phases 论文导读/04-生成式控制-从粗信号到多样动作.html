@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>04 · 生成式控制：从粗信号到多样动作 - Local Motion Phases 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="03-局部运动相位-从接触信号到二维相位.html">← 上一章</a>
+        <a href="05-训练数据与实时实现.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>生成式控制：从粗信号到多样动作</h1>
+
+        <p class="intro">
+            局部相位解决了“不同部位怎样异步接触”，但还有一个问题：玩家用摇杆给出的轨迹非常平滑、低维，而真实篮球动作充满急停、变向、假动作和细微的手部调整。
+            如果直接用确定性网络回归，同一段输入只会得到一段平均动作。Sec. 6 用一个对抗式自编码器，把平滑控制信号映射成更锐利、更多样的控制序列。
+        </p>
+
+        <h2>4.1 问题：为什么确定性回归会“把动作平均掉”</h2>
+
+        <p>
+            论文的观察很直接：游戏手柄能提供的控制信号（轨迹、交互向量、动作按钮）是低维且平滑的；
+            但对应的人类动作并不唯一。同样是从左向右运球，球员可以选择不同的步幅、运球高度、换手时机和身体倾斜。
+            如果用普通的 L1/L2 回归训练一个确定性网络，它会把所有合理动作平均起来，输出一条“最安全但最乏味”的轨迹。
+        </p>
+
+        <p>
+            更麻烦的是，这种平均发生在<strong>控制层</strong>而不只是姿态层：控制信号本身被抹平后，后面的运动预测网络再强，也只能生成缺乏细节的动作。
+            因此论文在运动预测网络之前加了一个生成式控制模块，专门学习“粗控制 → 锐利控制”的映射。
+        </p>
+
+        <div class="definition">
+            <h4>生成式控制模型（Generative Control Model）</h4>
+            <p>
+                一个以对抗方式训练的自编码器：编码器把控制信号压入低维隐空间，解码器从隐空间重建控制信号，判别器区分真实控制与重建控制。
+                运行时向隐空间加入高斯噪声，再解码出多样但仍在合理流形上的控制序列。
+            </p>
+        </div>
+
+        <h2>4.2 结构：编码器、解码器与判别器</h2>
+
+        <p>
+            论文的生成式控制模块由三个网络组成，全部是全连接网络：
+        </p>
+
+        <table class="table-symbol">
+            <thead>
+                <tr>
+                    <th>模块</th>
+                    <th>结构</th>
+                    <th>作用</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>编码器 E</strong></td>
+                    <td>4 层隐藏层，每层 512 个单元，ReLU 激活，训练时 dropout 0.3，推理时关闭。</td>
+                    <td>把输入控制信号压到隐空间 <code>h</code>；隐空间维度设为输入维度的一半（<code>m = n/2</code>），形成瓶颈。</td>
+                </tr>
+                <tr>
+                    <td><strong>解码器 G</strong></td>
+                    <td>4 层隐藏层，每层 512 个单元。</td>
+                    <td>从隐向量 <code>h</code> 重建控制信号，输出带细节的轨迹。</td>
+                </tr>
+                <tr>
+                    <td><strong>判别器 D</strong></td>
+                    <td>隐藏层 128 / 64 / 32，输出 sigmoid，得到 0 到 1 的真假概率。</td>
+                    <td>判断输入是真实控制信号还是解码器重建的信号，迫使解码器输出落在真实控制分布上。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 940 330" role="img" aria-label="生成式控制模型结构：控制信号进入编码器得到隐向量，加入噪声后由解码器重建，判别器比较真实控制与重建控制">
+                <rect x="20" y="80" width="130" height="74" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="85" y="110" text-anchor="middle" fill="var(--text-strong)" font-size="15">控制信号</text>
+                <text x="85" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">Xᵛ（平滑）</text>
+
+                <line x1="150" y1="117" x2="176" y2="117" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="176,112 186,117 176,122" fill="var(--primary)"/>
+
+                <rect x="188" y="80" width="140" height="74" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="258" y="110" text-anchor="middle" fill="var(--text-strong)" font-size="15">编码器 E</text>
+                <text x="258" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">4×512 · ReLU</text>
+
+                <line x1="328" y1="117" x2="368" y2="117" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="368,112 378,117 368,122" fill="var(--primary)"/>
+
+                <rect x="380" y="80" width="120" height="74" rx="8" fill="var(--bg-muted)" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <text x="440" y="110" text-anchor="middle" fill="var(--text-strong)" font-size="15">隐向量 h</text>
+                <text x="440" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">m = n/2</text>
+
+                <line x1="500" y1="117" x2="528" y2="117" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="528,112 538,117 528,122" fill="var(--primary)"/>
+
+                <rect x="540" y="80" width="140" height="74" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="610" y="110" text-anchor="middle" fill="var(--text-strong)" font-size="15">解码器 G</text>
+                <text x="610" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">4×512</text>
+
+                <line x1="680" y1="117" x2="720" y2="117" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="720,112 730,117 720,122" fill="var(--primary)"/>
+
+                <rect x="732" y="80" width="170" height="74" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="817" y="110" text-anchor="middle" fill="var(--text-strong)" font-size="15">重建控制信号</text>
+                <text x="817" y="132" text-anchor="middle" fill="var(--text-muted)" font-size="13">带细节的轨迹</text>
+
+                <text x="440" y="184" text-anchor="middle" fill="var(--callout-warning-bar)" font-size="13">运行时：h + 高斯噪声 ε（尺度 0.25–0.75）</text>
+
+                <rect x="370" y="245" width="290" height="58" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="515" y="271" text-anchor="middle" fill="var(--text-strong)" font-size="15">判别器 D</text>
+                <text x="515" y="292" text-anchor="middle" fill="var(--text-muted)" font-size="12">128 / 64 / 32 → sigmoid</text>
+
+                <path d="M 817 154 L 817 274 L 670 274" fill="none" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <polygon points="670,269 660,274 670,279" fill="var(--callout-tip-bar)"/>
+                <path d="M 85 154 L 85 274 L 360 274" fill="none" stroke="var(--text-muted)" stroke-width="2" stroke-dasharray="6 5"/>
+                <polygon points="360,269 370,274 360,279" fill="var(--text-muted)"/>
+                <text x="751" y="236" text-anchor="middle" fill="var(--text-muted)" font-size="12">重建（fake）</text>
+                <text x="172" y="236" text-anchor="middle" fill="var(--text-muted)" font-size="12">真实控制（real）</text>
+            </svg>
+            <figcaption>生成式控制模块：编码器与解码器构成瓶颈自编码器，判别器迫使重建信号贴近真实控制分布；噪声只在运行时注入隐空间。</figcaption>
+        </figure>
+
+        <h2>4.3 训练目标：重建 + 对抗</h2>
+
+        <p>
+            自编码器本身只保证“压进去再解出来能还原”，但不能保证隐空间里每个点解码后都像真实控制信号。
+            对抗训练补上了这一点：判别器 D 尽量区分真实控制 <code>Xᵛ</code> 与重建控制 <code>D(G(E(Xᵛ)))</code>，编码器和解码器则尽量骗过判别器。
+            论文的总损失是：
+        </p>
+
+        <div class="formula">
+            L_all = L_adv + λ_L · L₁<span class="eq-no">(12)</span>
+        </div>
+
+        <p>
+            其中 <code>L₁</code> 是重建信号与原始控制信号之间的 L1 损失，<code>L_adv</code> 是对抗损失。
+            权重 <code>λ_L = 5.0</code>，论文特意把它设得较大，让 L1 与对抗损失的量级相当，避免生成器为了欺骗判别器而偏离原始控制太远。
+        </p>
+
+        <p>
+            用 L1 而不是 L2，是因为控制轨迹里有许多尖锐的转折；L2 会把它们平滑掉，L1 对细粒度结构更宽容。
+            对抗损失则负责把重建结果“拉回”真实动作的分布，而不是只做一个平滑的自编码器。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>为什么不用条件 GAN（cGAN）？</strong> 论文在讨论部分解释过：cGAN 需要从真实控制信号中抽出一个“条件”，但运行时这个条件本身不可得；如果用平滑后的信号当条件，就等价于假设玩家输入和训练输入服从同样的平滑分布，这个假设太强。用自编码器的瓶颈隐空间加噪声，可以在不依赖额外条件的情况下构造出一个可采样的控制流形。</p>
+        </div>
+
+        <h2>4.4 运行时：向隐空间加噪声</h2>
+
+        <p>
+            训练完成后，编码器把当前控制信号压成隐向量 <code>h</code>。运行时不再只解码 <code>h</code>，而是采样一个高斯噪声向量 <code>ε</code>，用缩放后的噪声扰动隐空间，再送入解码器：
+        </p>
+
+        <div class="formula">
+            h′ = h + σ_noise · ε，　ε ~ N(0, I)
+        </div>
+
+        <p>
+            噪声尺度 <code>σ_noise</code> 是控制“多样性 vs 可控性”的旋钮。论文在 Fig. 8 中系统扫描了这个值：
+        </p>
+
+        <ul>
+            <li><strong>0.25–0.75</strong>：论文推荐的范围。动作出现明显变化（步幅、运球节奏、身体倾斜不同），但仍贴近原始控制意图，RMSE 增长可控。</li>
+            <li><strong>接近 0</strong>：输出几乎等同于确定性重建，动作稳定但缺乏变化。</li>
+            <li><strong>大于 1</strong>：控制信号明显偏离原输入，角色可能朝错误方向移动或产生损坏的动作；论文的误差曲线在这一段快速上升。</li>
+        </ul>
+
+        <p>
+            噪声没有以用户指令为条件，因此它带来的多样性是“风格层面”的，而不是“任务层面”的：角色仍然朝摇杆方向移动，但具体用哪种步法、哪只手运球、身体怎样摆动，会随噪声样本变化。
+            论文还提到，可以把同一个随机种子产生的噪声当作角色的“行为风格”，在连续帧之间保持一致；也可以随时间切换或混合不同的噪声样本，获得连续的变化。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    U["用户控制 X_userᵛ"] --> BLEND["与上一帧预测融合<br/>式 (1)"]
+    PREV["上一帧控制预测"] --> BLEND
+    BLEND --> E["编码器 E"]
+    E --> H["隐向量 h"]
+    N["高斯噪声 ε<br/>尺度 0.25–0.75"] --> ADD["h′ = h + σε"]
+    H --> ADD
+    ADD --> G["解码器 G"]
+    G --> OUT["锐利控制信号"]
+    OUT --> NET["运动预测网络"]
+            </div>
+            <figcaption>运行时控制路径：先融合用户输入与上一帧预测，再编码、加噪、解码；噪声只改变隐空间位置，不直接改写玩家意图。</figcaption>
+        </figure>
+
+        <h2>4.5 这一步到底贡献了什么</h2>
+
+        <p>
+            把生成式控制放回整篇论文，它和局部相位解决的是两个正交的问题：
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th></th>
+                    <th>局部运动相位</th>
+                    <th>生成式控制</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>解决的问题</strong></td>
+                    <td>多个接触部位异步，身体节拍不统一</td>
+                    <td>低维平滑输入只能产生单一、平均的动作</td>
+                </tr>
+                <tr>
+                    <td><strong>作用位置</strong></td>
+                    <td>门控网络输入，决定专家权重</td>
+                    <td>运动预测网络之前，生成控制序列</td>
+                </tr>
+                <tr>
+                    <td><strong>关键机制</strong></td>
+                    <td>接触信号 → 正弦拟合 → 二维相位向量</td>
+                    <td>对抗自编码器 + 隐空间高斯噪声</td>
+                </tr>
+                <tr>
+                    <td><strong>运行时开销</strong></td>
+                    <td>离线提取，推理时只查表/拼接特征</td>
+                    <td>每帧编码、加噪、解码，仍然保持实时</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            论文在 Fig. 15 展示了不同噪声种子生成的差异：同一个玩家控制下，角色会呈现出不同的持球姿态、运球节奏和身体细节；
+            这种变化不是抖动噪声，而是解码器在控制流形上采样出的不同轨迹，因此后续运动预测网络仍能生成连贯的动作。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>不要把噪声当作“随机扰动姿态”。</strong> 噪声加在控制信号的低维隐空间，解码后影响的是整段控制轨迹的形态；动作姿态仍由运动预测网络根据角色状态、接触和相位生成，二者不在同一层。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>低维、平滑的手柄输入对应多种合理动作，确定性回归会把它们平均；生成式控制用对抗自编码器学习控制流形。</li>
+            <li>编码器/解码器各 4 层、每层 512 单元；隐空间维度为输入维度的一半；判别器隐藏层 128/64/32。</li>
+            <li>损失为 <code>L_adv + 5.0·L₁</code>，L1 保持重建精度，对抗损失保证输出贴近真实控制分布。</li>
+            <li>运行时向隐空间加入高斯噪声，尺度 0.25–0.75 比较合适；超过 1 会明显偏离控制意图。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>把两个核心模块放回训练管线，看看 3 小时动捕数据怎样变成 8GB 训练集、用 8 帧片段和 teacher forcing 训练，以及实时帧率是怎样达成的。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="03-局部运动相位-从接触信号到二维相位.html">← 上一章：局部运动相位</a>
+            <a href="05-训练数据与实时实现.html">下一章：训练数据与实时实现 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

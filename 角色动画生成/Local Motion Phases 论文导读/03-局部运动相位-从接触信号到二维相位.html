@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>03 · 局部运动相位：从接触信号到二维相位 - Local Motion Phases 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="02-系统总览-输入输出与控制框架.html">← 上一章</a>
+        <a href="04-生成式控制-从粗信号到多样动作.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>局部运动相位：从接触信号到二维相位</h1>
+
+        <p class="intro">
+            Sec. 5 是全文的核心。它回答一个很具体的问题：给定一段动捕数据，怎样不靠人工标注，
+            自动算出左脚、右脚、左手、右手和球各自的“节拍”，并把它变成网络可用的二维向量。
+            整个流程分四步：接触二值化、标准化与低通滤波、正弦拟合、编码为二维相位。
+        </p>
+
+        <h2>3.1 第一步：把接触变成 0/1 信号</h2>
+
+        <p>
+            对每个关键部位，论文先定义一个接触块函数 <code>cʲ(t)</code>：
+            接触发生时取 1，否则取 0。判断接触用两个阈值条件（附录 A.3）：
+            位置距离小于 <code>d_max</code>，且相对速度小于 <code>v_max</code>。前者确保部位确实靠近接触对象，后者过滤“靠近但高速掠过”的伪接触。
+        </p>
+
+        <p>
+            对篮球任务，5 个接触部位分别是：
+            <strong>左脚（LF）</strong>、<strong>右脚（RF）</strong>、<strong>左手（LH）</strong>、<strong>右手（RH）</strong>和<strong>球（Ball）</strong>。
+            脚接触地面，手接触球，球接触地面或手，各自的 0/1 序列构成后续拟合的原始信号。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>为什么用接触信号而不是关节轨迹？</strong> 接触是动作与外界交互的最直接事件：脚落地、手碰球、球触地。接触的开启和关闭天然带有周期信息，而且比“动作语义”更容易从动捕中自动判定，不需要人工标注“这一步算运球还是变向”。</p>
+        </div>
+
+        <h2>3.2 第二步：标准化与低通滤波</h2>
+
+        <p>
+            原始 0/1 信号不能直接拟合正弦：接触持续时间长短不一，短接触的脉冲幅度小，长接触的脉冲幅度大；信号里还有大量高频抖动。
+            论文先在以当前帧为中心、长度为 <code>W=60</code> 帧的窗口内做 z-score 标准化：
+        </p>
+
+        <div class="formula">
+            Gⱼ = (cʲ − μ_{cʲ_W}) / σ_{cʲ_W}<span class="eq-no">(5)</span>
+        </div>
+
+        <p>
+            其中 <code>μ</code> 和 <code>σ</code> 是该窗口内接触信号的均值和标准差。
+            这一步让短接触和长接触在幅度上可比，避免拟合被长接触段主导。随后对整段信号做 Butterworth 低通滤波：
+        </p>
+
+        <div class="formula">
+            G(t) = B(G)<span class="eq-no">(6)</span>
+        </div>
+
+        <p>
+            论文把截止频率设为 <code>3.25</code>，窗口长度可在 60 帧附近按接触频率调整。滤波后的 <code>G(t)</code>
+            不再是方波，而是一条围绕 0 起伏的平滑曲线，波峰对应接触段，波谷对应非接触段，适合用正弦函数去逼近。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>注意：</strong>这里做的是“先标准化、再滤波”，不是先滤波再标准化。顺序会影响接触段的相对幅度；论文在 Fig. 4 中把这两步画成独立的处理阶段，复现时不要合并。</p>
+        </div>
+
+        <h2>3.3 第三步：拟合一条正弦曲线</h2>
+
+        <p>
+            对每个部位、每一帧，论文用一条带偏置的正弦函数去拟合窗口内的 <code>G(t)</code>：
+        </p>
+
+        <div class="formula">
+            Ω(Fᵢ, t) = aᵢ · sin(fᵢ · t − sᵢ) + bᵢ<span class="eq-no">(3)</span>
+        </div>
+
+        <p>四个参数的含义很直观：</p>
+
+        <ul>
+            <li><code>aᵢ</code>：振幅，反映接触信号的强弱与运动幅度；</li>
+            <li><code>fᵢ</code>：频率，反映该部位接触/离地的快慢；</li>
+            <li><code>sᵢ</code>：相位偏移，决定当前处在周期的哪个位置；</li>
+            <li><code>bᵢ</code>：偏置，允许信号整体抬高或压低。</li>
+        </ul>
+
+        <p>
+            拟合目标不是均方误差，而是窗口内的均方根误差（RMSE）：
+        </p>
+
+        <div class="formula">
+            L(Fᵢ) = √( Σₜ (Ω(Fᵢ, t) − G(t))² / N )<span class="eq-no">(4)</span>
+        </div>
+
+        <p>
+            其中 <code>N</code> 是窗口内采样数，<code>t</code> 取当前帧为中心的窗口。优化得到的四元组
+            <code>Fᵢ = {aᵢ, fᵢ, sᵢ, bᵢ}</code> 就是该部位在这一帧的周期描述。
+        </p>
+
+        <h2>3.4 为什么优化不能只用梯度下降</h2>
+
+        <p>
+            目标函数里含有 <code>sin(f·t − s)</code>，频率和相位是以非线性方式耦合的。
+            这种损失面通常有很多局部极小值：频率稍微错一点、相位偏移一点，梯度就可能把解带进一个“看起来还行但时序对不上”的谷底。
+            论文在 Fig. 5 中直接对比了两种优化策略：
+        </p>
+
+        <ul>
+            <li><strong>纯梯度 / 拟牛顿方法（如 BFGS）</strong>：结果噪声大，拟合曲线与目标曲线经常错位，相位跳变明显。</li>
+            <li><strong>先全局搜索、再局部精修</strong>：论文先用遗传算法和粒子群优化（PSO）做全局搜索，再用 BFGS 局部收敛。Fig. 5 上排的 Evolution 结果明显更稳，相位和振幅都能对齐目标信号。</li>
+        </ul>
+
+        <p>
+            这个组合的思路是“先粗后细”：全局搜索负责跳出局部极小值，找到大致的频率和相位区域；
+            BFGS 负责在该区域内快速收敛到高精度解。论文也试过共轭梯度、BFGS、Cobyla、Nelder-Mead 等单独使用，结果都不如这个混合策略稳定。
+        </p>
+
+        <div class="callout callout-tip">
+            <p><strong>工程直觉：</strong>对每个窗口单独优化，计算量并不小，但它是一次性离线预处理。论文在推理时直接使用已经提取好的相位，不在运行时做正弦拟合。这一点对理解系统延迟很重要：2–4ms/帧只包含网络推理和场景渲染，不包含相位提取。</p>
+        </div>
+
+        <h2>3.5 从一维相位到二维相位向量</h2>
+
+        <p>
+            拟合完成后，先得到一维相位：
+        </p>
+
+        <div class="formula">
+            φᵢ = (fᵢ · t − sᵢ) mod 2π ∈ R¹<span class="eq-no">(7)</span>
+        </div>
+
+        <p>
+            但论文并没有把标量 <code>φᵢ</code> 直接喂给网络，而是编码成一个二维向量：
+        </p>
+
+        <div class="formula">
+            Pᵢ = ||v_φ||∞ · aᵢ · [ sin φᵢ ; cos φᵢ ] ∈ R²<span class="eq-no">(8)</span>
+        </div>
+
+        <p>
+            这里 <code>||v_φ||∞</code> 是在一个与频率对应的帧窗口 <code>Φ = 1/(2π fᵢ)</code> 内该骨骼的最大速度幅值，
+            用来让不同频率的动作在尺度上可比；<code>aᵢ</code> 是拟合出的振幅。二维向量可以看成单位圆上的一点，再乘以振幅：
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 640 280" role="img" aria-label="二维相位向量示意图：单位圆上的点由相位角决定，横轴为 sin 分量，纵轴为 cos 分量，向量长度由振幅缩放">
+                <circle cx="210" cy="140" r="92" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <line x1="95" y1="140" x2="325" y2="140" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <line x1="210" y1="30" x2="210" y2="250" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <polygon points="325,135 337,140 325,145" fill="var(--text-muted)"/>
+                <polygon points="205,30 210,18 215,30" fill="var(--text-muted)"/>
+                <line x1="210" y1="140" x2="281" y2="89" stroke="var(--primary)" stroke-width="3"/>
+                <polygon points="281,89 294,84 286,99" fill="var(--primary)"/>
+                <line x1="281" y1="89" x2="281" y2="140" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="5 5"/>
+                <line x1="281" y1="89" x2="210" y2="89" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="5 5"/>
+                <circle cx="281" cy="89" r="4" fill="var(--primary)"/>
+                <path d="M 245 140 A 35 35 0 0 0 234 115" fill="none" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <text x="248" y="126" fill="var(--text-strong)" font-size="14">φ</text>
+                <text x="310" y="30" text-anchor="middle" fill="var(--text-strong)" font-size="15">二维相位向量 Pᵢ</text>
+                <text x="310" y="54" text-anchor="middle" fill="var(--text-muted)" font-size="13">横轴：aᵢ · sin φᵢ</text>
+                <text x="310" y="74" text-anchor="middle" fill="var(--text-muted)" font-size="13">纵轴：aᵢ · cos φᵢ</text>
+                <text x="381" y="110" fill="var(--text-muted)" font-size="13">向量长度随振幅 aᵢ 缩放</text>
+                <text x="381" y="134" fill="var(--text-muted)" font-size="13">角度表示当前周期位置 φᵢ</text>
+                <text x="381" y="158" fill="var(--text-muted)" font-size="13">整体再乘速度尺度 ||v_φ||∞</text>
+                <text x="320" y="264" text-anchor="middle" fill="var(--text-muted)" font-size="13">相位角决定方向，振幅决定长度</text>
+            </svg>
+            <figcaption>式 (8) 的几何含义：<code>sinφ</code> 与 <code>cosφ</code> 把周期位置放到单位圆上，振幅 <code>aᵢ</code> 缩放向量长度。</figcaption>
+        </figure>
+
+        <h3>为什么要多此一举？</h3>
+
+        <p>论文给出三个理由，正好对应它的三个用途：</p>
+
+        <ol>
+            <li><strong>静止部位自动归零。</strong> 如果某个部位没有运动，振幅 <code>aᵢ ≈ 0</code>，二维向量接近原点，此时相位角本身没有意义也不影响网络。</li>
+            <li><strong>区分快慢与接触模式。</strong> 振幅和速度尺度让不同频率、不同力度的动作在向量空间中分开；走路、慢跑、快速运球不会挤在一起。</li>
+            <li><strong>可以直接作为控制量。</strong> 缩放某个部位的振幅，就能增强或抑制该肢体的运动。例如想抑制运球时另一只手的摆动，可以降低对应手部相位的振幅。</li>
+        </ol>
+
+        <p>
+            换句话说，局部相位不只是“时间标签”，还同时编码了<strong>周期位置、运动幅度和接触节奏</strong>。
+            这比单纯输入一维相位 <code>φᵢ</code> 的信息量更大，也更适合门控网络做连续加权。
+        </p>
+
+        <h2>3.6 单骨骼处理流程回顾</h2>
+
+        <p>
+            把 Fig. 4 的步骤串起来，一个部位的完整处理链如下：
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["原始接触信号 cʲ(t)<br/>0 / 1"] --> B["窗口标准化<br/>z-score，W=60"]
+    B --> C["Butterworth 低通<br/>得到平滑 G(t)"]
+    C --> D["正弦拟合<br/>a sin(ft−s)+b"]
+    D --> E["全局搜索 + BFGS<br/>最小化 RMSE"]
+    E --> F["一维相位 φ<br/>(ft−s) mod 2π"]
+    F --> G["二维向量 P<br/>a·[sinφ; cosφ]"]
+            </div>
+            <figcaption>单骨骼局部相位提取流程（对应论文 Fig. 4）。前处理与拟合都在离线阶段完成。</figcaption>
+        </figure>
+
+        <p>
+            这个流程对 5 个部位各跑一遍，就得到每一帧的 <code>Θᵢ ∈ R^(2K×T)</code>：
+            <code>K=5</code>，每个部位 2 维，<code>T=13</code> 帧时间窗。它就是第 2 章里送入第一层门控网络的那个 <code>Xᵢᴾ</code>。
+        </p>
+
+        <h2>3.7 为什么只选这 5 个部位</h2>
+
+        <p>
+            论文选择左脚、右脚、左手、右手和球，是因为它们直接构成“角色—环境—物体”的接触界面。
+            手肘、膝盖、躯干虽然也参与动作，但它们的状态已经包含在 26 根骨骼的角色状态 <code>Xᵢˢ</code> 里，
+            由运动预测网络根据全身姿态隐式推断，不需要再单独设相位。
+        </p>
+
+        <p>
+            这也解释了一个常见的疑问：为什么局部相位不是“每根骨头一个相位”。如果相位太细，门控网络需要从大量相位组合中学习，数据不够；如果太粗，又会退回全局相位的老问题。5 个接触端点是论文在表达能力和学习难度之间的选择。
+        </p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>局部相位从每个接触部位的 0/1 接触信号中提取：先做窗口标准化，再做 Butterworth 低通滤波。</li>
+            <li>用 <code>Ω(F,t)=a·sin(ft−s)+b</code> 拟合平滑信号，以 RMSE 为损失；优化采用“遗传算法/PSO 全局搜索 + BFGS 局部精修”。</li>
+            <li>一维相位 <code>φ=(ft−s) mod 2π</code> 被编码为二维向量 <code>P=||v_φ||∞ · a · [sinφ; cosφ]</code>，同时携带相位角与运动幅度。</li>
+            <li>只对左脚、右脚、左手、右手和球 5 个接触部位建相位；其余关节由运动预测网络从全身状态中推断。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>相位解决了“各部位什么时候接触”，但还没有解决“同一手柄输入为什么每次动作都一样”。第 4 章的生成式控制模型负责补上多样性。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="02-系统总览-输入输出与控制框架.html">← 上一章：系统总览</a>
+            <a href="04-生成式控制-从粗信号到多样动作.html">下一章：生成式控制 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>01 · 论文定位与核心问题 - Local Motion Phases 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-系统总览-输入输出与控制框架.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>论文定位与核心问题</h1>
+
+        <p class="intro">
+            先不急着看网络结构。这篇论文的价值，首先来自它把“篮球动作到底难在哪”说清楚了：
+            难的不是单帧姿态像不像人，而是<strong>脚、手、球与对手的接触在时间上不同步</strong>，
+            而传统相位表示强行用一个全局周期去统一它们。
+        </p>
+
+        <h2>1.1 一个具体场景：一对一篮球</h2>
+
+        <p>
+            论文以一对一篮球为主要任务：两名角色共用一个网络实例，一名进攻者运球、变向、护球、投篮，另一名防守者移动、卡位、抢断。
+            这段动作里同时存在多类接触：
+        </p>
+
+        <ul>
+            <li><strong>脚与地面</strong>：左右脚交替支撑，但步频会随变向、急停、转身而改变；两只脚并不总是相差半个周期。</li>
+            <li><strong>手与球</strong>：运球时左右手可以随时交接；持球、投篮、传球的接触时序完全不同于运球。</li>
+            <li><strong>球与地面</strong>：球有独立的弹跳周期，而且会被手部动作打断或改变节奏。</li>
+            <li><strong>角色与角色</strong>：防守者的手会伸向球，进攻者会转身护球，两人的动作互相响应，无法预先排成固定节拍。</li>
+        </ul>
+
+        <p>
+            这类动作的共同点是：<strong>快、异步、多接触、身体部位之间频繁切换</strong>。
+            论文要解决的就是：能否只靠一段未经手工标注的动捕数据，让角色实时学会这些动作，并且接受手柄控制、与另一名角色交互？
+        </p>
+
+        <h2>1.2 全局相位为什么不够用</h2>
+
+        <p>
+            在 PFNN（Holden et al., 2017）里，角色行走被看作一个近似周期的过程：相位在 0 到 2π 之间循环，
+            网络根据相位决定当前更接近“左脚支撑”还是“右脚支撑”，并用相位插值不同的专家权重。
+            这对双足行走非常有效，因为步态接近一条固定的左右交替周期。
+        </p>
+
+        <p>但论文指出，把这套做法直接搬到篮球场景会遇到三个问题：</p>
+
+        <div class="steps">
+            <ol>
+                <li><strong>同步假设不成立。</strong> 一个全局相位把所有动作绑在同一条时间轴上，默认脚、手、球按固定次序发生接触；现实中它们可以异步、重叠、随时改变频率。</li>
+                <li><strong>手工定义相位边界不可行。</strong> 要定义“运球周期”从哪一帧开始、到哪一帧结束，需要大量人工规则；遇到急停、半转身、背后换手时，边界本身就很模糊。</li>
+                <li><strong>不同动作会被混在一起。</strong> 如果多个动作共享同一个相位变量，模型只能学到它们之间的平均值，结果是动作变得迟缓、模糊，难以保留清晰的接触瞬间。</li>
+            </ol>
+        </div>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["全局相位<br/>1 个 φ 驱动整个身体"] --> B["假设：左右脚固定交替<br/>接触按同一周期发生"]
+    B --> C["篮球动作：<br/>脚、手、球异步接触"]
+    C --> D["相位无法对齐<br/>动作被平均、接触变糊"]
+    D --> E["局部相位：<br/>每个接触部位单独拟合"]
+    E --> F["5 个二维相位向量<br/>门控网络分配专家权重"]
+            </div>
+            <figcaption>论文的核心转向：从“给整个人一个相位”变成“给每个接触部位各自一个相位”。</figcaption>
+        </figure>
+
+        <div class="definition">
+            <h4>局部运动相位（Local Motion Phase）</h4>
+            <p>
+                针对每个与物体或环境发生接触的骨骼/对象（本文为左脚、右脚、左手、右手、球），
+                从其接触信号中自动拟合一条正弦曲线，得到该部位自己的<strong>频率、相位与振幅</strong>，
+                再编码成二维向量。它不再要求全身共享一个周期。
+            </p>
+        </div>
+
+        <p>
+            这个定义的巧妙之处在于：相位不再由人按照“迈步”或“运球”的动作语义去划分，
+            而是由<strong>接触信号</strong>驱动。只要某个部位在与地面、球或对象接触，就可以从接触的开启/关闭节奏中提取周期。
+            因此它天然适用于不规则的多人交互，也免去了昂贵的手工相位标注。
+        </p>
+
+        <h2>1.3 论文的四项贡献</h2>
+
+        <p>论文在引言中把自己的贡献列成四条，对应到后续章节：</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>贡献</th>
+                    <th>做了什么</th>
+                    <th>论文位置</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>神经角色控制器</strong></td>
+                    <td>用混合专家网络实时生成快速、异步、多接触的篮球动作，包括运球、防守、抢断和投篮。</td>
+                    <td>Sec. 3–4、Sec. 8</td>
+                </tr>
+                <tr>
+                    <td><strong>局部相位自动提取</strong></td>
+                    <td>从非结构化动捕数据中，对每个接触部位自动拟合相位，不需要人工标注动作起止。</td>
+                    <td>Sec. 5</td>
+                </tr>
+                <tr>
+                    <td><strong>生成式控制模型</strong></td>
+                    <td>把低维、平滑的用户控制信号映射为更多样的“锐利”控制序列，让同一输入不只有一种动作结果。</td>
+                    <td>Sec. 6</td>
+                </tr>
+                <tr>
+                    <td><strong>系统评测</strong></td>
+                    <td>与 PFNN、MANN、LSTM 对比，并从身体运动、脚滑、手球距离、响应时间等维度分析。</td>
+                    <td>Sec. 9</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>1.4 与相邻工作的位置关系</h2>
+
+        <p>
+            论文的相关工作分为三条线，理解这三条线就能明白它为什么长成现在这个样子：
+        </p>
+
+        <ul>
+            <li><strong>动作对齐与拼接</strong>：Motion Graphs、Motion Matching 等把动捕片段按相似度检索、对齐、插值。问题是数据库大、接触对齐困难，面对快速切换的动作组合容易顾此失彼。</li>
+            <li><strong>时间序列模型</strong>：PFNN、LSTM、RNN 直接学习“当前状态 + 控制 → 下一帧”。PFNN 依赖全局相位；LSTM 对长时序和超参数敏感，响应慢；MANN 用门控网络混合专家，但没有显式处理异步接触。</li>
+            <li><strong>物理驱动方法</strong>：用物理仿真和力矩控制生成动作，能处理接触力，但通常依赖参考动作、训练成本高，且难以覆盖大范围敏捷动作。</li>
+        </ul>
+
+        <p>
+            本文选择的是<strong>数据驱动 + 运动学</strong>路线：不追求物理仿真中的受力正确，而是从大量动捕里学一个实时条件生成器；
+            用局部相位补上“接触时序”这一关键条件，用生成式控制补上“同一控制下的多样性”。
+        </p>
+
+        <h2>1.5 论文结构速读</h2>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    S1["1 引言<br/>问题与贡献"] --> S3["3 系统总览<br/>门控 + 专家"]
+    S3 --> S4["4 输入与输出<br/>状态 / 控制 / 条件 / 相位"]
+    S4 --> S5["5 局部运动相位<br/>接触信号 → 正弦拟合 → 二维向量"]
+    S4 --> S6["6 生成式控制<br/>对抗自编码器 + 噪声"]
+    S5 --> S7["7 网络训练<br/>数据集、超参、实时推理"]
+    S6 --> S7
+    S7 --> S8["8 角色控制系统<br/>手柄映射与交互"]
+    S8 --> S9["9 实验与评估<br/>对比、消融、泛化"]
+    S9 --> S10["10–11 讨论与结论<br/>局限与未来工作"]
+            </div>
+            <figcaption>论文结构：第 4 章定义接口，第 5、6 章分别解决“接触时序”和“控制多样性”，第 7–9 章负责落地与验证。</figcaption>
+        </figure>
+
+        <p>
+            读原文时建议按这个顺序：<strong>先看 Fig. 2 和 Sec. 4</strong> 把输入输出对齐；
+            再读 <strong>Sec. 5</strong>，因为局部相位是全文最核心的表示；随后读 <strong>Sec. 6</strong>，理解为什么需要生成式控制；
+            最后用 <strong>Sec. 9 的 Table 2</strong> 反过来检查每个相位到底贡献了什么。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>常见误解：</strong>“局部相位”不是给每个关节都分配一个相位。论文只对 <strong>5 个关键接触部位</strong>（左脚、右脚、左手、右手、球）建相位，其余身体部位由运动预测网络根据全身状态隐式推断。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>论文的任务是<strong>实时、可控、多接触</strong>的一对一篮球角色动画，核心难点是接触的异步性。</li>
+            <li>全局相位假设所有部位按同一周期运动，不适合篮球；强行使用会把不同动作平均掉。</li>
+            <li>局部相位从每个部位的接触信号中自动拟合，不需要人工标注动作边界。</li>
+            <li>四项贡献：局部相位表示、混合专家控制器、生成式控制模型、系统化评测。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>进入 Fig. 2，看看这 5 个局部相位如何与角色状态、控制信号、球和对手信息一起送入网络，并怎样逐帧更新。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="02-系统总览-输入输出与控制框架.html">下一章：系统总览 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

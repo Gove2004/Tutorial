@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>03 · 从动作曲线到周期参数 - DeepPhase 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="02-周期自编码器-网络结构总览.html">← 上一章</a>
+        <a href="04-相位流形的性质-环-频率与对齐.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>从动作曲线到周期参数</h1>
+
+        <p class="intro">
+            这一章把 Sec. 3.1 的公式 (1)–(7) 逐条拆开。核心是三件事：
+            怎样从隐通道得到振幅、频率、偏置和相移；怎样把这些参数还原成正弦周期信号；
+            以及为什么最后要把周期参数编码成二维相位向量，而不是直接拿一维相位角去用。
+        </p>
+
+        <h2>3.1 隐通道：编码器的输出</h2>
+
+        <p>
+            给定动作曲线 <code>X ∈ R^{D×N}</code>，编码器 <code>g</code> 产生低维隐空间曲线：
+        </p>
+
+        <div class="formula">
+            L = g(X) ∈ R^{M×N}<span class="eq-no">(1)</span>
+        </div>
+
+        <p>
+            这里 <code>D</code> 是自由度（论文输入为 <code>3J</code> 个关节速度分量），
+            <code>N=121</code> 是时间采样数，<code>M</code> 是相位通道数。编码器就是第 2 章的两层 1D 卷积。
+            接下来，网络不再直接使用 <code>L</code>，而是把每条通道 <code>L_i</code> 强制参数化为正弦。
+        </p>
+
+        <h2>3.2 用可微 FFT 求振幅、频率与偏置</h2>
+
+        <p>
+            对每条隐通道做实数快速傅里叶变换（real FFT），并计算归一化功率谱：
+        </p>
+
+        <div class="formula">
+            c = FFT(L),　　P_{i,j} = (2 / N) · |c_{i,j}|²<span class="eq-no">(2)</span>
+        </div>
+
+        <p>
+            其中 <code>i</code> 是通道索引，<code>j</code> 是频率频带索引。
+            <code>c_{i,j}</code> 是第 <code>i</code> 条隐通道在第 <code>j</code> 个频带上的复数系数。
+            论文使用 <code>K</code> 个正频率频带（不含直流），对应的频率向量为：
+        </p>
+
+        <div class="formula">
+            f = (0, 1/T, 2/T, …, K/T)
+        </div>
+
+        <p>
+            其中 <code>T</code> 是窗口时长。由功率谱计算三个参数：
+        </p>
+
+        <div class="formula">
+            A_i = √( (2 / N) · Σ_{j=1}^{K} P_{i,j} )<br>
+            F_i = Σ_{j=1}^{K} (f_j · P_{i,j}) / Σ_{j=1}^{K} P_{i,j}<br>
+            B_i = c_{i,0} / N<span class="eq-no">(3)</span>
+        </div>
+
+        <p>三个式子的物理含义很清楚：</p>
+
+        <ul>
+            <li><strong>振幅 <code>A_i</code></strong>：把各正频率频带的功率累加后开方，反映这条通道整体振动得有多强；</li>
+            <li><strong>频率 <code>F_i</code></strong>：以各频带功率为权重，对频率做加权平均，得到这条通道的“主频率”；</li>
+            <li><strong>偏置 <code>B_i</code></strong>：取直流分量 <code>c_{i,0}</code> 除以窗口长度，相当于信号的均值/基线。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <p><strong>这样做的好处：</strong>网络不需要自己回归“频率是多少”，而是让 FFT 直接把功率谱摊开。哪条频带能量大，主频率就靠向哪里；梯度可以通过功率谱回传到隐通道，训练比自由回归稳定得多。</p>
+        </div>
+
+        <h2>3.3 用独立全连接层求相移</h2>
+
+        <p>
+            只有振幅、频率、偏置还不够：一条正弦曲线可以是 <code>sin(2πft)</code>，也可以整体前后平移一段。
+            FFT 的幅度谱不包含这个时间位置信息，因此论文额外为每条隐通道加了一个全连接层，预测相移：
+        </p>
+
+        <div class="formula">
+            (s_x, s_y) = FC(L_i),　　S_i = atan2(s_y, s_x)<span class="eq-no">(4)</span>
+        </div>
+
+        <p>
+            <code>atan2</code> 把二维向量映射到带符号的角度，代表窗口中心帧在周期中的位置。
+            论文在计算角度之前对预测的相移向量做了批归一化，这一步对训练稳定性很关键：如果不做，相移的尺度会随训练漂移，角度跳变会导致周期信号错位。
+        </p>
+
+        <p>
+            为什么不用一个共享的全连接层处理所有通道，而是“每条通道一个 FC”？因为每个通道的主频率和相位变化规律不同：
+            腿部通道可能每个周期转一圈，手臂通道可能转两圈，尾巴通道可能转得很慢。分开预测可以让各通道独立对齐自己的时间偏移。
+        </p>
+
+        <h2>3.4 还原周期信号并解码</h2>
+
+        <p>
+            有了 <code>A、F、B、S</code>，每条隐通道被重建为一条参数化正弦：
+        </p>
+
+        <div class="formula">
+            L̃(t) = f(T; A, B, F, S) = A · sin(2π · (F · T − S)) + B<span class="eq-no">(5)</span>
+        </div>
+
+        <p>
+            所有 <code>M</code> 条周期信号拼成 <code>L̃ ∈ R^{M×N}</code>，再送入解码器：
+        </p>
+
+        <div class="formula">
+            Y = h(L̃)<span class="eq-no">(6)</span>
+        </div>
+
+        <p>
+            解码器用两层 1D 反卷积把周期信号还原为动作曲线。训练损失就是输入与重建动作的均方误差：
+        </p>
+
+        <div class="formula">
+            ℒ = MSE(X, Y)<span class="eq-no">(7)</span>
+        </div>
+
+        <p>
+            整个训练过程没有额外标签：<code>A、F、B</code> 由可微 FFT 得到，<code>S</code> 由 FC 预测，
+            “周期信号必须能重建原动作”这一条重建损失就会同时教会 FFT 分支和 FC 分支怎样分配频率、振幅和相位。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>不是先回归参数再拟合曲线。</strong> 这里的参数化是网络结构的一部分：<code>L̃</code> 才是解码器的输入，<code>L</code> 只是中间隐曲线。正因为瓶颈被卡成正弦，隐空间才被迫变成“周期参数空间”，而不是任意特征空间。</p>
+        </div>
+
+        <h2>3.5 二维相位向量：为什么不是一维相位角</h2>
+
+        <p>
+            训练完成后，每帧的周期参数可以进一步编码成相位流形。对第 <code>i</code> 条通道，论文定义二维向量：
+        </p>
+
+        <div class="formula">
+            Φ_{2i−1}^{(t)} = A_i^{(t)} · sin(2π · S_i^{(t)})<br>
+            Φ_{2i}^{(t)} = A_i^{(t)} · cos(2π · S_i^{(t)})<span class="eq-no">(8)</span>
+        </div>
+
+        <p>
+            所有 <code>M</code> 条通道拼起来，就是一个 <code>2M</code> 维的相位特征。它的几何含义是：每条通道对应平面上一个半径为 <code>A_i</code> 的圆，
+            角度由相移 <code>S_i</code> 决定；向量长度是振幅，方向是周期位置。多条通道就构成高维空间里的“环面”结构。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 660 300" role="img" aria-label="二维相位流形示意图：多条隐通道各对应一个圆，向量长度表示振幅，角度表示相位，静止通道靠近原点">
+                <circle cx="205" cy="150" r="104" fill="none" stroke="var(--border)" stroke-width="2"/>
+                <circle cx="205" cy="150" r="64" fill="none" stroke="var(--callout-warning-bar)" stroke-width="2" stroke-dasharray="6 5"/>
+                <line x1="85" y1="150" x2="325" y2="150" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <line x1="205" y1="34" x2="205" y2="266" stroke="var(--text-muted)" stroke-width="1.5"/>
+                <line x1="205" y1="150" x2="286" y2="93" stroke="var(--primary)" stroke-width="3"/>
+                <polygon points="286,93 300,87 292,103" fill="var(--primary)"/>
+                <circle cx="286" cy="93" r="4" fill="var(--primary)"/>
+                <line x1="205" y1="150" x2="169" y2="200" stroke="var(--callout-warning-bar)" stroke-width="2.5"/>
+                <circle cx="175" cy="193" r="4" fill="var(--callout-warning-bar)"/>
+                <line x1="286" y1="93" x2="286" y2="150" stroke="var(--text-muted)" stroke-width="1.2" stroke-dasharray="4 4"/>
+                <line x1="286" y1="93" x2="205" y2="93" stroke="var(--text-muted)" stroke-width="1.2" stroke-dasharray="4 4"/>
+                <text x="345" y="58" fill="var(--text-strong)" font-size="16">每条隐通道 = 一个二维圆</text>
+                <text x="345" y="86" fill="var(--text-muted)" font-size="13">实线圆：振幅较大的通道 i</text>
+                <text x="345" y="110" fill="var(--text-muted)" font-size="13">虚线圆：振幅较小的通道 j</text>
+                <text x="345" y="140" fill="var(--text-muted)" font-size="13">方向 = 2πS（周期位置）</text>
+                <text x="345" y="164" fill="var(--text-muted)" font-size="13">半径 = A（运动幅度）</text>
+                <text x="345" y="194" fill="var(--text-muted)" font-size="13">静止通道 A≈0，落在原点</text>
+                <text x="205" y="286" text-anchor="middle" fill="var(--text-muted)" font-size="12">M 条通道拼成 2M 维相位向量</text>
+                <text x="53" y="154" fill="var(--text-muted)" font-size="12">cos</text>
+                <text x="211" y="48" fill="var(--text-muted)" font-size="12">sin</text>
+            </svg>
+            <figcaption>式 (8) 的几何解释：每条隐通道对应一个圆，振幅决定半径，相移决定角度；这也是后面 PCA 投影里能看到“环”的原因。</figcaption>
+        </figure>
+
+        <p>论文给出了三个理由，解释为什么二维表示比一维相位角更好：</p>
+
+        <ol>
+            <li><strong>解决零振幅处相位无定义的问题。</strong> 如果某条通道没有运动，<code>A_i≈0</code>；一维相位角仍在跳，但二维向量会平滑地落到原点，不会产生虚假的方向变化。</li>
+            <li><strong>同时保留时间与幅度。</strong> 方向编码“进行到周期的哪里”，长度编码“动作有多强”；频率和振幅随时间缓慢变化时，二维特征仍能连续过渡。</li>
+            <li><strong>构成连续插值空间。</strong> 一维相位在 0 和 2π 之间有跳变；二维圆上的点可以连续插值。网络在做门控或运动匹配时，不需要处理角度回绕。</li>
+        </ol>
+
+        <h2>3.6 训练时的几个细节</h2>
+
+        <ul>
+            <li><strong>批归一化稳定相移：</strong> 在 <code>atan2</code> 前对预测的相移向量做 BN，避免角度随训练尺度漂移而抖振。</li>
+            <li><strong>编码器与解码器使用 BN + tanh：</strong> 编码器每层卷积后都加；解码器只在第一层反卷积后加，最后一层不加激活，直接输出速度曲线。</li>
+            <li><strong>频率来自 FFT，不由网络自由回归：</strong> 频率始终非负且与功率谱挂钩，避免网络学出负频率或频率乱跳。</li>
+            <li><strong>输入不除以标准差：</strong> 只减去窗口均值；保留不同动作的幅度差异，否则强动作和弱动作会被归一化到同一尺度，振幅通道失去意义。</li>
+        </ul>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>编码器输出隐通道 <code>L∈R^{M×N}</code>；对每条通道做 FFT，按功率谱计算振幅 <code>A</code>、频率 <code>F</code>、偏置 <code>B</code>。</li>
+            <li>相移 <code>S</code> 由每条通道独立的 FC + BN + atan2 得到；FFT 幅度谱本身不包含时间相位。</li>
+            <li>周期信号 <code>L̃=A·sin(2π(FT−S))+B</code> 经两层反卷积重建动作，训练损失是 <code>MSE(X,Y)</code>。</li>
+            <li>二维相位向量 <code>[A·sin(2πS); A·cos(2πS)]</code> 把时间位置与运动幅度编码到连续圆上，避免零振幅处相位无定义和一维相位跳变。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>公式讲完了，接下来看学出来的相位流形长什么样：为什么 PCA 投影里会出现环，单周期与多周期动作如何分层，以及它为什么比速度和姿态更适合做动作对齐。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="02-周期自编码器-网络结构总览.html">← 上一章：周期自编码器</a>
+            <a href="04-相位流形的性质-环-频率与对齐.html">下一章：相位流形的性质 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

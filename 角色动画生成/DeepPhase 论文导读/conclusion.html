@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>课程总结 - DeepPhase 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">← 返回目录</a>
+        <a href="01-论文定位与核心问题.html">回到第一章</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>课程总结</h1>
+
+        <p class="intro">
+            把整篇论文压缩成一张地图、七张卡片和几组速查表。复习时先看知识地图与公式，再回忆每个模块解决什么问题；
+            卡住的地方点回对应章节，不必从头重读。
+        </p>
+
+        <h2>知识地图</h2>
+
+        <p>
+            七章的依赖关系：第 1 章明确问题；第 2、3 章构建周期自编码器与相位参数化；第 4 章检查学到的相位流形；第 5 章把它接入控制器与运动匹配；第 6 章用实验验证；第 7 章划清边界并给出复现路线。
+        </p>
+
+        <figure class="diagram">
+            <pre class="mermaid">
+flowchart TD
+    A["01 论文定位与核心问题"] --> B["02 周期自编码器：编码器与解码器"]
+    B --> C["03 相位参数化：FFT、振幅、频率、相移"]
+    C --> D["04 相位流形：环、频率与对齐"]
+    C --> E["05 下游应用：控制器与运动匹配"]
+    D --> E
+    D --> F["06 实验与评估：动作质量与检索"]
+    E --> F
+    F --> G["07 讨论、局限与复现路线"]
+            </pre>
+            <figcaption>章节递进：问题 → 网络结构 → 相位参数化 → 流形性质 → 应用 → 实验 → 边界与复现。</figcaption>
+        </figure>
+
+        <h2>逐章要点</h2>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-论文定位与核心问题.html">01 · 论文定位与核心问题</a></h3>
+                <ul>
+                    <li>出处：ACM Transactions on Graphics 41(4), Article 1, July 2022（SIGGRAPH 2022）；作者 Starke、Mason、Komura。</li>
+                    <li>问题：动作的周期结构需要表示；局部运动相位依赖接触标签，无法覆盖挥手、舞蹈等非接触多周期动作。</li>
+                    <li>核心主张：用周期自编码器从动作自身学习相位流形，无需手工定义相位或接触。</li>
+                    <li>四项贡献：周期自编码器、相位流形、神经控制器、运动匹配中的应用。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：DeepPhase 不是只对走路有效；“多周期保留”和“不依赖接触”才是它相对 LMP 的区别。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-周期自编码器-网络结构总览.html">02 · 周期自编码器：网络结构总览</a></h3>
+                <ul>
+                    <li>输入是角色局部空间的 3D 关节速度轨迹，60Hz，窗口为过去 60 帧 + 未来 60 帧，共 <code>N=121</code> 帧，<code>X ∈ R^{3J×N}</code>。</li>
+                    <li>每个窗口只减均值，<strong>不除以标准差</strong>；保留速度尺度，后续振幅才有意义。</li>
+                    <li>编码器两层 1D 卷积 <code>(3J×N)→(J×N)→(M×N)</code>，每层后接 BN + tanh；隐通道为 <code>L</code>。</li>
+                    <li>解码器两层 1D 反卷积 <code>(M×N)→(J×N)→(3J×N)</code>；仅第一层后接 BN + tanh，最后一层无激活。</li>
+                    <li>训练：AdamW，30 epochs，学习率与权重衰减均 <code>1×10⁻⁴</code>，批大小 32；通道数通常 5–10。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：输入是速度轨迹而不是关节位置；减均值可以，标准化不可以。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="03-从动作曲线到周期参数.html">03 · 从动作曲线到周期参数</a></h3>
+                <ul>
+                    <li>对每条隐通道做实数 FFT：<code>c = FFT(L)</code>，功率谱 <code>P_{i,j} = (2/N)|c_{i,j}|²</code>。</li>
+                    <li>由功率谱算振幅 <code>A_i</code>、频率 <code>F_i</code>（加权平均）和直流分量 <code>B_i = c_{i,0}/N</code>；频率向量为 <code>(0, 1/T, …, K/T)</code>。</li>
+                    <li>相移由独立全连接层得到 <code>(s_x, s_y)=FC(L_i)</code>，<code>S_i = atan2(s_y, s_x)</code>；算角度前对相移做 BN。</li>
+                    <li>周期重建 <code>L̃(t)=A·sin(2π(F·T−S))+B</code>；解码器输出 <code>Y=h(L̃)</code>；损失为 MSE。</li>
+                    <li>相位向量：<code>Φ_{2i−1}=A_i·sin(2πS_i)</code>，<code>Φ_{2i}=A_i·cos(2πS_i)</code>，共 <code>2M</code> 维。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：振幅、频率、直流分量是从功率谱直接算出的；相移是网络学出来的，两者来源不同，别混在一起。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-相位流形的性质-环-频率与对齐.html">04 · 相位流形的性质：环、频率与对齐</a></h3>
+                <ul>
+                    <li>不同隐通道自发分化为不同振幅/频率范围的带通滤波器，没有预设“哪条通道对应哪个身体部位”。</li>
+                    <li>二维 PCA 投影呈环状：角度表示周期中的时间位置，半径/振幅表示动作速度或强度；复杂动作表现为多个环嵌套/交织。</li>
+                    <li>相位是单向时间特征，相邻周期在空间中相邻；帧间相似度地图比姿态/速度特征更有时间秩序。</li>
+                    <li>Table 4 对齐误差：接触相位 0.146、PCA 启发式 0.074、DeepPhase 0.034。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：通道和关节不是一一对应关系；不能按“第 1 通道=左腿”去解释模型。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-下游应用-神经控制器与运动匹配.html">05 · 下游应用：神经控制器与运动匹配</a></h3>
+                <ul>
+                    <li>控制器：门控网络 8 个专家、2 层各 128 单元；动作生成网络 2 层各 512 单元；dropout 0.3，batch 32。</li>
+                    <li>控制器训练：AdamW，学习率/权重衰减初始 <code>1×10⁻⁴</code>，余弦退火 warm restart，重置迭代 10、因子 2.0，150 epochs，每个模型 12–48 小时。</li>
+                    <li>部署：PyTorch → ONNX → Unity Barracuda；推理时按式 (9) 更新相位：先旋转 <code>2πFΔt</code>，再与预测相位做权重 0.5 的 slerp，最后乘预测振幅。</li>
+                    <li>运动匹配：把相位向量作为距离特征建 KD-tree，维度只有 <code>2M</code>；可用当前频率外推未来相位，辅助规划与 IK。</li>
+                    <li>相位提供时间对齐与协调表示，但不决定“下一个动作选哪个”；仍需用户控制或概率采样。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：推理时直接拿网络预测的相位使用，跳过式 (9)，会导致相位停滞、抖动或倒转。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="06-实验与评估-动作质量与检索.html">06 · 实验与评估：动作质量与检索</a></h3>
+                <ul>
+                    <li>五个数据集：Biped 222,269 帧、Quadruped 63,268 帧、Styles 726,265 帧、Dance 33,046 帧、Football 147,174 帧。</li>
+                    <li>Table 2：DeepPhase 在 12 行动作上的每秒关节旋转数全部最高；四足待机尾巴从 0 变为 14.2，足球运球 149.8。</li>
+                    <li>Table 3 脚滑：Biped 0.476、Styles 0.279、Dance 0.443、Football 0.431 为最低；Quadruped 0.522 略差于 LMP 的 0.514。</li>
+                    <li>定性：移动更锐利、四足尾巴不僵、多周期风格与舞蹈可对齐；音乐驱动舞蹈更平滑，但不理解新音乐、不能生成数据集外的新编舞。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：Table 2 关节旋转数是“活跃程度”，不是越高越好的质量评分；单独引用它不成立。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="07-讨论局限与复现路线.html">07 · 讨论、局限与复现路线</a></h3>
+                <ul>
+                    <li>通道数 M 是超参数：实验中 Biped 5、Quadruped 10、Styles 8、Dance 6、Football 6；太少会混合时序，太大会稀释专家样本。</li>
+                    <li>音乐舞蹈只对齐输入音乐特征与数据集动作，不具备理解新颖音乐或生成新编舞的能力。</li>
+                    <li>与 Transformer 位置编码互补：位置编码只给顺序位置，相位同时编码时间与空间（姿态）协调；向其他模态推广仍是展望。</li>
+                    <li>复现顺序：输入窗口 → PAE → 检查相位流形 → 控制器/运动匹配 → ONNX/Unity；先单序列跑通再扩展。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：端到端一把梭，出问题时分不清是相位参数化、控制器还是部署环节；应按模块逐段验证。
+                </div>
+            </div>
+        </div>
+
+        <h2>核心概念速查</h2>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>概念</th>
+                    <th>一句话结论</th>
+                    <th>出处</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>周期自编码器（PAE）</td><td>把动作窗口压到隐通道，再强制隐通道服从周期参数化后重建输入</td><td><a href="02-周期自编码器-网络结构总览.html">第 2 章</a></td></tr>
+                <tr><td>输入窗口</td><td>60Hz、过去 60 帧 + 未来 60 帧共 121 帧的局部关节速度，只减均值</td><td><a href="02-周期自编码器-网络结构总览.html">第 2 章</a></td></tr>
+                <tr><td>振幅 A</td><td>由功率谱求和开方得到，经二维相位向量缩放后保留动作幅度</td><td><a href="03-从动作曲线到周期参数.html">第 3 章</a></td></tr>
+                <tr><td>频率 F</td><td>功率谱加权平均，非负；控制相位旋转速度</td><td><a href="03-从动作曲线到周期参数.html">第 3 章</a></td></tr>
+                <tr><td>相移 S</td><td>由独立 FC + atan2 学出的相位偏移</td><td><a href="03-从动作曲线到周期参数.html">第 3 章</a></td></tr>
+                <tr><td>相位流形 Φ</td><td>每通道二维向量 <code>A·[sin;cos]</code>，M 通道组成 2M 维特征</td><td><a href="03-从动作曲线到周期参数.html">第 3 章</a></td></tr>
+                <tr><td>多周期结构</td><td>不同通道可学不同节拍，单周期动作呈单环，复杂动作呈多环</td><td><a href="04-相位流形的性质-环-频率与对齐.html">第 4 章</a></td></tr>
+                <tr><td>混合专家控制器</td><td>8 个专家由门控网络按相位向量加权，生成下一帧动作</td><td><a href="05-下游应用-神经控制器与运动匹配.html">第 5 章</a></td></tr>
+                <tr><td>相位更新式 (9)</td><td>当前相位按预测频率旋转后与预测相位做 slerp，再乘预测振幅</td><td><a href="05-下游应用-神经控制器与运动匹配.html">第 5 章</a></td></tr>
+                <tr><td>运动匹配中的相位</td><td>低维距离特征，建 KD-tree 做最近邻，可外推未来帧</td><td><a href="05-下游应用-神经控制器与运动匹配.html">第 5 章</a></td></tr>
+            </tbody>
+        </table>
+
+        <h2>公式与配置速查</h2>
+
+        <table class="table-symbol">
+            <thead>
+                <tr>
+                    <th>编号 / 项目</th>
+                    <th>内容</th>
+                    <th>用途</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>式 (1)</td><td><code>L = g(X) ∈ R^{M×N}</code></td><td>编码器输出 M 条隐通道</td></tr>
+                <tr><td>式 (2)</td><td><code>c = FFT(L)</code>；<code>P_{i,j}=(2/N)|c_{i,j}|²</code></td><td>计算每条通道的功率谱</td></tr>
+                <tr><td>式 (3)</td><td><code>A_i=√((2/N)ΣP_{i,j})</code>；<code>F_i=Σ(f_j·P_{i,j})/ΣP_{i,j}</code>；<code>B_i=c_{i,0}/N</code></td><td>由功率谱得到振幅、频率、直流分量</td></tr>
+                <tr><td>式 (4)</td><td><code>(s_x,s_y)=FC(L_i)</code>；<code>S_i=atan2(s_y,s_x)</code></td><td>学习每条通道的相移</td></tr>
+                <tr><td>式 (5)</td><td><code>L̃(t)=A·sin(2π(F·T−S))+B</code></td><td>用周期参数重建隐通道</td></tr>
+                <tr><td>式 (6)</td><td><code>Y = h(L̃)</code></td><td>解码器重建输入动作</td></tr>
+                <tr><td>式 (7)</td><td><code>ℒ = MSE(X, Y)</code></td><td>周期自编码器训练损失</td></tr>
+                <tr><td>式 (8)</td><td><code>Φ_{2i−1}=A_i·sin(2πS_i)</code>；<code>Φ_{2i}=A_i·cos(2πS_i)</code></td><td>构造二维相位向量</td></tr>
+                <tr><td>式 (9)</td><td><code>P′_{t+Δt}=A_{t+Δt}·I(R(θ)·P_t, P_{t+Δt})</code>；<code>θ=Δt·2π·F_{t+Δt}</code></td><td>推理时平滑更新相位</td></tr>
+                <tr><td>PAE 训练</td><td>AdamW，30 epochs，lr = wd = <code>1×10⁻⁴</code>，batch 32</td><td>周期自编码器基线配置</td></tr>
+                <tr><td>控制器训练</td><td>8 专家，128 / 512 两层，dropout 0.3，150 epochs，warm restart reset 10 / factor 2.0</td><td>神经控制器基线配置</td></tr>
+                <tr><td>通道数</td><td>常用 5–10；Biped 5、Quadruped 10、Styles 8、Dance 6、Football 6</td><td>M 的取值参考</td></tr>
+            </tbody>
+        </table>
+
+        <h2>全课程陷阱清单</h2>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>症状</th>
+                    <th>原因</th>
+                    <th>解决</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>重建看起来还行，但相位流形不成环、动作僵硬</td>
+                    <td>对输入窗口做了标准化，把速度尺度/振幅抹掉；或通道数过少</td>
+                    <td>只减均值不除标准差；从 5–6 个通道起调，观察 PCA 与通道频率分布</td>
+                </tr>
+                <tr>
+                    <td>振幅或频率数值与论文差很多</td>
+                    <td>FFT 输出顺序、频率向量、功率谱归一化或直流分量处理不一致</td>
+                    <td>对照式 (2)(3)：<code>P=(2/N)|c|²</code>，<code>B=c₀/N</code>，频率向量 <code>(0,1/T,…,K/T)</code></td>
+                </tr>
+                <tr>
+                    <td>相移训练不稳定或角度乱跳</td>
+                    <td>算 atan2 前没有对相移向量做 BN，或直接回归角度本身</td>
+                    <td>用独立 FC 输出 <code>(s_x,s_y)</code>，先 BN 再 <code>atan2</code>；按式 (4)(8) 转二维向量</td>
+                </tr>
+                <tr>
+                    <td>单周期行走正常，挥手或舞蹈时手臂节拍被吃掉</td>
+                    <td>通道数不足，不同局部时序被混进同一通道</td>
+                    <td>增加 M 并确认多通道频率分化；检查动作是否呈现多环结构</td>
+                </tr>
+                <tr>
+                    <td>推理时角色停在周期某处、抖动或相位倒退</td>
+                    <td>直接用网络预测相位，跳过式 (9)；或频率出现负值</td>
+                    <td>按式 (9) 用非负预测频率旋转当前相位，再与预测相位做权重 0.5 的 slerp</td>
+                </tr>
+                <tr>
+                    <td>运动匹配总选到“姿态像但时间不对”的帧</td>
+                    <td>距离函数仍用全身姿态/速度，没有利用相位的单向时间结构</td>
+                    <td>用 2M 维相位向量建 KD-tree 做距离特征，配合姿态/控制做后续过滤</td>
+                </tr>
+                <tr>
+                    <td>脚滑指标在四足上没有全部超过 LMP</td>
+                    <td>Table 3 中 Quadruped 为 0.522，确实略高于 LMP 的 0.514</td>
+                    <td>如实报告，不要改写数字；可结合定性运动质量与 Table 2 一起分析</td>
+                </tr>
+                <tr>
+                    <td>把 Table 2 的关节旋转数当“越高越好”的结论</td>
+                    <td>该指标只衡量动作活跃/锐利程度，不是完整质量评分</td>
+                    <td>同时看脚滑、对齐误差、检索指标与视频；论文本身也是组合证据</td>
+                </tr>
+                <tr>
+                    <td>期待模型听新音乐即兴编舞</td>
+                    <td>系统只对齐输入音乐特征与数据集动作，不理解新颖音乐</td>
+                    <td>这是论文明确局限；需要额外的音乐—动作映射模型，不属于 DeepPhase 的能力</td>
+                </tr>
+                <tr>
+                    <td>复现时端到端训练控制器但效果很差，难定位问题</td>
+                    <td>没有先验证 PAE 重建与相位流形</td>
+                    <td>按“单序列 PAE → 检查相位结构 → 控制器/运动匹配”顺序逐段验证，再导出 ONNX/Unity</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>进阶学习路径</h2>
+
+        <ul>
+            <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">AI4Animation 代码仓库</a> — 论文项目页，含 PyTorch 与 Unity 相关实现；建议先跑通单数据集的数据与 PAE 流程。</li>
+            <li><a href="../Local Motion Phases 论文导读/index.html">前作：Local Motion Phases（2020）导读</a> — 理解人体局部接触相位的动机与实现，再对照 DeepPhase 为什么转向可学习的相位。</li>
+            <li><strong>前序阅读</strong>：PFNN（Holden et al., 2017）理解全局相位；MANN（Zhang et al., 2018）理解门控混合专家；LMP（Starke et al., 2020）理解局部接触相位。</li>
+            <li><strong>后续阅读</strong>：沿周期表示继续看视频/音频/语音中的周期特征学习；关注音乐—动作生成与多模态时间对齐方向。</li>
+            <li><strong>动手方向</strong>：先在单角色双足数据上复现 PAE，画出 PCA 环与通道频率/振幅分布；再把相位向量接入 KD-tree 做最近邻检索；最后训练控制器并导出到 Unity。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>复习建议：</strong>先只看知识地图和“公式与配置速查”，尝试口述式 (2)–(9) 各自解决什么问题；再对照“全课程陷阱清单”查漏。能用自己的话解释“为什么 DeepPhase 不需要接触标签也能得到多周期相位”，这篇论文的主干就抓住了。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="01-论文定位与核心问题.html">回到第一章 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

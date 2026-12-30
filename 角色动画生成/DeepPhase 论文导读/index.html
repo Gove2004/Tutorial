@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>DeepPhase 论文导读 - SIGGRAPH 2022</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div class="page-toolbar">
+        <a href="conclusion.html" style="margin-right: 0.85em;">课程总结</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
+    <main>
+        <h1>DeepPhase 论文导读</h1>
+
+        <p class="intro">
+            精读 Sebastian Starke、Ian Mason、Taku Komura 发表于 SIGGRAPH 2022 的
+            <em>DeepPhase: Periodic Autoencoders for Learning Motion Phase Manifolds</em>。
+            这篇论文把“相位”从手工定义的接触信号中解放出来：用一个<strong>周期自编码器（Periodic Autoencoder）</strong>
+            从任意动作曲线里自动学出多个局部周期通道，再把每帧参数编码成二维相位流形。
+            它既能驱动角色控制器，也能作为运动匹配的低维特征。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>论文信息</strong></p>
+            <ul>
+                <li><strong>标题</strong>：DeepPhase: Periodic Autoencoders for Learning Motion Phase Manifolds</li>
+                <li><strong>作者</strong>：Sebastian Starke、Ian Mason、Taku Komura</li>
+                <li><strong>机构</strong>：Electronic Arts、University of Edinburgh、University of Hong Kong</li>
+                <li><strong>出处</strong>：ACM Transactions on Graphics 41(4), Article 1, 2022（SIGGRAPH 2022），13 页</li>
+                <li><strong>代码与项目</strong>：<a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">sebastianstarke/AI4Animation</a></li>
+            </ul>
+        </div>
+
+        <div class="callout callout-tip">
+            <p><strong>先记住三句话</strong></p>
+            <ol>
+                <li><strong>问题</strong>：2020 年的 Local Motion Phases 需要靠脚、手、球的接触阈值来定义局部相位；但舞蹈、风格化动作、四足尾巴、待机动作并不总有明确接触，手工选阈值也不够通用。</li>
+                <li><strong>方法</strong>：周期自编码器把动作曲线压成 M 条隐通道，对每条通道做可微 FFT 得到振幅、频率、偏置，再用独立全连接层预测相移；每条通道被强制拟合成正弦周期，解码器重建原动作。</li>
+                <li><strong>结果</strong>：学到的二维相位流形在 PCA 投影中呈清晰环状结构；作为控制器输入时动作更锐利、脚滑更低，作为运动匹配特征时下一帧查询索引远低于姿态/速度特征，姿态对齐误差从 0.074 降到 0.034。</li>
+            </ol>
+        </div>
+
+        <h2>这门课怎么读</h2>
+
+        <p>
+            七章正文沿着“问题 → 网络结构 → 周期参数 → 流形性质 → 下游应用 → 量化实验 → 边界与复现”展开。
+            如果只想抓方法，读第 1、2、3 章；如果关心怎么用在控制器或运动匹配里，读第 4、5 章；要做复现或对比 LMP，补第 6、7 章。
+        </p>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-论文定位与核心问题.html">01 · 论文定位与核心问题</a></h3>
+                <p>从接触相位的局限出发，解释为什么相位应当“从动作里学”，以及这篇论文的四项贡献。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-周期自编码器-网络结构总览.html">02 · 周期自编码器：网络结构总览</a></h3>
+                <p>拆开 Fig. 2：60+60 帧动作窗口、卷积编码器、隐通道、FFT 参数分支、相移分支、周期函数与反卷积解码器。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="03-从动作曲线到周期参数.html">03 · 从动作曲线到周期参数</a></h3>
+                <p>逐式解释可微 FFT、功率谱求振幅/频率/偏置、atan2 相移、正弦重建与 MSE，以及二维相位向量的构造。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-相位流形的性质-环-频率与对齐.html">04 · 相位流形的性质：环、频率与对齐</a></h3>
+                <p>为什么相位空间呈环状、单周期与多周期动作如何分开、学到的通道如何成为带通滤波器，以及它为何比速度/姿态更适合对齐。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-下游应用-神经控制器与运动匹配.html">05 · 下游应用：神经控制器与运动匹配</a></h3>
+                <p>相位如何驱动混合专家控制器并做单向相位更新；运动匹配如何用相位特征做最近邻查询与未来帧检索。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="06-实验与评估-动作质量与检索.html">06 · 实验与评估：动作质量与检索</a></h3>
+                <p>五套数据集、Table 2/3/4 的完整数字、与 MANN/LMP 的对比，以及舞蹈、四足尾巴、足球运球等定性结果。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="07-讨论局限与复现路线.html">07 · 讨论、局限与复现路线</a></h3>
+                <p>相位通道数的取舍、动作歧义、音乐舞蹈泛化边界，按模块拆解的复现顺序，以及和 LMP 2020 的关系。</p>
+            </div>
+
+            <div class="chapter-item">
+                <h3><a href="conclusion.html">课程总结 — 快速复习</a></h3>
+                <p>知识地图、逐章要点、公式与实验数据速查、全课程陷阱清单，以及进一步阅读与动手路线。</p>
+            </div>
+        </div>
+
+        <h2>前置知识</h2>
+        <ul>
+            <li><strong>角色动画基础</strong>：骨骼关节的 3D 位置/速度表示、局部空间变换、动作捕捉数据的基本形式。</li>
+            <li><strong>2020 Local Motion Phases</strong>：知道“每个接触部位拟合正弦相位、二维相位向量、门控混合专家”即可；第 1、5 章会对照讲解。</li>
+            <li><strong>深度学习基础</strong>：一维卷积/反卷积、全连接层、批归一化、自编码器、AdamW、MSE。</li>
+            <li><strong>信号处理</strong>：傅里叶变换、功率谱、正弦的振幅/频率/相位；不需要深入推导 FFT 算法。</li>
+        </ul>
+
+        <h2>配套阅读</h2>
+        <ul>
+            <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">AI4Animation 代码仓库</a> — 含 DeepPhase 相关模块与 Unity 工程，可对照第 2、5、7 章。</li>
+            <li><a href="../Local Motion Phases 论文导读/index.html">本系列前作：Local Motion Phases 论文导读</a> — 理解接触驱动的局部相位，再对比 DeepPhase 的“从动作学习相位”。</li>
+            <li>DeepPhase 论文原文：ACM TOG 41(4), Article 1, 2022；本教程中的 Fig.、Table 均指原文编号。</li>
+        </ul>
+    </main>
+
+    <script src="assets/script.js"></script>
+</body>
+</html>

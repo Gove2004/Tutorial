@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>04 · 相位流形的性质：环、频率与对齐 - DeepPhase 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="03-从动作曲线到周期参数.html">← 上一章</a>
+        <a href="05-下游应用-神经控制器与运动匹配.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>相位流形的性质：环、频率与对齐</h1>
+
+        <p class="intro">
+            公式只说明“相位向量怎么算”，还需要回答“它学到了什么”。这一章按论文 Sec. 3.2 和 Sec. 5.1 的图，检查三件事：
+            各通道是否真的分化出不同频段；相位流形在低维投影里是否呈现周期结构；以及为什么这种结构比速度或普通卷积特征更利于动作对齐。
+        </p>
+
+        <h2>4.1 每个通道都变成了一个带通滤波器</h2>
+
+        <p>
+            论文在 Fig. 4 中画出了训练完成后各相位通道的振幅分布与频率分布。横轴是通道编号，纵轴分别是振幅和频率。
+            结论是：<strong>不同通道被分配到了不同的振幅与频率范围</strong>，有的通道频率高、振幅小，有的频率低、振幅大，还有一些通道覆盖较宽的过渡区间。
+        </p>
+
+        <p>
+            论文把这种现象称为“学习出来的带通滤波器组”：网络没有预先规定第 1 个通道负责腿、第 2 个通道负责手，
+            而是让重建损失自己决定怎样分配频段。每个通道只对特定频率和振幅范围敏感，合起来就能分解动作中的不同节拍。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>观察</th>
+                    <th>含义</th>
+                    <th>对下游的作用</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>通道频率分布分化</td>
+                    <td>不同通道学到不同主频</td>
+                    <td>快速腿部节奏与慢速躯干/尾巴可以落在不同通道，不会互相平均</td>
+                </tr>
+                <tr>
+                    <td>通道振幅范围不同</td>
+                    <td>有的通道擅长大幅动作，有的擅长小幅摆动</td>
+                    <td>二维相位向量中半径携带幅度信息，门控网络能区分快慢、强弱</td>
+                </tr>
+                <tr>
+                    <td>通道之间存在重叠</td>
+                    <td>频段不是硬切分，而是连续过渡</td>
+                    <td>能表达频率和振幅随时间缓慢变化的非严格周期动作</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            Fig. 5 把这一点放到一段完整的足球动作里：每一行是一个相位通道，曲线高度表示相位值，透明度表示振幅。
+            可以看到不同通道的周期长度不同，而且参数是逐帧、逐动作片段独立计算的。某些通道在动作切换时频率变快、振幅变大或变小，对应从慢速运球过渡到快速变向。
+        </p>
+
+        <h2>4.2 二维相位流形为什么呈环状</h2>
+
+        <p>
+            把每帧的 <code>2M</code> 维相位向量做 PCA 投影到二维平面，论文得到 Fig. 6 的三行对比：
+            第一行是关节速度空间，第二行是普通卷积 + 全连接隐空间，第三行是学到的相位流形。
+        </p>
+
+        <ul>
+            <li><strong>速度空间</strong>：同一条动作序列在平面上呈杂乱的点云/分支，周期之间没有清晰的连续结构。</li>
+            <li><strong>卷积 + FC 隐空间</strong>：虽然比原始速度更紧凑，但轨迹仍然像一团缠绕的线，周期之间的关系不清楚。</li>
+            <li><strong>相位流形</strong>：出现清晰的圆环、椭圆环和螺旋过渡；同一条动作序列（同一种颜色）沿着环平滑前进，周期之间按顺序相邻。</li>
+        </ul>
+
+        <p>
+            论文解释了环上每个自由度的含义：<strong>角度对应周期中的时间位置，半径/振幅对应动作速度或幅度</strong>。
+            当动作从慢走变快跑时，点在环上不仅转得更快，还可能向外圈移动；当动作从一种步态切换到另一种时，轨迹会从一个环过渡到另一个环，形成螺旋或桥接路径。
+        </p>
+
+        <div class="definition">
+            <h4>相位流形（Phase Manifold）</h4>
+            <p>
+                由所有帧的二维相位向量 <code>Φ ∈ R^{2M}</code> 构成的特征空间。
+                它不是后处理画出来的图，而是周期自编码器隐空间的直接映射：每条隐通道的正弦参数确定一个圆，多条通道组合成高维环面，PCA 只是把其中最主要的几个环投影到平面上。
+            </p>
+        </div>
+
+        <h2>4.3 单周期与多周期动作的分层</h2>
+
+        <p>
+            Fig. 8 用三维 PCA 展示了三种动作的相位结构，差别非常直观：
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>动作</th>
+                    <th>相位流形形态</th>
+                    <th>含义</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>普通双足行走</strong></td>
+                    <td>一条单一、闭合的环</td>
+                    <td>左右腿按一个主周期交替，所有通道节奏一致</td>
+                </tr>
+                <tr>
+                    <td><strong>风格化行走（边走边挥手）</strong></td>
+                    <td>多个相互嵌套/交织的环</td>
+                    <td>手臂与腿的频率不同，形成多个局部周期通道</td>
+                </tr>
+                <tr>
+                    <td><strong>复杂舞蹈</strong></td>
+                    <td>多个方向不同的子环缠绕</td>
+                    <td>多个身体部位以不同频率协同，周期组合更复杂</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            这正好回答了第 1 章的问题：如果强行用一个全局相位，挥手的多周期会被压回单周期，手臂动作要么被平均掉，要么和腿绑在一起。
+            DeepPhase 不需要指定“哪条通道是手、哪条是腿”，只要增加通道数，让多个正弦分量各自拟合不同节拍，
+            就能在一个统一的相位空间里同时保留单周期与多周期结构。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>通道和身体部位不是一一对应的。</strong> 论文没有监督“第 i 个通道对应左手或右腿”；通道是在重建损失下自发分化出来的。某些动作里，同一个通道可能同时编码多个部位共享的节拍；另一些动作里，一个部位可能跨多个通道。这也是它比手工接触相位更灵活的原因。</p>
+        </div>
+
+        <h2>4.4 相似度地图：相位距离比姿态距离更有时间秩序</h2>
+
+        <p>
+            Fig. 18 比较了“学到的相位流形”和“姿态/速度特征”的帧间相似度地图。
+            做法是对每两帧计算 L2 距离，得到一张方阵热图；对角线附近应该对应时间上接近、动作状态相似的帧。
+        </p>
+
+        <ul>
+            <li><strong>相位流形（左列）</strong>：呈现出清晰的条带和块状结构。动作周期内的相似帧形成连续带，周期与周期之间也有规律的重复；距离随时间的增长总体是单调、可预期的。</li>
+            <li><strong>姿态/速度特征（右列）</strong>：热图更碎、更杂，很多时间上相近的帧在特征空间里并不接近，周期结构不明显。</li>
+        </ul>
+
+        <p>
+            论文在讨论中把这种性质归因于相位的“单向时间结构”：相位沿着固定方向推进，不会因为噪声或局部姿态相似而倒退。
+            因此用相位距离做最近邻搜索时，不容易匹配到“时间上已经过去、姿态却相似”的帧，从而减少动作卡顿和僵硬。
+        </p>
+
+        <h2>4.5 对齐误差：0.034 与 0.074、0.146 的差距</h2>
+
+        <p>
+            论文用 Table 4 量化“相位特征能不能把相似动作对齐”。实验在风格和舞蹈数据集上做 10,000 次查询，
+            对每次查询取 10 个匹配姿态，计算匹配姿态对之间的平均关节距离作为对齐误差（越低越好）：
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="deepphase-align" style="height:330px">
+                <p class="chart-fallback">论文 Table 4 对齐误差（越低越好）：Contact-based（Starke et al. 2020）0.146；PCA Heuristic（Mason et al. 2022）0.074；Learned（本文）0.034。本文相位特征把误差降到接触相位方法的约四分之一。</p>
+            </div>
+            <script type="application/json" id="deepphase-align">
+            {
+                "tooltip": { "trigger": "axis" },
+                "grid": { "left": 70, "right": 30, "top": 34, "bottom": 50 },
+                "xAxis": {
+                    "type": "category",
+                    "data": ["Contact-based\nLMP 2020", "PCA Heuristic\nMason 2022", "Learned\nDeepPhase"],
+                    "axisLabel": { "interval": 0, "lineHeight": 18 }
+                },
+                "yAxis": { "type": "value", "name": "对齐误差", "min": 0, "max": 0.16 },
+                "series": [
+                    {
+                        "name": "对齐误差",
+                        "type": "bar",
+                        "barMaxWidth": 70,
+                        "itemStyle": { "borderRadius": [4, 4, 0, 0] },
+                        "label": { "show": true, "position": "top" },
+                        "data": [0.146, 0.074, 0.034]
+                    }
+                ]
+            }
+            </script>
+            <figcaption>Table 4：在风格与舞蹈数据上的姿态对齐误差。学到的相位特征不依赖接触标签，误差却只有 PCA 启发式方法的一半左右。</figcaption>
+        </figure>
+
+        <p>
+            论文的解释是：接触相位（LMP）只根据脚、手、球等接触部位计算相位，对舞蹈这种上半身多周期动作覆盖不足；
+            PCA 启发式方法只针对周期运动设计，遇到非严格周期或风格变化时对齐不稳定；
+            DeepPhase 的相位是从整段动作学出来的，多通道同时保留不同部位的节拍，因此能在没有接触标签的情况下找到更一致的动作时刻。
+        </p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>周期自编码器的 M 条隐通道没有预设分工，训练后自发分化成不同振幅/频率范围的带通滤波器。</li>
+            <li>二维相位向量在 PCA 投影中形成环状流形：角度表示周期位置，半径/振幅表示动作速度或强度；复杂动作呈现多环结构。</li>
+            <li>相位特征具有单向时间结构，帧间相似度地图比姿态/速度特征更干净，更不容易匹配到时间上不一致的帧。</li>
+            <li>Table 4 对齐误差：接触相位 0.146、PCA 启发式 0.074、DeepPhase 0.034，说明学到的相位特征更利于动作对齐。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>相位流形不仅好看，还要能用。第 5 章看它怎样进入门控混合专家控制器，以及怎样变成运动匹配里的低维检索特征。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="03-从动作曲线到周期参数.html">← 上一章：从动作曲线到周期参数</a>
+            <a href="05-下游应用-神经控制器与运动匹配.html">下一章：下游应用 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

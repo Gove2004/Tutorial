@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>课程总结 - Local Motion Phases 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">← 返回目录</a>
+        <a href="01-论文定位与核心问题.html">回到第一章</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>课程总结</h1>
+
+        <p class="intro">
+            把整篇论文压缩成一张地图、七张卡片和几张速查表。复习时先看知识地图和公式，再回忆每个模块解决什么问题；
+            卡住的地方点回对应章节，不必从头重读。
+        </p>
+
+        <h2>知识地图</h2>
+
+        <p>
+            七章的依赖关系：第 1、2 章建立问题和接口；第 3、4 章是两个核心模块；第 5 章讲训练与实现；第 6、7 章验证收益并划清边界。
+        </p>
+
+        <figure class="diagram">
+            <pre class="mermaid">
+flowchart TD
+    A["01 问题与贡献"] --> B["02 系统接口：输入 / 输出 / 融合"]
+    B --> C["03 局部运动相位：接触 → 正弦 → 2D"]
+    B --> D["04 生成式控制：对抗自编码器"]
+    C --> E["05 训练数据与实时实现"]
+    D --> E
+    C --> F["06 实验与消融：Table 2"]
+    D --> F
+    E --> F
+    F --> G["07 局限、影响与复现"]
+            </pre>
+            <figcaption>章节递进：问题 → 框架 → 两个核心表示 → 训练落地 → 实验验证 → 边界与复现。</figcaption>
+        </figure>
+
+        <h2>逐章要点</h2>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-论文定位与核心问题.html">01 · 论文定位与核心问题</a></h3>
+                <ul>
+                    <li>任务：一对一篮球的实时、可控、多接触角色动画；难点是脚、手、球和对手的接触异步。</li>
+                    <li>全局相位假设全身共享一个周期，无法表达异步接触，还会把不同动作平均掉。</li>
+                    <li>核心转向：每个接触部位各自拟合局部相位，共 5 个部位（左脚、右脚、左手、右手、球）。</li>
+                    <li>四项贡献：局部相位、混合专家控制器、生成式控制、系统评测。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：局部相位不是给每根骨骼都设一个相位，只覆盖 5 个直接参与接触的部位。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-系统总览-输入输出与控制框架.html">02 · 系统总览：输入、输出与控制框架</a></h3>
+                <ul>
+                    <li>输入分五类：角色状态 <code>Xˢ</code>、控制变量 <code>Xᵛ</code>、条件特征 <code>Xᶜ</code>、局部相位 <code>Xᴾ</code>、对手信息 <code>Xᴿ</code>。</li>
+                    <li>局部相位只进门控网络；控制变量先经生成式控制；两者在运动预测网络与状态/条件汇合。</li>
+                    <li>输出下一帧状态、未来 7 帧控制、下一帧条件、局部相位及增量。</li>
+                    <li>公式 (2) 平滑相位更新；公式 (1) 用 <code>τʳ</code> 融合用户控制与网络预测。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：<code>Yᵢ₊₁ⱽ</code> 是网络预测的未来控制，不是玩家输入；真正进入下一帧的是公式 (1) 的混合结果。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="03-局部运动相位-从接触信号到二维相位.html">03 · 局部运动相位：从接触信号到二维相位</a></h3>
+                <ul>
+                    <li>接触信号 <code>cʲ(t)</code> 为 0/1；先在 60 帧窗口内 z-score 标准化，再做 Butterworth 低通滤波。</li>
+                    <li>用 <code>Ω(F,t)=a·sin(ft−s)+b</code> 拟合平滑信号，损失为 RMSE；参数 <code>F={a,f,s,b}</code>。</li>
+                    <li>优化采用遗传算法/PSO 全局搜索 + BFGS 局部精修；纯梯度法容易陷入局部最优。</li>
+                    <li>一维相位 <code>φ=(ft−s) mod 2π</code> 编码为二维向量 <code>P=||v_φ||∞·a·[sinφ; cosφ]</code>，同时携带周期位置与振幅。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：只用一维 <code>φ</code> 会丢掉振幅信息；静止部位的相位应靠 <code>a≈0</code> 自动归零，而不是靠人工屏蔽。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-生成式控制-从粗信号到多样动作.html">04 · 生成式控制：从粗信号到多样动作</a></h3>
+                <ul>
+                    <li>低维平滑的手柄输入对应多种合理动作；确定性回归会输出平均动作。</li>
+                    <li>对抗自编码器：编码器/解码器各 4 层、每层 512 单元；隐空间 <code>m=n/2</code>；判别器 128/64/32。</li>
+                    <li>损失 <code>L_all = L_adv + 5.0·L₁</code>；L1 保持重建精度，对抗损失把输出拉向真实控制分布。</li>
+                    <li>运行时向隐空间加高斯噪声，推荐尺度 0.25–0.75；超过 1 会明显偏离控制意图。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：噪声加在控制隐空间，不是直接抖动姿态；加噪位置错了会得到抖动而不是多样动作。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-训练数据与实时实现.html">05 · 训练数据与实时实现</a></h3>
+                <ul>
+                    <li>数据 211.6 分钟（约 3 小时）：Move 172.6 分钟、Dribble 115.9 分钟、Stand 39.1 分钟、Hold 12.7 分钟、Shoot 6.7 分钟。</li>
+                    <li>60Hz 采集 → 镜像增广 → 降采样 30Hz → 按一帧偏移导出两份；训练数据约 8GB，权重约 24MB。</li>
+                    <li>AdamWR、学习率 <code>1.0×10⁻⁴</code>、权重衰减初值 <code>2.5×10⁻³</code>、dropout 0.3；8 帧序列 + teacher forcing。</li>
+                    <li>门控隐藏层 128，运动预测隐藏层 512；Unity + socket 推理，RTX 2080 笔记本上 2–4ms/帧、30fps。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：2–4ms 包含控制处理、推理与渲染，不包含离线相位提取；每帧重算相位会破坏实时预算。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="06-实验与消融-收益在哪里.html">06 · 实验与消融：收益在哪里</a></h3>
+                <ul>
+                    <li>对比 PFNN、MANN、LSTM：身体运动幅度、脚滑、手球距离整体更好；响应时间在前进上略逊于 PFNN，其余动作更好。</li>
+                    <li>手球距离只有本文方法能稳定在每次触球回到 0；LSTM 偶尔触零但伴随伪影。</li>
+                    <li>Table 2：全开 399/391/169/306、球 3.89；全关跌到 21/22/15/21、球 0.86，动作僵硬滑行。</li>
+                    <li>关掉右手相位后左手从 169 升到 296，体现补偿；关掉球相位后球运动仍部分保留，体现冗余。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：Table 2 的数值是运动幅度，不是质量评分；数值高不等于动作正确，需要结合视觉结果与多项指标判断。
+                </div>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="07-局限影响与复现路线.html">07 · 局限、影响与复现路线</a></h3>
+                <ul>
+                    <li>控制信号远离训练分布时会失败；相位依赖接触，非接触动作受限；换控制映射要重训；纯运动学不保证物理动力学。</li>
+                    <li>脉络：PFNN 全局相位 → MANN 门控专家 → NSM 任务相位 → 本文局部相位 → DeepPhase 周期自编码器。</li>
+                    <li>复现顺序：接触标注 → 相位提取 → 主网络 → 生成式控制 → 交互与评测。</li>
+                    <li>关键工程原则：相位离线提取、二维相位携带振幅、噪声加在控制隐空间、推理只做前向与融合。</li>
+                </ul>
+                <div class="callout callout-danger">
+                    <strong>易错</strong>：直接端到端训整套系统，出错时很难判断是接触标注、相位拟合还是控制生成的问题；应先分模块验证。
+                </div>
+            </div>
+        </div>
+
+        <h2>核心概念速查</h2>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>概念</th>
+                    <th>一句话结论</th>
+                    <th>出处</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>全局相位</td><td>整个身体共享一个周期变量，假设各部位按固定步态同步</td><td><a href="01-论文定位与核心问题.html">第 1 章</a></td></tr>
+                <tr><td>局部运动相位</td><td>每个接触部位从自身接触信号拟合出的独立周期表示</td><td><a href="03-局部运动相位-从接触信号到二维相位.html">第 3 章</a></td></tr>
+                <tr><td>接触块函数 <code>cʲ</code></td><td>接触为 1、否则为 0 的二值信号，是相位提取的起点</td><td><a href="03-局部运动相位-从接触信号到二维相位.html">第 3 章</a></td></tr>
+                <tr><td>二维相位向量</td><td><code>||v_φ||∞·a·[sinφ; cosφ]</code>，同时编码周期位置与振幅</td><td><a href="03-局部运动相位-从接触信号到二维相位.html">第 3 章</a></td></tr>
+                <tr><td>门控网络</td><td>只吃局部相位，输出专家权重</td><td><a href="02-系统总览-输入输出与控制框架.html">第 2 章</a></td></tr>
+                <tr><td>专家池</td><td>多个运动专家，按门控权重混合后送入运动预测</td><td><a href="02-系统总览-输入输出与控制框架.html">第 2 章</a></td></tr>
+                <tr><td>生成式控制</td><td>对抗自编码器学习控制流形，运行时加噪采样</td><td><a href="04-生成式控制-从粗信号到多样动作.html">第 4 章</a></td></tr>
+                <tr><td>Teacher forcing</td><td>训练时用真实上一帧特征，而不是网络自己的预测</td><td><a href="05-训练数据与实时实现.html">第 5 章</a></td></tr>
+                <tr><td>Table 2 消融</td><td>逐个关闭局部相位，测量各部位运动幅度变化</td><td><a href="06-实验与消融-收益在哪里.html">第 6 章</a></td></tr>
+            </tbody>
+        </table>
+
+        <h2>公式与配置速查</h2>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>编号 / 项目</th>
+                    <th>内容</th>
+                    <th>用途</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>式 (1)</td><td><code>Xᵢ₊₁ⱽ = (1−τʳ)·X_userⱽ + τʳ·Yᵢ₊₁ⱽ</code></td><td>融合玩家控制与网络预测</td></tr>
+                <tr><td>式 (2)</td><td><code>Θ′ᵢ₊₁ = λ·Θᵢ₊₁ + (1−λ)(Θᵢ + ΔΘᵢ₊₁)</code></td><td>平滑更新局部相位</td></tr>
+                <tr><td>式 (3)</td><td><code>Ω(F,t) = a·sin(ft−s) + b</code></td><td>正弦拟合模型</td></tr>
+                <tr><td>式 (4)</td><td><code>L(F) = √(Σ(Ω−G)²/N)</code></td><td>拟合损失（RMSE）</td></tr>
+                <tr><td>式 (5)(6)</td><td>窗口 z-score → Butterworth 低通</td><td>接触信号预处理</td></tr>
+                <tr><td>式 (7)(8)</td><td><code>φ=(ft−s) mod 2π</code>；<code>P=||v_φ||∞·a·[sinφ;cosφ]</code></td><td>一维相位转二维向量</td></tr>
+                <tr><td>式 (12)</td><td><code>L_all = L_adv + 5.0·L₁</code></td><td>生成式控制训练损失</td></tr>
+                <tr><td>噪声尺度</td><td>0.25–0.75（大于 1 风险高）</td><td>控制多样性与可控性权衡</td></tr>
+                <tr><td>网络宽度</td><td>门控 128；运动预测 512；生成式控制 4×512；判别器 128/64/32</td><td>复现结构基线</td></tr>
+                <tr><td>数据规模</td><td>211.6 分钟；约 8GB 训练数据；约 24MB 权重</td><td>训练资源估算</td></tr>
+            </tbody>
+        </table>
+
+        <h2>全课程陷阱清单</h2>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>症状</th>
+                    <th>原因</th>
+                    <th>解决</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>换了篮球场景后动作变得迟缓、接触模糊</td>
+                    <td>仍在用单一全局相位驱动全身</td>
+                    <td>给每个接触部位单独提取局部相位，作为门控网络输入</td>
+                </tr>
+                <tr>
+                    <td>相位曲线看起来对，但动作僵硬</td>
+                    <td>只输入一维相位角，丢了振幅和速度尺度</td>
+                    <td>使用二维相位向量 <code>a·[sinφ;cosφ]</code>，并保留速度尺度</td>
+                </tr>
+                <tr>
+                    <td>相邻帧相位跳变、拟合噪声大</td>
+                    <td>只用局部优化器（BFGS 等）</td>
+                    <td>先用遗传算法/PSO 全局搜索，再用 BFGS 精修</td>
+                </tr>
+                <tr>
+                    <td>同一手柄输入每次动作完全一样</td>
+                    <td>没有生成式控制，或噪声尺度为 0</td>
+                    <td>加入对抗自编码器，在隐空间注入尺度 0.25–0.75 的高斯噪声</td>
+                </tr>
+                <tr>
+                    <td>加噪后角色乱走、动作损坏</td>
+                    <td>噪声尺度过大，或噪声直接加在控制/姿态上</td>
+                    <td>噪声加在编码后的隐向量 <code>h</code>，把尺度降到 0.75 以下逐步排查</td>
+                </tr>
+                <tr>
+                    <td>推理延迟远超 2–4ms</td>
+                    <td>每帧重算接触与相位，或把训练逻辑带进推理</td>
+                    <td>相位离线提取；推理阶段只做网络前向、控制融合和渲染</td>
+                </tr>
+                <tr>
+                    <td>在没见过的控制输入下动作穿插或失效</td>
+                    <td>输入超出训练分布，生成式控制无法映射</td>
+                    <td>限制输入范围或增加控制过滤；这是论文明确承认的局限</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>进阶学习路径</h2>
+
+        <ul>
+            <li><a href="https://doi.org/10.1145/3386569.3392450" target="_blank" rel="noopener">论文原文（SIGGRAPH 2020）</a> — 重读 Sec. 5、Sec. 6 与 Table 2，对照自己的复现结果。</li>
+            <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">AI4Animation 代码仓库</a> — 从 Unity 工程与 Python 训练脚本入手，先跑通数据管线。</li>
+            <li><strong>前序阅读</strong>：PFNN（Holden et al., 2017）理解全局相位；MANN（Zhang et al., 2018）理解门控混合专家；NSM（Starke et al., 2019）理解任务相位与交互。</li>
+            <li><strong>后续阅读</strong>：DeepPhase（Starke et al., 2022）看周期表示如何从手工/接触驱动走向可学习。</li>
+            <li><strong>动手方向</strong>：先用单角色、单球的小数据集复现相位提取与门控网络，再接生成式控制；每一步都画出中间信号与指标曲线，避免一次性堆完整系统。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>复习建议：</strong>先遮住右侧结论，只看知识地图回忆每章在解决什么；再对照“核心概念速查”和“陷阱清单”查漏。能用自己的话解释“为什么二维相位比一维相位多带了信息”，这篇论文的主干就抓住了。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="01-论文定位与核心问题.html">回到第一章 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>02 · 周期自编码器：网络结构总览 - DeepPhase 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="01-论文定位与核心问题.html">← 上一章</a>
+        <a href="03-从动作曲线到周期参数.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>周期自编码器：网络结构总览</h1>
+
+        <p class="intro">
+            周期自编码器的结构可以用一句话概括：<strong>把动作曲线压成隐通道，但强迫每条隐通道是一条正弦曲线，再解码回动作。</strong>
+            这一章先按 Fig. 2 把数据流走通，并说明输入是什么、卷积层怎么搭、FFT 分支和相移分支各自负责什么。
+            具体公式留到下一章逐条拆。
+        </p>
+
+        <h2>2.1 Fig. 2 的数据流</h2>
+
+        <p>
+            网络输入是一段动作曲线 <code>X</code>，输出是重建动作 <code>Y</code>。
+            中间先经过编码器得到隐空间曲线 <code>L</code>，<code>L</code> 的每条通道被参数化为一条正弦周期信号，
+            再用这些周期信号解码回原始动作。整个网络没有判别器，也没有人工标签，训练信号只有重建误差。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 1000 390" role="img" aria-label="周期自编码器结构：动作曲线经编码器得到隐通道，隐通道经可微 FFT 与全连接相移分支得到振幅、频率、偏置和相移，构造周期信号后由解码器重建动作">
+                <rect x="20" y="60" width="130" height="72" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="85" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">动作曲线 X</text>
+                <text x="85" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="13">D × N</text>
+
+                <line x1="150" y1="96" x2="168" y2="96" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="168,91 178,96 168,101" fill="var(--primary)"/>
+
+                <rect x="180" y="60" width="130" height="72" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="245" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">编码器 g</text>
+                <text x="245" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="13">1D Conv × 2</text>
+
+                <line x1="310" y1="96" x2="328" y2="96" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="328,91 338,96 328,101" fill="var(--primary)"/>
+
+                <rect x="340" y="60" width="140" height="72" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="410" y="90" text-anchor="middle" fill="var(--text-strong)" font-size="15">隐通道 L</text>
+                <text x="410" y="112" text-anchor="middle" fill="var(--text-muted)" font-size="13">M × N</text>
+
+                <path d="M 480 78 L 494 78 L 494 59 L 500 59" fill="none" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="500,54 510,59 500,64" fill="var(--primary)"/>
+                <path d="M 480 114 L 494 114 L 494 149 L 500 149" fill="none" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="500,144 510,149 500,154" fill="var(--primary)"/>
+
+                <rect x="510" y="28" width="165" height="60" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="592" y="53" text-anchor="middle" fill="var(--text-strong)" font-size="14">可微 FFT 功率谱</text>
+                <text x="592" y="73" text-anchor="middle" fill="var(--text-muted)" font-size="12">得到 A、F、B</text>
+
+                <rect x="510" y="119" width="165" height="60" rx="8" fill="var(--bg-soft)" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <text x="592" y="144" text-anchor="middle" fill="var(--text-strong)" font-size="14">逐通道 FC + BN</text>
+                <text x="592" y="164" text-anchor="middle" fill="var(--text-muted)" font-size="12">得到相移 S</text>
+
+                <line x1="675" y1="58" x2="704" y2="86" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="704,82 711,90 701,91" fill="var(--primary)"/>
+                <line x1="675" y1="149" x2="704" y2="122" stroke="var(--callout-warning-bar)" stroke-width="2"/>
+                <polygon points="701,116 711,117 704,126" fill="var(--callout-warning-bar)"/>
+
+                <rect x="715" y="56" width="155" height="92" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="792" y="84" text-anchor="middle" fill="var(--text-strong)" font-size="15">周期参数</text>
+                <text x="792" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="13">A / F / B / S</text>
+                <text x="792" y="130" text-anchor="middle" fill="var(--text-muted)" font-size="12">每条通道一组</text>
+
+                <path d="M 792 148 L 792 218 L 450 218 L 450 270" fill="none" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="445,270 450,280 455,270" fill="var(--primary)"/>
+
+                <rect x="330" y="280" width="240" height="72" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="450" y="308" text-anchor="middle" fill="var(--text-strong)" font-size="15">周期信号 L̃(t)</text>
+                <text x="450" y="330" text-anchor="middle" fill="var(--text-muted)" font-size="12">A·sin(2π(FT−S)) + B</text>
+
+                <line x1="570" y1="316" x2="598" y2="316" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="598,311 608,316 598,321" fill="var(--primary)"/>
+
+                <rect x="610" y="280" width="145" height="72" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="682" y="308" text-anchor="middle" fill="var(--text-strong)" font-size="15">解码器 h</text>
+                <text x="682" y="330" text-anchor="middle" fill="var(--text-muted)" font-size="13">1D Deconv × 2</text>
+
+                <line x1="755" y1="316" x2="783" y2="316" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="783,311 793,316 783,321" fill="var(--primary)"/>
+
+                <rect x="795" y="280" width="175" height="72" rx="8" fill="var(--bg-muted)" stroke="var(--callout-tip-bar)" stroke-width="2"/>
+                <text x="882" y="308" text-anchor="middle" fill="var(--text-strong)" font-size="15">重建动作 Y</text>
+                <text x="882" y="330" text-anchor="middle" fill="var(--text-muted)" font-size="12">与 X 计算 MSE</text>
+
+                <text x="500" y="372" text-anchor="middle" fill="var(--text-muted)" font-size="12">周期参数分支：FFT 负责振幅/频率/偏置，FC 负责相移，两者共同定义每条隐通道的正弦</text>
+            </svg>
+            <figcaption>Fig. 2 的展开图。训练时只有重构损失 <code>MSE(X,Y)</code>；FFT 和相移分支没有单独的监督标签，梯度由周期信号和重建误差回传。</figcaption>
+        </figure>
+
+        <h2>2.2 输入：动作曲线长什么样</h2>
+
+        <p>
+            论文使用的输入不是关节角度，也不是全局位置，而是<strong>角色局部空间中的 3D 关节速度轨迹</strong>。
+            对 <code>J</code> 个关节，每个时刻有 <code>3J</code> 个速度分量，一段窗口组成矩阵 <code>X ∈ R^{3J×N}</code>。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>项目</th>
+                    <th>论文设置</th>
+                    <th>说明</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>动作表示</td>
+                    <td>3D 关节速度</td>
+                    <td>转换到角色局部空间，去掉全局朝向和位移带来的干扰。</td>
+                </tr>
+                <tr>
+                    <td>时间窗口</td>
+                    <td>过去 60 帧 + 未来 60 帧</td>
+                    <td>以当前帧为中心，窗口总长 121 个采样点。</td>
+                </tr>
+                <tr>
+                    <td>采样率</td>
+                    <td>60Hz</td>
+                    <td>60 帧约等于 1 秒；输入形状 <code>X ∈ R^{3J×121}</code>。</td>
+                </tr>
+                <tr>
+                    <td>归一化</td>
+                    <td>减去窗口均值，不除以标准差</td>
+                    <td>把动作曲线围绕 0 居中；不做标准差缩放，以保留不同动作之间的相对幅度差异。</td>
+                </tr>
+                <tr>
+                    <td>网络输入</td>
+                    <td><code>3J × 121</code></td>
+                    <td>编码器第一层把 <code>3J</code> 个关节速度通道映射为 <code>J</code> 个通道。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <p><strong>为什么是速度而不是姿态？</strong> 速度曲线更直接反映“节拍”和“幅度”：静止部位的曲线接近 0，摆动部位有清楚的周期性；而姿态里含有大量静态偏移，周期信息反而被淹没。论文在这一章只关心周期结构的提取，速度表示更合适。</p>
+        </div>
+
+        <h2>2.3 编码器与解码器</h2>
+
+        <p>
+            编码器 <code>g</code> 和解码器 <code>h</code> 都是小型的全卷积网络，结构对称：
+        </p>
+
+        <ul>
+            <li><strong>编码器 <code>g</code></strong>：两层 1D 卷积，把 <code>(3J × N)</code> 映射到 <code>(J × N)</code>，再映射到 <code>(M × N)</code>。每层卷积后接批归一化和 <code>tanh</code> 激活。</li>
+            <li><strong>隐通道 <code>L = g(X)</code></strong>：<code>M</code> 条长度为 <code>N</code> 的曲线，<code>M</code> 是相位通道数，是这篇论文最重要的超参数。</li>
+            <li><strong>解码器 <code>h</code></strong>：两层 1D 反卷积（转置卷积），把 <code>(M × N)</code> 映射到 <code>(J × N)</code>，再映射到 <code>(3J × N)</code>。第一层反卷积后接批归一化和 <code>tanh</code>，最后一层不加激活。</li>
+        </ul>
+
+        <p>
+            注意：隐通道 <code>L</code> 不会直接送进解码器。它先被 FFT 分支和相移分支转换成周期参数 <code>A, F, B, S</code>，
+            再由这些参数重新生成周期信号 <code>L̃(t)</code>，最后才送进解码器。这个“强制正弦化”的瓶颈就是整个方法的关键。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>不要把 <code>L</code> 和 <code>L̃</code> 搞混。</strong> <code>L</code> 是编码器输出的自由隐曲线；<code>L̃</code> 是用周期参数重建出的正弦曲线。只有 <code>L̃</code> 会进入解码器，所以网络没有机会把任意非周期曲线偷偷传给解码器。</p>
+        </div>
+
+        <h2>2.4 两条参数分支</h2>
+
+        <p>
+            “把一条隐曲线变成正弦”需要四个参数：振幅 <code>A</code>、频率 <code>F</code>、偏置 <code>B</code>、相移 <code>S</code>。
+            论文没有用一个回归头一次性预测四个量，而是分成两条路径：
+        </p>
+
+        <table class="table-symbol">
+            <thead>
+                <tr>
+                    <th>分支</th>
+                    <th>输入</th>
+                    <th>输出</th>
+                    <th>做法</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>频域分支</strong></td>
+                    <td>隐通道 <code>L</code></td>
+                    <td><code>A</code>、<code>F</code>、<code>B</code></td>
+                    <td>对每条通道做可微实数 FFT，计算功率谱，由功率谱的加权和/加权平均得到振幅与频率；直流分量得到偏置。</td>
+                </tr>
+                <tr>
+                    <td><strong>相移分支</strong></td>
+                    <td>隐通道 <code>L</code></td>
+                    <td><code>S</code></td>
+                    <td>每条通道一个独立的全连接层，输出二维向量 <code>(s_x, s_y)</code>，再用 <code>atan2</code> 求带符号相移。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            频域分支负责“这条通道振动得多大、多快、围绕哪个基线”，相移分支负责“它现在处在周期的哪个时间位置”。
+            论文特别指出：FFT 的零索引系数只保留幅度信息，不包含时间相位；如果只靠 FFT，网络不知道当前窗口相对于周期起点偏了多少，因此需要单独学习相移。
+        </p>
+
+        <h2>2.5 训练配置</h2>
+
+        <p>
+            周期自编码器的训练非常直接：把重建动作 <code>Y</code> 与输入 <code>X</code> 的均方误差作为唯一损失，
+            用 AdamW 优化器训练 30 个 epoch，学习率和权重衰减均为 <code>1×10⁻⁴</code>，批大小 32。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>项目</th>
+                    <th>设置</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>损失函数</td><td>重构 MSE：<code>MSE(X, Y)</code></td></tr>
+                <tr><td>优化器</td><td>AdamW</td></tr>
+                <tr><td>训练轮数</td><td>30 epochs</td></tr>
+                <tr><td>学习率 / 权重衰减</td><td>均为 <code>1×10⁻⁴</code></td></tr>
+                <tr><td>批大小</td><td>32</td></tr>
+                <tr><td>训练时间</td><td>RTX 3080 上小数据集通常不到 1 小时；更大规模数据会更久</td></tr>
+                <tr><td>相位通道数 M</td><td>通常 5–10；实验中双足 5、四足 10、风格 8、舞蹈 6、足球 6</td></tr>
+            </tbody>
+        </table>
+
+        <h2>2.6 为什么这样设计能学到相位</h2>
+
+        <p>
+            如果只是一个普通自编码器，隐空间可以任意编码动作，但不会自动产生“相位”的概念。
+            DeepPhase 用两层归纳偏置把相位逼出来：
+        </p>
+
+        <ol>
+            <li><strong>通道级周期约束。</strong> 每条隐通道只能表示一个正弦波，不能表示任意复杂的非周期信号。M 条通道的组合提供了有限的频率和振幅字典，网络必须把不同部位的节拍分配给不同通道。</li>
+            <li><strong>频域参数化。</strong> 频率和振幅通过 FFT 功率谱计算，而不是由网络自由回归；FFT 本身提供了“哪些频率能量更强”的直接梯度，训练更稳定，也避免频率和振幅在时间上乱跳。</li>
+        </ol>
+
+        <p>
+            结果是：训练完成后，隐通道不再只是抽象特征，而是一组可解释的局部周期：有的通道对应快速腿部节奏，有的对应慢速躯干或尾巴，有的对应手臂的多周期摆动。
+            下一章会把这些参数的计算公式逐条写清楚。
+        </p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>输入是角色局部空间的 3D 关节速度曲线，窗口为过去 60 帧 + 未来 60 帧，共 121 个采样点。</li>
+            <li>编码器用两层 1D 卷积把 <code>3J×N</code> 压成 <code>M×N</code> 隐通道；解码器用两层 1D 反卷积重建动作。</li>
+            <li>隐通道先经 FFT 分支得到振幅/频率/偏置，经逐通道 FC 分支得到相移，再合成为正弦周期信号送入解码器。</li>
+            <li>训练只用重构 MSE，AdamW、30 epochs、学习率与权重衰减 <code>1×10⁻⁴</code>、批大小 32；通道数通常取 5–10。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>把 Fig. 2 里的每个箭头写成公式：功率谱怎样变成 A/F/B，相移为什么用 atan2，以及二维相位流形是怎样从正弦参数构造出来的。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="01-论文定位与核心问题.html">← 上一章：论文定位与核心问题</a>
+            <a href="03-从动作曲线到周期参数.html">下一章：从动作曲线到周期参数 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>02 · 系统总览：输入、输出与控制框架 - Local Motion Phases 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="01-论文定位与核心问题.html">← 上一章</a>
+        <a href="03-局部运动相位-从接触信号到二维相位.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>系统总览：输入、输出与控制框架</h1>
+
+        <p class="intro">
+            这一章把 Fig. 2 拆成可以逐项对照的接口表：每一帧到底喂给网络什么、网络输出什么、
+            哪些量直接进入运动预测、哪些量要先经过门控或生成式控制，以及自回归闭环是怎样接起来的。
+        </p>
+
+        <h2>2.1 一张图看懂整个框架</h2>
+
+        <p>
+            整个系统由三个部分构成：<strong>门控网络（Gating Network）</strong>、
+            <strong>专家池（Expert Pool）</strong>和<strong>运动预测网络（Motion Prediction Network）</strong>。
+            局部相位只负责一件事：告诉门控网络“当前各个接触部位处在各自周期的什么位置”，
+            从而决定该混合哪些专家的权重。角色状态、控制变量、球和对手信息则进入运动预测网络，生成下一帧。
+        </p>
+
+        <figure class="diagram">
+            <svg viewBox="0 0 960 360" role="img" aria-label="Local Motion Phases 控制框架：局部相位进入门控网络，控制变量经生成式控制后与角色状态、条件特征、对手信息一起进入运动预测网络，输出下一帧状态与控制量">
+                <rect x="20" y="30" width="135" height="300" rx="12" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="87" y="62" text-anchor="middle" fill="var(--text-strong)" font-size="16">当前帧 i</text>
+                <text x="87" y="86" text-anchor="middle" fill="var(--text-muted)" font-size="13">特征窗口</text>
+
+                <rect x="185" y="48" width="175" height="64" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="272" y="75" text-anchor="middle" fill="var(--text-strong)" font-size="15">局部运动相位 Xᵢᴾ</text>
+                <text x="272" y="97" text-anchor="middle" fill="var(--text-muted)" font-size="13">5 个部位 × 2D 相位</text>
+
+                <rect x="185" y="148" width="175" height="64" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="2"/>
+                <text x="272" y="175" text-anchor="middle" fill="var(--text-strong)" font-size="15">控制变量 Xᵢⱽ</text>
+                <text x="272" y="197" text-anchor="middle" fill="var(--text-muted)" font-size="13">轨迹 · 交互 · 动作语义</text>
+
+                <rect x="185" y="248" width="175" height="64" rx="8" fill="var(--bg-soft)" stroke="var(--border)" stroke-width="2"/>
+                <text x="272" y="273" text-anchor="middle" fill="var(--text-strong)" font-size="15">状态 · 球 · 对手</text>
+                <text x="272" y="295" text-anchor="middle" fill="var(--text-muted)" font-size="13">Xᴿ · Xˢ · Xᶜ</text>
+
+                <line x1="360" y1="80" x2="418" y2="80" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="418,75 428,80 418,85" fill="var(--primary)"/>
+
+                <rect x="430" y="48" width="145" height="64" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="502" y="75" text-anchor="middle" fill="var(--text-strong)" font-size="15">门控网络</text>
+                <text x="502" y="97" text-anchor="middle" fill="var(--text-muted)" font-size="13">输出专家权重</text>
+
+                <line x1="360" y1="180" x2="418" y2="180" stroke="var(--border)" stroke-width="2"/>
+                <polygon points="418,175 428,180 418,185" fill="var(--border)"/>
+
+                <rect x="430" y="148" width="145" height="64" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="502" y="175" text-anchor="middle" fill="var(--text-strong)" font-size="15">生成式控制</text>
+                <text x="502" y="197" text-anchor="middle" fill="var(--text-muted)" font-size="13">对抗自编码器</text>
+
+                <rect x="625" y="48" width="130" height="64" rx="8" fill="var(--bg-muted)" stroke="var(--border)" stroke-width="2"/>
+                <text x="690" y="75" text-anchor="middle" fill="var(--text-strong)" font-size="15">专家池</text>
+                <text x="690" y="97" text-anchor="middle" fill="var(--text-muted)" font-size="13">多个运动专家</text>
+
+                <line x1="575" y1="80" x2="617" y2="80" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="617,75 627,80 617,85" fill="var(--primary)"/>
+
+                <line x1="360" y1="280" x2="608" y2="280" stroke="var(--border)" stroke-width="2"/>
+                <line x1="608" y1="280" x2="608" y2="250" stroke="var(--border)" stroke-width="2"/>
+                <polygon points="603,250 608,240 613,250" fill="var(--border)"/>
+
+                <rect x="620" y="148" width="170" height="130" rx="8" fill="var(--bg-muted)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="705" y="190" text-anchor="middle" fill="var(--text-strong)" font-size="15">运动预测网络</text>
+                <text x="705" y="214" text-anchor="middle" fill="var(--text-muted)" font-size="13">全身状态 + 控制</text>
+                <text x="705" y="235" text-anchor="middle" fill="var(--text-muted)" font-size="13">+ 条件 + 专家权重</text>
+
+                <line x1="690" y1="112" x2="690" y2="138" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="685,138 690,148 695,138" fill="var(--primary)"/>
+
+                <line x1="575" y1="180" x2="612" y2="180" stroke="var(--border)" stroke-width="2"/>
+                <polygon points="612,175 622,180 612,185" fill="var(--border)"/>
+
+                <line x1="790" y1="210" x2="820" y2="210" stroke="var(--primary)" stroke-width="2"/>
+                <polygon points="820,205 830,210 820,215" fill="var(--primary)"/>
+
+                <rect x="835" y="148" width="110" height="130" rx="8" fill="var(--bg-soft)" stroke="var(--primary)" stroke-width="2"/>
+                <text x="890" y="178" text-anchor="middle" fill="var(--text-strong)" font-size="15">下一帧 i+1</text>
+                <text x="890" y="204" text-anchor="middle" fill="var(--text-muted)" font-size="12">角色状态</text>
+                <text x="890" y="224" text-anchor="middle" fill="var(--text-muted)" font-size="12">控制变量</text>
+                <text x="890" y="244" text-anchor="middle" fill="var(--text-muted)" font-size="12">条件特征</text>
+                <text x="890" y="264" text-anchor="middle" fill="var(--text-muted)" font-size="12">局部相位更新</text>
+
+                <text x="300" y="335" text-anchor="middle" fill="var(--text-muted)" font-size="12">自回归：i+1 帧的输出在下一轮成为输入</text>
+            </svg>
+            <figcaption>Fig. 2 的等价展开图。注意分支：局部相位只进“门控”，控制变量先经过“生成式控制”再进“运动预测”，其余状态与条件直接进入运动预测。</figcaption>
+        </figure>
+
+        <h2>2.2 输入 Xᵢ：五类信息</h2>
+
+        <p>
+            论文把所有输入写成
+            <code>Xᵢ = (Xᵢˢ, Xᵢᶜ, Xᵢⱽ, Xᵢᴾ, Xᵢᴿ)</code>。
+            其中上标分别是 State（角色状态）、Conditioning（球与接触条件）、Control（用户控制）、Phase（局部相位）和 Rival（对手信息）。
+            所有特征都在一个短时间窗内采样，窗口内共取 13 个均匀采样点：过去 6 帧、当前 1 帧、未来 6 帧。
+        </p>
+
+        <table class="table-symbol">
+            <thead>
+                <tr>
+                    <th>符号</th>
+                    <th>含义</th>
+                    <th>具体内容</th>
+                    <th>作用</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>Xᵢˢ</code></td>
+                    <td>角色状态</td>
+                    <td>26 根骨骼的位置、旋转与速度；旋转用笛卡尔前向/向上向量表示，每根骨骼 6 维。</td>
+                    <td>提供当前姿态与运动趋势，是动作生成的“身体上下文”。</td>
+                </tr>
+                <tr>
+                    <td><code>Xᵢⱽ</code></td>
+                    <td>控制变量</td>
+                    <td>根轨迹 T、交互向量 I（角色周围的 3D pivot 及其导数）、动作变量 A（4 维语义通道，如移动/运球/持球/投篮）。</td>
+                    <td>告诉网络角色“想去哪、怎么带球、当前做什么动作”。</td>
+                </tr>
+                <tr>
+                    <td><code>Xᵢᶜ</code></td>
+                    <td>条件特征</td>
+                    <td>过去球的位置/速度，以及双脚、双手和球的接触信息 C。</td>
+                    <td>让网络知道球在哪、哪些部位正接触地面或球。</td>
+                </tr>
+                <tr>
+                    <td><code>Xᵢᴾ</code></td>
+                    <td>局部运动相位</td>
+                    <td><code>Θᵢ ∈ R^(2K×T)</code>，K=5 个关键部位，每个部位 2D 相位向量，时间窗 T=13。</td>
+                    <td>告诉门控网络各个接触部位各自的周期位置。</td>
+                </tr>
+                <tr>
+                    <td><code>Xᵢᴿ</code></td>
+                    <td>对手信息</td>
+                    <td>5 米范围内对手的权重 <code>wᵢ</code>、相对位置 <code>gᵢᵖ</code> 与相对速度 <code>gᵢᵛ</code>。</td>
+                    <td>让角色感知另一名球员的位置和移动，支持防守、抢断和护球。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h3>控制变量里的三个通道</h3>
+
+        <ul>
+            <li><strong>轨迹 T</strong>：根节点在未来若干步的水平位置、朝向与速度。它决定角色往哪里移动，但不直接规定脚怎么迈。</li>
+            <li><strong>交互向量 I</strong>：角色周围一组 3D pivot 点及其运动向量，用来表达运球方向、高度、速度，持球时也用于瞄准篮筐。</li>
+            <li><strong>动作变量 A</strong>：4 个 0 到 1 之间的语义通道，编码角色当前处于站立、移动、运球、持球或投篮等状态。论文在附录 A.1 说明了如何从动捕中自动提取这些标签。</li>
+        </ul>
+
+        <div class="callout callout-info">
+            <p><strong>为什么输入的旋转不用四元数？</strong> 论文沿用 MANN 的表示，把每根骨骼的旋转写成 6 维：一个前向向量加一个向上向量。这样网络可以直接在笛卡尔空间回归，避免四元数归一化和符号翻转带来的不稳定。</p>
+        </div>
+
+        <h2>2.3 输出 Yᵢ₊₁：下一帧与未来控制</h2>
+
+        <p>运动预测网络输出的不是一帧姿态，而是一组下一帧需要的量：</p>
+
+        <ul>
+            <li><strong>下一帧角色状态</strong> <code>Yᵢ₊₁ˢ</code>：位置、旋转与速度，共 26 根骨骼。</li>
+            <li><strong>未来控制变量</strong> <code>Yᵢ₊₁ⱽ</code>：未来 7 帧的轨迹、交互与动作变量，相当于网络自己对“接下来该怎么动”的预测。</li>
+            <li><strong>下一帧条件特征</strong> <code>Yᵢ₊₁ᶜ</code>：球的位置、速度增量和接触信息，其中还包括球的增量旋转，用来更新球的状态。</li>
+            <li><strong>局部相位更新</strong> <code>Yᵢ₊₁ᴾ = (Θᵢ₊₁, ΔΘᵢ₊₁)</code>：每个关键部位的相位值及其增量。</li>
+        </ul>
+
+        <h2>2.4 两个关键公式：相位与控制的融合</h2>
+
+        <h3>局部相位的平滑更新</h3>
+
+        <p>
+            如果直接把网络预测的相位当作下一帧相位，多帧自回归之后误差会不断累积。
+            论文预测的是相位增量 <code>ΔΘᵢ₊₁</code>，再与当前相位做一次线性插值：
+        </p>
+
+        <div class="formula">
+            Θ′ᵢ₊₁ = λ · Θᵢ₊₁ + (1 − λ) · (Θᵢ + ΔΘᵢ₊₁)<span class="eq-no">(2)</span>
+        </div>
+
+        <p>
+            其中 <code>Θᵢ₊₁</code> 是网络直接预测的下一帧相位，<code>Θᵢ + ΔΘᵢ₊₁</code> 是“从当前相位推进一步”的结果，
+            <code>λ</code> 在 0 到 1 之间均匀采样。这个插值让相位既紧跟网络预测，又不会在相邻帧之间跳变，始终落在一条平滑的相位流形上。
+        </p>
+
+        <h3>用户控制与网络预测的融合</h3>
+
+        <p>
+            运行时，网络既要听玩家的手柄输入，又要保持动作连贯。论文用系数 <code>τʳ</code> 把两者混合：
+        </p>
+
+        <div class="formula">
+            Xᵢ₊₁ⱽ = (1 − τʳ) · X_userⱽ + τʳ · Yᵢ₊₁ⱽ<span class="eq-no">(1)</span>
+        </div>
+
+        <p>
+            <code>X_userⱽ</code> 是由手柄经手工规则生成的控制信号，<code>Yᵢ₊₁ⱽ</code> 是网络预测的下一帧控制。
+            <code>τʳ</code> 控制响应速度：<code>τʳ</code> 越大，角色越倾向于沿着网络自己的预测继续动，动作更连贯但响应慢；
+            <code>τʳ</code> 越小，角色越直接服从玩家输入，响应快但可能生硬。
+            这个系数在训练和交互中可以按任务调节，是实时控制手感的主要旋钮之一。
+        </p>
+
+        <h2>2.5 门控网络怎样调度专家</h2>
+
+        <p>
+            门控网络只接收局部相位序列 <code>Xᵢᴾ</code>，输出一组权重，用来对专家池中的多个运动预测专家做加权组合。
+            这延续了 MANN 和 PFNN 的混合专家思路，但输入从“全身统一相位”或“足部速度”换成了“多个部位各自的局部相位”。
+        </p>
+
+        <p>
+            可以把它理解成：每个专家擅长某一种接触节奏组合，门控网络根据当前左脚、右脚、左手、右手和球分别处在周期的哪个位置，
+            决定这一帧应该更多地听哪个专家的意见。专家输出被加权混合后，再和角色状态、控制变量、球与对手信息一起产生最终预测。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    P["局部相位 Θᵢ<br/>5 个部位 × 2D"] --> G["门控网络<br/>128 隐单元"]
+    G --> W["专家权重"]
+    W --> E["专家池<br/>加权混合"]
+    V["控制变量 Xᵢⱽ"] --> GC["生成式控制"]
+    GC --> M["运动预测网络<br/>512 隐单元"]
+    S["角色状态 Xᵢˢ"] --> M
+    C["条件特征 Xᵢᶜ"] --> M
+    R["对手信息 Xᵢᴿ"] --> M
+    E --> M
+    M --> O["Yᵢ₊₁<br/>下一帧状态 / 控制 / 条件 / 相位"]
+            </div>
+            <figcaption>信息流：相位负责“选专家”，控制与状态负责“算动作”，两条路径在运动预测网络汇合。</figcaption>
+        </figure>
+
+        <h2>2.6 自回归闭环</h2>
+
+        <p>
+            系统是逐帧自回归的：第 <code>i</code> 帧的输出变成第 <code>i+1</code> 帧的输入。
+            训练时使用 teacher forcing，即把真实数据中的上一帧特征喂给网络，而不是网络自己的预测，以稳定训练；
+            推理时没有真实标签，只能把上一帧输出接回来，因此相位更新公式 (2) 和控制融合公式 (1) 就显得尤为重要。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    I["第 i 帧输入 Xᵢ"] --> N["网络前向"]
+    N --> Y["输出 Yᵢ₊₁"]
+    Y --> F["相位插值 + 控制融合"]
+    F --> I2["组装为第 i+1 帧输入 Xᵢ₊₁"]
+    I2 --> N2["下一帧前向"]
+    N2 -. "循环直至回合结束" .-> I
+            </div>
+            <figcaption>运行时闭环：每帧只推理一次，靠公式 (1)(2) 把输出平滑地接回输入。</figcaption>
+        </figure>
+
+        <div class="callout callout-warning">
+            <p><strong>容易混淆：</strong>“未来控制变量” <code>Yᵢ₊₁ⱽ</code> 是网络对未来的预测，不是玩家输入。真正决定角色响应的是公式 (1) 的混合结果；网络预测的部分相当于一个“动作先验”，用来填补玩家粗粒度输入留下的细节。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>输入分成角色状态、控制变量、条件特征、局部相位、对手信息五类；所有特征在 13 个采样点的时间窗内组织。</li>
+            <li>局部相位只进门控网络，用来计算专家权重；控制变量先经生成式控制，再与状态/条件/对手一起进入运动预测网络。</li>
+            <li>输出包括下一帧状态、未来 7 帧控制、条件特征、局部相位及其增量。</li>
+            <li>公式 (2) 平滑相位更新，公式 (1) 融合用户控制与网络预测，两者共同维持自回归生成的稳定性与响应性。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>进入全文最核心的 Sec. 5，看局部相位如何从一段 0/1 接触信号中被拟合出来，并变成可以输入网络的二维向量。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="01-论文定位与核心问题.html">← 上一章：论文定位与核心问题</a>
+            <a href="03-局部运动相位-从接触信号到二维相位.html">下一章：局部运动相位 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

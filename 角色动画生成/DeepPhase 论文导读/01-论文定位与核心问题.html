@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>01 · 论文定位与核心问题 - DeepPhase 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="index.html">目录</a>
+        <a href="02-周期自编码器-网络结构总览.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>论文定位与核心问题</h1>
+
+        <p class="intro">
+            DeepPhase 要解决的不是“怎样再做一个更大的动作网络”，而是“动作的周期结构应该怎样表示”。
+            它的出发点是：<strong>相位不该只存在于脚与地面的接触里</strong>。
+            舞蹈、风格化行走、四足尾巴的摆动、待机时的细小动作，同样有局部周期，只是没有现成的接触标签可用。
+        </p>
+
+        <h2>1.1 从接触相位到“学出来的相位”</h2>
+
+        <p>
+            在 2020 年的 Local Motion Phases（LMP）里，作者为左脚、右脚、左手、右手和球分别拟合正弦相位。
+            这套方法在篮球、搬箱子等“接触事件清晰”的任务上非常有效，但它有两个前提：
+        </p>
+
+        <ul>
+            <li>每个要建相位的部位必须能定义 0/1 接触信号；</li>
+            <li>需要设定距离阈值 <code>d_max</code> 和速度阈值 <code>v_max</code>，把连续运动切成“接触/非接触”。</li>
+        </ul>
+
+        <p>
+            一旦动作不满足这两个前提，问题就出现了。论文列举了几类典型情况：
+        </p>
+
+        <ul>
+            <li><strong>舞蹈和风格化动作</strong>：手臂、腿、躯干可能以不同频率摆动，彼此并不同步，也未必有明确接触；</li>
+            <li><strong>四足待机</strong>：站立不动时脚没有步态周期，但尾巴仍在缓慢摆动；只靠脚部接触，尾巴会被网络忽略或变僵硬；</li>
+            <li><strong>接触稀疏的动作</strong>：走路时挥手、手臂动作与腿部步频不同，接触相位无法描述上半身的周期；</li>
+            <li><strong>动作切换</strong>：从走到跑、从走到跳、从一种舞步换到另一种时，周期会变化，阈值和手工规则很难跟着调整。</li>
+        </ul>
+
+        <div class="definition">
+            <h4>论文的核心主张</h4>
+            <p>
+                人体运动在时间上是<strong>局部周期</strong>的：即使不是严格周期运动，也可以看成若干周期片段或周期之间的过渡。
+                这种周期性应当直接从无结构动作数据中<strong>无监督学习</strong>出来，而不是靠接触标签或人工规则指定。
+            </p>
+        </div>
+
+        <h2>1.2 为什么相位要从动作里学</h2>
+
+        <p>
+            论文在引言里把“运动空间”的困难拆成三层，正好解释了为什么相位表示值得单独设计：
+        </p>
+
+        <div class="steps">
+            <ol>
+                <li>
+                    <strong>数据稀疏且高度非线性。</strong> 动捕只覆盖动作空间里的少量样本；不同动作之间的过渡更少。
+                    直接在高维姿态或速度空间里插值，常常会走到没有数据的区域。
+                </li>
+                <li>
+                    <strong>时间对齐缺失会导致动作变慢、变糊。</strong> 如果模型不知道当前处在动作周期的哪个位置，
+                    它只能把邻近姿态平均，结果就是动作被平滑掉、肢体变慢、脚底打滑。
+                </li>
+                <li>
+                    <strong>接触相位只覆盖一部分动作。</strong> LMP 的相位依赖接触；没有接触，就没有相位。
+                    但人体是一个多自由度的协调系统，不同部位本来就有各自的局部周期。
+                </li>
+            </ol>
+        </div>
+
+        <p>
+            DeepPhase 的答案是一个新的网络结构：<strong>Periodic Autoencoder（周期自编码器，PAE）</strong>。
+            它把动作曲线压进隐空间，但不像普通自编码器那样让隐变量自由取值，而是强制每条隐通道都走一条正弦曲线。
+            正弦的参数不是人工指定的，而是从数据里通过可微傅里叶变换和相移预测学出来的。
+            这样，每条通道就自动对应一个局部频率、振幅和相位，多个通道组合起来描述身体不同部分的协调节拍。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["局部接触相位 LMP 2020·需要接触标签 + 阈值"] --> B["舞蹈 / 风格化 / 尾巴 / 待机·没有清晰接触，相位缺失"]
+    B --> C["核心问题：相位能否从动作中无监督学习？"]
+    C --> D["Periodic Autoencoder·隐通道被约束为正弦"]
+    D --> E["二维相位流形·每通道 A·[sin, cos]"]
+    E --> F["神经控制器：门控 + 专家"]
+    E --> G["运动匹配：低维检索特征"]
+            </div>
+            <figcaption>论文的逻辑链：接触相位的覆盖盲区 → 从动作本身学习周期 → 得到通用相位流形 → 同时服务于控制和检索。</figcaption>
+        </figure>
+
+        <h2>1.3 论文的四项贡献</h2>
+
+        <p>论文在引言末尾明确列出四条贡献，后面的章节就是围绕它们展开：</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>贡献</th>
+                    <th>具体内容</th>
+                    <th>论文位置</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>周期自编码器</strong></td>
+                    <td>把无结构动作曲线分解为多条局部周期隐通道，用可微 FFT 和相移预测学习振幅、频率、偏置、相位。</td>
+                    <td>Sec. 3</td>
+                </tr>
+                <tr>
+                    <td><strong>相位流形</strong></td>
+                    <td>把每帧的周期参数编码成二维相位向量，构成可插值、可对齐的动作特征空间。</td>
+                    <td>Sec. 3.2</td>
+                </tr>
+                <tr>
+                    <td><strong>多任务应用</strong></td>
+                    <td>双足/四足移动、风格化动作、音乐驱动舞蹈、足球运球、运动匹配，均可使用同一套相位特征。</td>
+                    <td>Sec. 4–5</td>
+                </tr>
+                <tr>
+                    <td><strong>系统评估</strong></td>
+                    <td>与 PFNN、MANN、LMP、AI Choreographer 等对比，并量化相位流形在运动匹配中的检索与对齐优势。</td>
+                    <td>Sec. 5</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>1.4 与 Local Motion Phases 2020 的区别</h2>
+
+        <p>
+            两篇论文都使用“二维相位向量 + 混合专家”的思路，但相位的来源和适用范围不同。把两者并排看，最容易理解 DeepPhase 的增量：
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>维度</th>
+                    <th>Local Motion Phases 2020</th>
+                    <th>DeepPhase 2022</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>相位来源</strong></td>
+                    <td>从每个接触部位的 0/1 接触信号拟合正弦</td>
+                    <td>从整段动作曲线经自编码器隐通道学习正弦参数</td>
+                </tr>
+                <tr>
+                    <td><strong>需要标注吗</strong></td>
+                    <td>需要自动判定接触，依赖距离/速度阈值</td>
+                    <td>无监督，不需要接触标签，也不需要阈值</td>
+                </tr>
+                <tr>
+                    <td><strong>相位数量</strong></td>
+                    <td>固定 5 个关键接触部位</td>
+                    <td>可调超参数 M，常用 5–10 个通道</td>
+                </tr>
+                <tr>
+                    <td><strong>适用动作</strong></td>
+                    <td>接触明显、以接触切换为核心的动作</td>
+                    <td>行走、四足、舞蹈、风格化、待机尾巴、足球等更广泛动作</td>
+                </tr>
+                <tr>
+                    <td><strong>表示形式</strong></td>
+                    <td>每部位 <code>a·[sinφ; cosφ]</code></td>
+                    <td>每通道 <code>A·[sin(2πS); cos(2πS)]</code>，由 FFT 与 FC 分支学得</td>
+                </tr>
+                <tr>
+                    <td><strong>下游用途</strong></td>
+                    <td>主要作为门控网络输入</td>
+                    <td>门控网络输入 + 运动匹配检索/索引特征</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <p><strong>一句话概括差别：</strong>LMP 是“先定义接触，再拟合相位”；DeepPhase 是“先让网络学出多条周期通道，再看这些通道能不能对齐动作”。后者把相位从人工概念变成了可学习的表示。</p>
+        </div>
+
+        <h2>1.5 论文结构速读</h2>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    S1["1 引言·问题、贡献、应用"] --> S3["3 周期自编码器·网络结构、FFT 参数、相移、训练"]
+    S3 --> S4["3.2 相位流形·二维向量与环状结构"]
+    S4 --> S5["4 运动控制器·神经控制器 + 运动匹配"]
+    S5 --> S6["5 实验与评估·数据集、Table 2–4、定性结果"]
+    S6 --> S7["6–8 讨论、局限、结论"]
+            </div>
+            <figcaption>论文结构：核心方法集中在 Sec. 3，Sec. 4–5 验证同一套相位流形在控制和检索两条路线上的通用性。</figcaption>
+        </figure>
+
+        <p>
+            阅读原文时，建议先看 Fig. 2 把网络结构对齐，再读 Sec. 3.1 的公式 (1)–(7)；随后跳到 Sec. 3.2 理解式 (8) 的二维相位向量；
+            最后用 Sec. 5 的 Table 2、3、4 检查相位到底在哪些指标上带来收益。第 2、3 章会按这个顺序展开。
+        </p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>接触相位（LMP）需要接触标签和阈值，无法覆盖舞蹈、风格化动作、待机尾巴等没有清晰接触的运动。</li>
+            <li>DeepPhase 用周期自编码器从动作曲线中无监督学习多条正弦隐通道，得到可插值、可对齐的相位流形。</li>
+            <li>四项贡献：周期自编码器、二维相位流形、控制和检索多任务应用、系统评估。</li>
+            <li>与 LMP 的关键差别：相位从“接触驱动的手工表示”变成“动作驱动的学习表示”。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>进入 Fig. 2，看动作曲线怎样经过卷积编码器变成隐通道，又怎样被 FFT 和相移分支转换成周期参数。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="index.html">← 返回目录</a>
+            <a href="02-周期自编码器-网络结构总览.html">下一章：周期自编码器 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

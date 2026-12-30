@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>06 · 实验与评估：动作质量与检索 - DeepPhase 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="05-下游应用-神经控制器与运动匹配.html">← 上一章</a>
+        <a href="07-讨论局限与复现路线.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>实验与评估：动作质量与检索</h1>
+
+        <p class="intro">
+            论文在五个动作数据集上比较了真实感、脚滑和检索质量。阅读这些数字时要先分清指标方向：
+            关节旋转数是“动作有多活跃”，越高通常说明动作更锐利、不僵硬；脚滑比例是“脚底相对地面滑动多少”，越低越好。
+            本章按数据集、动作质量、脚滑、定性结果四部分展开。
+        </p>
+
+        <h2>6.1 五个数据集</h2>
+
+        <p>
+            Table 1 列出了 5 个动作数据集的规模与内容。它们覆盖了双足移动、四足步态、风格化动作、舞蹈和足球运球，
+            总帧数超过 120 万帧（60Hz 采样）。数据集越大，训练成本越高；论文在第 4 章报告，小数据集上的周期自编码器通常不到 1 小时就能训练完。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>数据集</th>
+                    <th>帧数</th>
+                    <th>时长</th>
+                    <th>内容</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Biped</td>
+                    <td>222,269</td>
+                    <td>61.7 分钟</td>
+                    <td>Walk / Jog / Run / Sprint / Strafing / Skipping / 常规与剧烈转向</td>
+                </tr>
+                <tr>
+                    <td>Quadruped</td>
+                    <td>63,268</td>
+                    <td>17.6 分钟</td>
+                    <td>Pace / Trot / Canter / 转向 / 不规则步态 [Zhang et al. 2018]</td>
+                </tr>
+                <tr>
+                    <td>Styles</td>
+                    <td>726,265</td>
+                    <td>201.7 分钟</td>
+                    <td>20 种风格的移动动作 [Mason et al. 2022]</td>
+                </tr>
+                <tr>
+                    <td>Dance</td>
+                    <td>33,046</td>
+                    <td>9.2 分钟</td>
+                    <td>多段舞蹈编排，配有音乐片段 [Li et al. 2021]</td>
+                </tr>
+                <tr>
+                    <td>Football</td>
+                    <td>147,174</td>
+                    <td>40.9 分钟</td>
+                    <td>多种移动与带球动作</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="deepphase-dataset" style="height:330px">
+                <p class="chart-fallback">Table 1 各数据集帧数：Biped 222,269 帧；Quadruped 63,268 帧；Styles 726,265 帧；Dance 33,046 帧；Football 147,174 帧。Styles 规模最大，Dance 最小。</p>
+            </div>
+            <script type="application/json" id="deepphase-dataset">
+            {
+                "tooltip": { "trigger": "axis", "axisPointer": { "type": "shadow" } },
+                "grid": { "left": 90, "right": 70, "top": 20, "bottom": 40 },
+                "xAxis": { "type": "value", "name": "帧数", "nameGap": 24 },
+                "yAxis": {
+                    "type": "category",
+                    "data": ["Dance", "Quadruped", "Football", "Biped", "Styles"],
+                    "axisLabel": { "fontSize": 12 }
+                },
+                "series": [
+                    {
+                        "name": "帧数",
+                        "type": "bar",
+                        "barMaxWidth": 26,
+                        "label": { "show": true, "position": "right" },
+                        "data": [33046, 63268, 147174, 222269, 726265]
+                    }
+                ]
+            }
+            </script>
+            <figcaption>Table 1：五个数据集的帧数对比。<code>Dance</code> 只有 9.2 分钟，但动作的周期结构最复杂；<code>Styles</code> 规模最大，用来检验多周期对齐。</figcaption>
+        </figure>
+
+        <h2>6.2 动作质量：关节旋转速度</h2>
+
+        <p>
+            Table 2 统计了每段动作中“每秒平均关节旋转数”，用来衡量动作的活跃程度和锐利程度。数值越高，说明关节在单位时间内转动得越多，
+            通常对应更敏捷、更有弹性的动作；数值过低可能是僵硬、迟滞或动作幅度被压缩。
+            MANN 是 [Zhang et al. 2018] 的神经控制器，LMP 是 [Starke et al. 2020] 的局部运动相位方法，Ours 是 DeepPhase。
+        </p>
+
+        <table class="table-symbol">
+            <thead>
+                <tr>
+                    <th>动作</th>
+                    <th>MANN</th>
+                    <th>LMP</th>
+                    <th>DeepPhase</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>Biped Locomotion</td><td>43.6</td><td>49.8</td><td><strong>51.2</strong></td></tr>
+                <tr><td>Biped Drastic Turns</td><td>87.9</td><td>126.8</td><td><strong>143.5</strong></td></tr>
+                <tr><td>Quadruped Locomotion</td><td>159.7</td><td>173.2</td><td><strong>195.7</strong></td></tr>
+                <tr><td>Quadruped Tail（Locomotion）</td><td>9.4</td><td>10.9</td><td><strong>15.8</strong></td></tr>
+                <tr><td>Quadruped Tail（Idle）</td><td>0</td><td>0</td><td><strong>14.2</strong></td></tr>
+                <tr><td>Armed / Old / Zombie / High Knees</td><td>51.2</td><td>58.1</td><td><strong>62.4</strong></td></tr>
+                <tr><td>Arm Punch / Flap / Swim / Whirl</td><td>27.6</td><td>31.2</td><td><strong>41.4</strong></td></tr>
+                <tr><td>One / Two Foot Hopping</td><td>67.3</td><td>36.1</td><td><strong>88.5</strong></td></tr>
+                <tr><td>Ballet Dance</td><td>38.4</td><td>46.9</td><td><strong>48.2</strong></td></tr>
+                <tr><td>Hip Hop Dance</td><td>97.8</td><td>98.8</td><td><strong>114.4</strong></td></tr>
+                <tr><td>Expressive Dance</td><td>74.2</td><td>53.9</td><td><strong>92.1</strong></td></tr>
+                <tr><td>Football Dribbling</td><td>76.4</td><td>93.5</td><td><strong>149.8</strong></td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            DeepPhase 在全部 12 行中都给出最高的关节旋转数。最值得注意的是两处：
+            <strong>四足待机时的尾巴</strong>从 MANN/LMP 的 0 提升到 14.2，说明尾巴不再完全僵硬；
+            <strong>足球运球</strong>从 76.4 / 93.5 提升到 149.8，接近翻倍，对应更频繁的触球和变向。
+            论文强调，旋转数高本身不是目标，但结合定性观察，它反映了动作没有被过度平滑、关节不会长时间停住。
+        </p>
+
+        <h2>6.3 脚滑比例：DeepPhase 四项最好、一项略差</h2>
+
+        <p>
+            Table 3 评估脚底是否贴地：脚滑比例越低，说明脚在支撑阶段相对地面的位移越小。
+            这一点对双足和四足角色尤其重要，因为脚滑会直接破坏真实感。论文在五个数据集上比较 MANN、LMP 与 DeepPhase：
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="deepphase-footslip" style="height:380px">
+                <p class="chart-fallback">Table 3 脚滑比例（越低越好）：Biped MANN 0.686 / LMP 0.573 / DeepPhase 0.476；Quadruped 0.596 / 0.514 / 0.522；Styles 0.411 / 0.351 / 0.279；Dance 0.605 / 0.684 / 0.443；Football 0.635 / 0.598 / 0.431。DeepPhase 在四项领先，四足一项略逊于 LMP。</p>
+            </div>
+            <script type="application/json" id="deepphase-footslip">
+            {
+                "tooltip": { "trigger": "axis", "axisPointer": { "type": "shadow" } },
+                "legend": { "top": 0 },
+                "grid": { "left": 60, "right": 24, "top": 48, "bottom": 44 },
+                "xAxis": { "type": "category", "data": ["Biped", "Quadruped", "Styles", "Dance", "Football"] },
+                "yAxis": { "type": "value", "name": "脚滑比例", "min": 0, "max": 0.8 },
+                "series": [
+                    { "name": "MANN", "type": "bar", "barMaxWidth": 22, "data": [0.686, 0.596, 0.411, 0.605, 0.635] },
+                    { "name": "LMP", "type": "bar", "barMaxWidth": 22, "data": [0.573, 0.514, 0.351, 0.684, 0.598] },
+                    { "name": "DeepPhase", "type": "bar", "barMaxWidth": 22, "data": [0.476, 0.522, 0.279, 0.443, 0.431] }
+                ]
+            }
+            </script>
+            <figcaption>Table 3：脚滑比例对比（越低越好）。DeepPhase 在 Biped、Styles、Dance、Football 四个数据集上最低；Quadruped 为 0.522，略差于 LMP 的 0.514。</figcaption>
+        </figure>
+
+        <ul>
+            <li><strong>Biped：</strong>0.686 → 0.573 → 0.476，DeepPhase 相比 LMP 再降约 17%。</li>
+            <li><strong>Styles：</strong>0.279，是五个数据集中最低的脚滑比例，说明风格化动作的支撑脚保持得不错。</li>
+            <li><strong>Dance：</strong>从 MANN 0.605、LMP 0.684 降到 0.443，舞蹈中脚滑改善最明显。</li>
+            <li><strong>Football：</strong>0.431，优于 LMP 0.598，对应更自然的带球步点。</li>
+            <li><strong>Quadruped：</strong>0.522，比 LMP 的 0.514 略高。论文在表格中如实列出这一点，没有回避。</li>
+        </ul>
+
+        <h2>6.4 定性结果与对比</h2>
+
+        <p>
+            论文的补充视频和正文描述给出以下定性观察（这些不是表格数字，而是作者在演示中的结论）：
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>场景</th>
+                    <th>观察</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>双足/四足移动</td>
+                    <td>动作更锐利，上半身姿态与重力感更好；四足在待机时尾巴仍会自然摆动，而 MANN 与 LMP 的尾巴基本不动。</td>
+                </tr>
+                <tr>
+                    <td>风格化动作与舞蹈</td>
+                    <td>支持多周期对齐；论文展示了 20 种风格中的 6 种，能够把不同频率的手臂、躯干与腿部动作对齐到同一相位流形。</td>
+                </tr>
+                <tr>
+                    <td>音乐驱动的舞蹈</td>
+                    <td>与 MoGlow、Transflower、AI Choreographer 等方法相比，生成动作更平滑稳定；但模型不理解新颖音乐，也不能生成数据集之外的新编舞。</td>
+                </tr>
+                <tr>
+                    <td>足球运球</td>
+                    <td>使用物理球速与网络预测球速混合；即使不使用接触信息，也能保持合理的运球节奏。</td>
+                </tr>
+                <tr>
+                    <td>运动匹配</td>
+                    <td>相位特征在下一帧检索与未来帧外推上都优于姿态特征，具体 Fig. 15 已在第 5 章讨论。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <p><strong>如何正确读 Table 2 和 Table 3：</strong>论文没有把关节旋转数当作越高越好的绝对指标，它只是用来说明动作没有塌缩成静态或慢动作；真实感最终依赖视频对比和脚滑、对齐、检索三组量化指标共同支撑。不要在引用时单独拿旋转数当“质量分数”。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>五个数据集共超过 120 万帧，覆盖双足、四足、20 种风格、舞蹈与足球；最小的是 9.2 分钟的舞蹈集。</li>
+            <li>Table 2：DeepPhase 在 12 行动作上的每秒关节旋转数全部最高；四足待机尾巴从 0 变为 14.2，足球运球达到 149.8。</li>
+            <li>Table 3：脚滑比例在 Biped、Styles、Dance、Football 四项最低；Quadruped 为 0.522，略差于 LMP 的 0.514，论文如实报告。</li>
+            <li>定性上，移动更锐利、四足尾巴不僵、多周期风格和舞蹈可对齐、音乐驱动舞蹈更平滑；但音乐理解与生成新编舞仍是局限。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>把论文放回研究脉络里看局限：通道数怎么选、相位流形解决不了什么、它与 Transformer 位置编码的关系，以及如果要复现应该从哪里开始。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="05-下游应用-神经控制器与运动匹配.html">← 上一章：下游应用</a>
+            <a href="07-讨论局限与复现路线.html">下一章：讨论、局限与复现路线 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

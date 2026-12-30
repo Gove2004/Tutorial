@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>07 · 局限、影响与复现路线 - Local Motion Phases 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="06-实验与消融-收益在哪里.html">← 上一章</a>
+        <a href="conclusion.html">课程总结 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>局限、影响与复现路线</h1>
+
+        <p class="intro">
+            论文自己写得很克制：它没有宣称解决了所有角色控制问题，而是把适用边界、失败模式和后续方向都列了出来。
+            这一章先把局限说清楚，再把它放回 2020 年前后的研究脉络，最后给出一条按依赖顺序拆解的复现路线。
+        </p>
+
+        <h2>7.1 论文明确承认的局限</h2>
+
+        <div class="callout callout-warning">
+            <p><strong>控制信号远离训练分布时会失效。</strong> 如果玩家把两个摇杆推向训练中没出现过的随机方向，生成式控制模型很难把它映射成合理控制，运动预测网络可能产出错误的肢体动作、穿插或异常移动。论文指出，修复这个问题需要预先训练一个能处理这类噪声值的控制模型，或者加一层过滤逻辑，识别不合理的用户控制。</p>
+        </div>
+
+        <div class="callout callout-warning">
+            <p><strong>相位依赖接触，非接触动作受限。</strong> 局部相位从接触信号提取，因此对“接触—离地”交替明显的动作最有效。如果动作几乎没有明确接触（例如纯手势、腾空翻转），或者需要在接触与非接触之间平滑过渡，当前定义就不够用。论文把“把局部相位扩展到非接触动作”列为未来工作。</p>
+        </div>
+
+        <div class="callout callout-warning">
+            <p><strong>修改控制方式需要重新训练，周期长。</strong> 当控制信号本身改变（例如换一套手柄映射或改成别的输入设备），主网络需要重新训练。论文希望未来把“动作流形”的学习与“控制映射”解耦，这样更换控制方式时不必从头训练整个系统。</p>
+        </div>
+
+        <div class="callout callout-warning">
+            <p><strong>仍然是运动学生成，不是物理仿真。</strong> 角色动作由数据驱动生成，不保证力和接触动力学严格成立；遇到强烈外部扰动或需要真实物理交互时，仍要借助物理跟踪或物理控制。论文在结论中把“与基于物理的动作跟踪结合”列为未来方向。</p>
+        </div>
+
+        <h3>这些局限和方法的边界是一一对应的</h3>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>局限</th>
+                    <th>根源</th>
+                    <th>论文建议的应对</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>随机大幅摇杆输入导致动作损坏</td>
+                    <td>控制生成模型只在训练分布内可靠；隐空间外推能力有限</td>
+                    <td>训练能处理噪声控制值的生成模型，或在输入端增加合理性过滤</td>
+                </tr>
+                <tr>
+                    <td>非接触动作/接触过渡不自然</td>
+                    <td>局部相位由 0/1 接触信号定义</td>
+                    <td>扩展相位定义，使其覆盖非接触段或连续接触强度</td>
+                </tr>
+                <tr>
+                    <td>换控制映射要重训</td>
+                    <td>控制变量与动作网络耦合</td>
+                    <td>学习与控制解耦的动作表示 / 动作流形</td>
+                </tr>
+                <tr>
+                    <td>物理交互与强扰动下不可靠</td>
+                    <td>纯运动学数据驱动，没有动力学约束</td>
+                    <td>与物理跟踪、物理角色控制结合</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>7.2 这篇论文在脉络中的位置</h2>
+
+        <p>
+            论文的引言和讨论把已有工作分成三类，并逐一说明自己补了哪块短板：
+        </p>
+
+        <ul>
+            <li><strong>相对 PFNN：</strong> PFNN 用单一全局相位驱动双足行走，适合规则步态，但无法表达篮球中多个接触部位的异步节拍。本文把“一个相位”换成“每个接触部位一个相位”。</li>
+            <li><strong>相对 MANN：</strong> MANN 用门控网络混合专家，门控输入是足部速度；速度能区分运动模式，但不是显式的周期表示。本文把门控输入换成局部相位，在四足实验里也验证了这种替换更利于响应和泛化。</li>
+            <li><strong>相对 NSM（Starke et al., 2019）：</strong> NSM 为不同交互任务定义全局相位或手工交互相位，适合坐、站、开门、搬物等任务，但遇到快速、异步的多接触动作仍然受限。本文的局部相位把“相位”从任务级下放到身体部位级。</li>
+        </ul>
+
+        <p>
+            从更大的时间线看，它处在“神经相位”这条支线上：
+            PFNN（2017）证明相位可以调制网络权重；MANN（2018）与 NSM（2019）把混合专家扩展到更多动作；
+            本文（2020）把相位拆成局部、自动从接触中提取；随后的 <em>DeepPhase</em>（2022）进一步用周期自编码器学习动作的功能基，
+            让周期结构不靠接触信号手工定义，而是从动作本身学出来。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["PFNN 2017<br/>全局相位 + 专家"] --> B["MANN 2018<br/>门控混合专家"]
+    B --> C["NSM 2019<br/>任务相位 / 交互"]
+    C --> D["Local Motion Phases 2020<br/>每接触部位局部相位"]
+    A --> D
+    D --> E["DeepPhase 2022<br/>周期自编码器"]
+    D --> F["实时角色控制<br/>篮球 / 四足 / 物体交互"]
+            </div>
+            <figcaption>研究脉络：从“一个全局相位”走向“多个局部相位”，再走向“从动作中学习周期表示”。</figcaption>
+        </figure>
+
+        <p>
+            这也解释了为什么这篇论文常被当作“角色动画中的接触感知生成”参考：
+            它没有引入复杂的新优化器，而是把<strong>表示</strong>换对了——用接触部位的局部节拍替代全局周期，后面的门控专家和运动预测网络就能各司其职。
+        </p>
+
+        <h2>7.3 如果要复现，按什么顺序做</h2>
+
+        <p>
+            这篇论文的系统模块多、数据管线长，直接从头训一个完整篮球角色很容易卡在某个环节却看不出原因。
+            更稳妥的做法是按依赖关系拆成五步，每一步都先做小规模验证。
+        </p>
+
+        <div class="steps">
+            <ol>
+                <li>
+                    <strong>先做数据与接触标注。</strong> 选一小段带脚、手、球接触的动捕，按附录 A.3 实现阈值接触检测，
+                    可视化 0/1 接触信号；检查接触段是否与动作对齐，尤其是手球接触和球触地。
+                </li>
+                <li>
+                    <strong>实现局部相位提取并画图验证。</strong> 按式 (5)(6) 做窗口标准化与 Butterworth 滤波，
+                    按式 (3)(4) 拟合正弦；先用全局搜索 + BFGS 跑单个部位，画出目标曲线、拟合曲线、相位与振幅，
+                    对照论文 Fig. 4/5 检查有无错位或跳变。
+                </li>
+                <li>
+                    <strong>搭主网络的输入输出。</strong> 先不接生成式控制，直接用真实控制变量训练门控网络 + 专家 + 运动预测网络；
+                    确认时间窗拼接、26 骨骼状态表示、相位更新公式 (2) 都正确，再检查模型能否在单角色数据上复现基本动作。
+                </li>
+                <li>
+                    <strong>加入生成式控制。</strong> 单独训练对抗自编码器：编码器/解码器各 4×512，隐空间 n/2，判别器 128/64/32，
+                    损失 <code>L_adv + 5·L₁</code>；训练稳定后再接入主网络，扫描噪声尺度 0.25–0.75，观察动作多样性与控制误差的权衡。
+                </li>
+                <li>
+                    <strong>再做交互与评测。</strong> 加对手信息和球物理/交互逻辑，按第 6 章四个指标评测；
+                    最后把模型部署到 Unity 或自建渲染器，确认 30Hz 下的端到端延迟，并把相位提取放在离线阶段。
+                </li>
+            </ol>
+        </div>
+
+        <h3>复现时最容易踩的坑</h3>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>现象</th>
+                    <th>可能原因</th>
+                    <th>处理办法</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>相位曲线对齐但动作仍然僵硬</td>
+                    <td>只把一维 <code>φ</code> 喂给网络，漏掉振幅 <code>a</code> 与速度尺度</td>
+                    <td>按式 (8) 使用二维向量，并检查静止部位的振幅是否接近 0</td>
+                </tr>
+                <tr>
+                    <td>拟合相位噪声大、相邻帧跳变</td>
+                    <td>只用了 BFGS 等局部优化</td>
+                    <td>先做遗传算法/PSO 全局搜索，再 BFGS 精修；参考 Fig. 5 对比</td>
+                </tr>
+                <tr>
+                    <td>运球时手球距离碰不到 0</td>
+                    <td>接触阈值过严/过松，或球坐标投影处理不一致</td>
+                    <td>检查 <code>d_max/v_max</code> 与球半径 2.5 的胶囊投影；对照 Fig. 13 的距离曲线</td>
+                </tr>
+                <tr>
+                    <td>动作随机但经常走歪</td>
+                    <td>噪声尺度太大，或噪声加在了控制信号而非隐空间</td>
+                    <td>把噪声加在编码后的 <code>h</code>，尺度先设在 0.25–0.75，再逐步调</td>
+                </tr>
+                <tr>
+                    <td>推理延迟远高于 2–4ms</td>
+                    <td>每帧重新提取相位/接触，或把训练窗口和推理窗口混用</td>
+                    <td>相位离线提取；推理只做网络前向、控制融合与渲染</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>7.4 接下来读什么</h2>
+
+        <ul>
+            <li><a href="https://doi.org/10.1145/3386569.3392450" target="_blank" rel="noopener">论文原文</a>：重点回看 Sec. 5 的公式与 Fig. 5，以及 Sec. 9 的 Table 2。</li>
+            <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">AI4Animation 仓库</a>：对照 Unity 工程中的角色控制、神经网络推理与数据管线。</li>
+            <li><strong>PFNN（Holden et al., 2017）</strong>：理解全局相位与专家权重插值，为什么它在规则行走上有效、在篮球上受限。</li>
+            <li><strong>MANN（Zhang et al., 2018）与 NSM（Starke et al., 2019）</strong>：理解门控混合专家与任务相位，本文的两个直接前身。</li>
+            <li><strong>DeepPhase（Starke et al., 2022）</strong>：看后续工作如何用周期自编码器从动作中学习周期表示，摆脱对接触信号的依赖。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>一句话带走：</strong>Local Motion Phases 的贡献不在“更大的网络”，而在“更合适的条件表示”。当接触变得异步时，不要强迫全身共享一个相位；把相位还给每个接触部位，门控专家和生成式控制才有发挥空间。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>论文明确承认四类局限：控制分布外失效、接触依赖、换控制方式需重训、纯运动学不保证物理动力学。</li>
+            <li>它在 PFNN → MANN → NSM 的脉络上把相位从全局/任务级下放到接触部位级，并影响了后续周期表示研究。</li>
+            <li>复现应按“接触标注 → 相位提取 → 主网络 → 生成式控制 → 交互与评测”的顺序，逐层验证。</li>
+            <li>最关键的工程原则：相位离线提取、二维相位携带振幅、噪声加在控制隐空间、推理时只做前向与融合。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>最后一页：</strong>回到课程总结，用知识地图、逐章卡片和速查表把整篇论文压缩成可以快速调用的结构。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="06-实验与消融-收益在哪里.html">← 上一章：实验与消融</a>
+            <a href="conclusion.html">课程总结 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>05 · 训练数据与实时实现 - Local Motion Phases 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="04-生成式控制-从粗信号到多样动作.html">← 上一章</a>
+        <a href="06-实验与消融-收益在哪里.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>训练数据与实时实现</h1>
+
+        <p class="intro">
+            这篇论文的很多关键信息藏在 Sec. 7 和附录 A 里：数据怎样从 3 小时动捕变成 8GB 训练样本，
+            网络用什么优化器和序列长度，运行时又如何做到 2–4ms 一帧。这一章把这些工程细节集中起来，
+            便于复现时逐项核对。
+        </p>
+
+        <h2>5.1 数据来源与规模</h2>
+
+        <p>
+            训练数据来自一对一篮球动捕，总计 <strong>211.6 分钟（约 3 小时）</strong>。
+            论文在 Table 1 中按动作类型拆分，并给出了每类动作的时长和占比：
+        </p>
+
+        <figure class="diagram">
+            <div class="echart" data-spec="lmp-dataset" style="height:360px">
+                <p class="chart-fallback">论文 Table 1 数据：Total 211.6 分钟；Stand 39.1 分钟（18.5%）、Move 172.6 分钟（81.4%）、Dribble 115.9 分钟（54.8%）、Hold 12.7 分钟（6.0%）、Shoot 6.7 分钟（3.2%）。各动作标签可重叠，占比之和大于 100%。</p>
+            </div>
+            <script type="application/json" id="lmp-dataset">
+            {
+                "tooltip": { "trigger": "axis" },
+                "grid": { "left": 88, "right": 90, "top": 32, "bottom": 36 },
+                "xAxis": { "type": "value", "name": "时长（分钟）", "nameLocation": "middle", "nameGap": 24, "max": 220 },
+                "yAxis": { "type": "category", "inverse": true, "data": ["Total", "Move", "Dribble", "Stand", "Hold", "Shoot"] },
+                "series": [
+                    {
+                        "name": "时长（分钟）",
+                        "type": "bar",
+                        "barMaxWidth": 26,
+                        "itemStyle": { "borderRadius": [0, 4, 4, 0] },
+                        "label": { "show": true, "position": "right", "formatter": "{c} min" },
+                        "data": [211.6, 172.6, 115.9, 39.1, 12.7, 6.7]
+                    }
+                ]
+            }
+            </script>
+            <figcaption>Table 1 的时长分布。Move 与 Dribble 占比最高；各动作标签不是互斥划分，所以百分比相加超过 100%。</figcaption>
+        </figure>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>动作标签</th>
+                    <th>时长（分钟）</th>
+                    <th>占比</th>
+                    <th>说明</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>Total</td><td>211.6</td><td>100%</td><td>全部动捕数据</td></tr>
+                <tr><td>Stand</td><td>39.1</td><td>18.5%</td><td>站立、原地持球等</td></tr>
+                <tr><td>Move</td><td>172.6</td><td>81.4%</td><td>移动、跑位</td></tr>
+                <tr><td>Dribble</td><td>115.9</td><td>54.8%</td><td>运球，包括移动中运球</td></tr>
+                <tr><td>Hold</td><td>12.7</td><td>6.0%</td><td>双手持球</td></tr>
+                <tr><td>Shoot</td><td>6.7</td><td>3.2%</td><td>投篮</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            可以看到数据分布明显偏斜：Move 和 Dribble 占大头，Shoot 只有 3.2%。
+            这会影响模型在稀有动作上的表现，也是论文讨论“数据量与多样性”时反复提到的背景。
+        </p>
+
+        <h2>5.2 数据预处理管线</h2>
+
+        <p>论文的预处理包含增广、对齐、特征提取与相位计算几个阶段：</p>
+
+        <div class="steps">
+            <ol>
+                <li><strong>60Hz 动捕与镜像增广。</strong> 原始动作以 60Hz 采集；通过镜像复制扩展数据，覆盖更多左右侧动作。</li>
+                <li><strong>降采样到 30Hz。</strong> 镜像后的数据降采样到 30Hz，与实时渲染帧率一致。</li>
+                <li><strong>按一帧偏移导出两份。</strong> 每段动作导出两次，第二次整体平移一帧。论文的解释是防止网络过拟合训练时的相位对齐，让模型见到相位相对帧边界的多种情况。</li>
+                <li><strong>特征提取。</strong> 按附录 A 自动提取轨迹 T、交互向量 I、动作变量 A、球状态与接触标签；控制变量做高斯核平滑，球位置投影到角色周围半径 2.5 的胶囊表面，避免远离角色的球数据污染输入。</li>
+                <li><strong>局部相位提取。</strong> 按第 3 章流程，对 5 个接触部位分别拟合相位并编码成二维向量。</li>
+                <li><strong>整体标准化与压缩。</strong> 用全数据集的均值和标准差归一化输入输出；处理后的数据约 8GB，网络权重约 24MB。</li>
+            </ol>
+        </div>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["60Hz 动捕<br/>约 3 小时"] --> B["镜像增广"]
+    B --> C["降采样 30Hz"]
+    C --> D["按一帧偏移<br/>导出两份"]
+    D --> E["自动特征提取<br/>T / I / A / 球 / 接触"]
+    E --> F["局部相位提取<br/>5 个部位"]
+    F --> G["全数据集标准化<br/>约 8GB 训练数据"]
+    G --> H["预训练生成式控制"]
+    H --> I["端到端训练主网络"]
+            </div>
+            <figcaption>Sec. 7 与附录 A 的训练数据管线。相位提取和标准化都是离线步骤，不在实时循环里。</figcaption>
+        </figure>
+
+        <h2>5.3 主网络的训练设置</h2>
+
+        <p>
+            主网络由门控网络和运动预测网络组成，训练时使用 8 帧序列，并采用 teacher forcing：
+            每一步把真实数据中的上一帧特征作为输入，而不是网络自己的预测。
+            这样能避免训练初期误差累积导致梯度失控，但也会造成训练/推理分布差异，所以论文在相位更新上使用了第 2 章的插值公式，减轻推理时的漂移。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>项目</th>
+                    <th>论文设置</th>
+                    <th>作用</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>优化器</td>
+                    <td>AdamWR（带 warm restart 的 AdamW）</td>
+                    <td>周期性重启学习率，帮助跳出局部极小值。</td>
+                </tr>
+                <tr>
+                    <td>学习率</td>
+                    <td>初始 <code>1.0×10⁻⁴</code>，配合 weight decay 调整；权重衰减初值 <code>2.5×10⁻³</code></td>
+                    <td>控制收敛速度与正则化强度。</td>
+                </tr>
+                <tr>
+                    <td>Dropout</td>
+                    <td>0.3</td>
+                    <td>抑制过拟合；推理时关闭。</td>
+                </tr>
+                <tr>
+                    <td>门控网络</td>
+                    <td>隐藏层宽度 128</td>
+                    <td>从局部相位计算专家权重。</td>
+                </tr>
+                <tr>
+                    <td>运动预测网络</td>
+                    <td>隐藏层宽度 512</td>
+                    <td>生成下一帧角色状态、控制与条件。</td>
+                </tr>
+                <tr>
+                    <td>序列长度</td>
+                    <td>8 帧</td>
+                    <td>训练时的截断片段长度；不是推理窗口长度。</td>
+                </tr>
+                <tr>
+                    <td>相位偏移</td>
+                    <td>下一帧相位以 0.5 为概率均匀偏移</td>
+                    <td>让网络适应相位在时间上的不确定性，减少过拟合。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-info">
+            <p><strong>先预训练，再端到端。</strong> 论文先用真实控制信号训练第 4 章的生成式控制模型，固定或初始化好之后，再训练门控网络与运动预测网络。前者需要自己的判别器与重建目标，后者只需要根据完整输入回归下一帧；分开训练更稳定。</p>
+        </div>
+
+        <h2>5.4 附录 A：那些“看起来像手工特征”的东西其实自动生成</h2>
+
+        <p>
+            论文附录说明了特征提取的细节，核心目标是<strong>减少手工劳动，同时避免标签错误导致的数据不一致</strong>：
+        </p>
+
+        <ul>
+            <li><strong>轨迹 T</strong>：把髋部位置投影到水平面，并用带自适应带宽的高斯核平滑。带宽根据梯度自动调整，快速转身、急停时更看重局部变化，噪声或缓慢变化段则加大平滑范围。</li>
+            <li><strong>交互向量 I</strong>：由角色周围的三维 pivot 点及其时间导数构成，位置和速度都做类似的高斯平滑，用来表示运球方向、高度和速度。</li>
+            <li><strong>动作变量 A</strong>：用根节点速度和球接触状态自动判定站立/移动、运球/持球/投篮等语义通道；例如速度经平滑阶跃函数转成 0 到 1 的连续值，而不是硬标签。</li>
+            <li><strong>球状态</strong>：从动捕中提取球的位置、速度、朝向；当球离开角色附近或光学捕捉缺失时，把球投影到角色周围半径 2.5 的胶囊面上，并把权重 <code>w_b</code> 设得较小，避免网络学习“球飞走”的无关模式。</li>
+            <li><strong>接触标签</strong>：用距离阈值 <code>d_max</code> 和速度阈值 <code>v_max</code> 判定，只有同时满足“足够近”和“相对速度足够小”才算接触（附录 A.3 的式 20）。</li>
+        </ul>
+
+        <p>
+            这些处理说明：论文所谓“从非结构化动捕自动学习”，并不是完全不做特征工程，而是把人工标注换成了<strong>自动判定 + 平滑</strong>。
+            复现时这部分对结果影响很大，尤其是接触阈值、球投影半径和轨迹平滑带宽。
+        </p>
+
+        <h2>5.5 实时推理与运行时预算</h2>
+
+        <p>
+            论文的系统在 Unity 引擎中运行，神经网络通过 socket 接口被查询，用于计算角色动作。
+            实验机器是一台 MSI GT75 Titan 笔记本：Intel i7-9750H 处理器 + NVIDIA RTX 2080 GPU。
+            论文报告单角色每帧耗时 <strong>2–4ms</strong>，这个数字包含用户控制处理、网络推理和场景渲染，系统以 <strong>30fps</strong> 运行。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>指标</th>
+                    <th>数值</th>
+                    <th>含义</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>训练数据</td><td>约 8GB</td><td>含镜像、偏移导出与特征后的训练样本</td></tr>
+                <tr><td>网络权重</td><td>约 24MB</td><td>主网络 + 生成式控制模块的参数量级</td></tr>
+                <tr><td>推理耗时</td><td>2–4ms / 帧 / 角色</td><td>含控制处理、推理与渲染</td></tr>
+                <tr><td>运行帧率</td><td>30fps</td><td>与 30Hz 训练数据一致</td></tr>
+                <tr><td>硬件</td><td>i7-9750H + RTX 2080</td><td>2019 年前后的移动端高性能配置</td></tr>
+            </tbody>
+        </table>
+
+        <div class="callout callout-warning">
+            <p><strong>不要把 2–4ms 当成纯网络前向时间。</strong> 论文明确说这个数字包含用户控制处理、网络推理和场景渲染；而且相位提取是离线的，不在这 2–4ms 里。复现时如果自己每帧重算相位或做接触检测，延迟会明显变高。</p>
+        </div>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>数据为约 3 小时一对一篮球动捕，60Hz 采集、镜像增广、降采样到 30Hz，并按一帧偏移导出两份。</li>
+            <li>训练数据约 8GB，网络权重约 24MB；主网络使用 AdamWR、dropout 0.3、8 帧序列和 teacher forcing。</li>
+            <li>门控网络隐藏层 128，运动预测网络隐藏层 512；生成式控制模型先单独预训练。</li>
+            <li>Unity + socket 推理，i7-9750H + RTX 2080 上 2–4ms/帧，30fps 实时运行。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>训练完成后，这套设计到底带来多少收益？第 6 章对照 PFNN、MANN、LSTM，并用 Table 2 逐项关掉局部相位，看每个部位的真实贡献。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="04-生成式控制-从粗信号到多样动作.html">← 上一章：生成式控制</a>
+            <a href="06-实验与消融-收益在哪里.html">下一章：实验与消融 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

@@ -72,6 +72,18 @@
     "updated": "2026-12-24"
   },
   {
+    "dir": "角色动画生成/DeepPhase 论文导读",
+    "title": "DeepPhase 论文导读 - SIGGRAPH 2022",
+    "chapters": 7,
+    "updated": "2026-12-30"
+  },
+  {
+    "dir": "角色动画生成/Local Motion Phases 论文导读",
+    "title": "Local Motion Phases 论文导读 - SIGGRAPH 2020",
+    "chapters": 7,
+    "updated": "2026-12-30"
+  },
+  {
     "dir": "角色动画生成/MANN论文精读教程",
     "title": "MANN 论文精读教程",
     "chapters": 7,

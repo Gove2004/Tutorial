@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>05 · 下游应用：神经控制器与运动匹配 - DeepPhase 论文导读</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <nav class="chapter-nav">
+        <a href="04-相位流形的性质-环-频率与对齐.html">← 上一章</a>
+        <a href="06-实验与评估-动作质量与检索.html">下一章 →</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </nav>
+
+    <main>
+        <h1>下游应用：神经控制器与运动匹配</h1>
+
+        <p class="intro">
+            同一套相位流形，论文展示了两种用法：在<strong>神经控制器</strong>里，它作为门控网络的输入，决定混合哪些运动专家；
+            在<strong>运动匹配</strong>里，它作为低维特征，直接用来做最近邻检索。前者生成新动作，后者从数据库里拼动作，但都依赖相位对时间对齐的表达。
+        </p>
+
+        <h2>5.1 神经控制器：把相位喂给门控网络</h2>
+
+        <p>
+            神经控制器的整体框架沿用混合专家（mixture-of-experts）结构，和 [Starke et al. 2020; Zhang et al. 2018] 类似。
+            关键区别在上游：控制器的输入不再是手工的局部接触相位或足部速度，而是从相位流形中取出的<strong>二维相位向量</strong>。
+        </p>
+
+        <p>
+            控制器是一个时间序列模型：给定上一帧的角色状态与当前用户控制，预测当前帧的姿态和下一帧控制。
+            训练数据来自动捕，采用监督学习；推理时自回归地逐帧生成。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>组件</th>
+                    <th>论文设置</th>
+                    <th>作用</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>门控网络</td>
+                    <td>2 个隐藏层，每层 128 单元；8 个专家</td>
+                    <td>根据相位向量计算 8 个专家的混合权重</td>
+                </tr>
+                <tr>
+                    <td>动作生成网络</td>
+                    <td>2 个隐藏层，每层 512 单元</td>
+                    <td>结合上一帧姿态、用户控制与专家输出，生成下一帧姿态</td>
+                </tr>
+                <tr>
+                    <td>Dropout</td>
+                    <td>0.3</td>
+                    <td>训练时正则化；推理时关闭</td>
+                </tr>
+                <tr>
+                    <td>批大小</td>
+                    <td>32</td>
+                    <td>—</td>
+                </tr>
+                <tr>
+                    <td>学习率 / 权重衰减</td>
+                    <td>初始值均为 <code>1×10⁻⁴</code></td>
+                    <td>AdamW 优化</td>
+                </tr>
+                <tr>
+                    <td>学习率调度</td>
+                    <td>AdamW + 余弦退火 warm restart，重置迭代 10 次，重启因子 2.0</td>
+                    <td>周期性重启，帮助跳出局部最优</td>
+                </tr>
+                <tr>
+                    <td>训练轮数</td>
+                    <td>150 epochs</td>
+                    <td>每个模型 12–48 小时</td>
+                </tr>
+                <tr>
+                    <td>部署</td>
+                    <td>PyTorch 训练 → ONNX → Unity Barracuda 推理</td>
+                    <td>游戏引擎中的实时角色控制</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>5.2 相位更新：不让网络“卡在一个时间点”</h2>
+
+        <p>
+            如果直接把控制器预测的相位向量拿来用，相邻帧之间可能出现相位跳动，或者网络学到一个静态的“最省力”点，不再随时间前进。
+            论文的做法是：控制器预测下一帧的相位向量、振幅与频率，但系统用当前相位和频率做一次带方向的更新：
+        </p>
+
+        <div class="formula">
+            P′_{t+Δt} = A_{t+Δt} · I( R(θ) · P_t, P_{t+Δt} )<br>
+            θ = Δt · 2π · F_{t+Δt}<span class="eq-no">(9)</span>
+        </div>
+
+        <p>
+            其中 <code>Δt</code> 是帧时间间隔，<code>R(θ)</code> 是二维旋转矩阵，<code>I(·,·)</code> 是球面线性插值（slerp），插值权重为 0.5。
+            这个更新可以分三步理解：
+        </p>
+
+        <ol>
+            <li><strong>推进当前相位。</strong> 用预测频率 <code>F_{t+Δt}</code> 把当前相位 <code>P_t</code> 旋转 <code>θ=2π·F·Δt</code>，相当于“按当前速度往前走一步”。</li>
+            <li><strong>与预测相位混合。</strong> 将推进后的相位与网络预测的 <code>P_{t+Δt}</code> 做 slerp，权重 0.5；既听网络预测，又保持时间连续性。</li>
+            <li><strong>缩放振幅。</strong> 用预测振幅 <code>A_{t+Δt}</code> 调整最终向量的长度，使动作幅度可以平滑变化。</li>
+        </ol>
+
+        <p>
+            论文强调，频率由功率谱得到，始终是非负的，因此相位沿一个固定方向前进，不会倒转。
+            这保证了网络“单向”穿过相位空间，避免出现动作停在原地、反复抖动或卡在周期某处的问题。
+            Fig. 6 中的环状流形也说明了这一点：轨迹沿环连续前进，而不是随机跳。
+        </p>
+
+        <figure class="diagram">
+            <div class="mermaid">
+flowchart TD
+    A["上一帧状态 + 当前用户控制"] --> B["控制器网络"]
+    P["当前相位 P_t"] --> G["门控网络·8 个专家"]
+    G --> W["专家权重"]
+    W --> B
+    B --> C["预测下一帧姿态 / 控制"]
+    B --> D["预测 P、A、F"]
+    D --> E["相位更新 Eq. 9·旋转 + slerp(0.5) + 振幅缩放"]
+    P --> E
+    E --> P2["下一帧相位 P′"]
+    P2 --> G
+            </div>
+            <figcaption>神经控制器闭环：相位进入门控网络；控制器预测下一帧相位、振幅和频率，再由式 (9) 平滑推进到下一帧。</figcaption>
+        </figure>
+
+        <div class="callout callout-info">
+            <p><strong>相位同时承担两种职责：</strong>它既告诉门控网络“当前动作处在周期的哪个位置”（时间信息），又通过振幅和频率携带“动得多快、多强”的幅度信息（空间/能量信息）。这正是论文说相位流形同时编码时间与空间协调的原因。</p>
+        </div>
+
+        <h2>5.3 运动匹配：把相位当作低维检索特征</h2>
+
+        <p>
+            运动匹配（motion matching）的传统做法是：从角色当前姿态和用户控制出发，在动作数据库里找最相似的下一帧，
+            然后用最近邻检索逐帧拼接。常见的距离函数直接比较全身关节位置/速度，维度高、计算贵，而且容易出现“姿态像但时间不对”的匹配。
+        </p>
+
+        <p>
+            DeepPhase 的做法是不改运动匹配流程，只把距离函数里的特征换成二维相位向量：
+            <strong>把数据库里每一帧的相位向量建成 KD-tree，查询时用当前帧的相位向量找最近邻</strong>。
+            因为相位维度只有 <code>2M</code>（通常是 10–20 维），比全身姿态/速度低得多，检索更快，内存也更省。
+        </p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>对比项</th>
+                    <th>神经控制器</th>
+                    <th>运动匹配</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>动作来源</td>
+                    <td>网络逐帧生成，可组合出未见过的新动作</td>
+                    <td>从动捕数据库中检索并拼接已有帧</td>
+                </tr>
+                <tr>
+                    <td>相位的作用</td>
+                    <td>门控网络输入，决定专家权重</td>
+                    <td>距离函数的特征，用于最近邻查询</td>
+                </tr>
+                <tr>
+                    <td>额外输入</td>
+                    <td>上一帧姿态、用户控制、相位</td>
+                    <td>当前相位、根轨迹等用户控制</td>
+                </tr>
+                <tr>
+                    <td>主要优势</td>
+                    <td>动作锐利、可生成新组合、响应快</td>
+                    <td>不需要训练控制器，检索特征低维稳定</td>
+                </tr>
+                <tr>
+                    <td>共同前提</td>
+                    <td colspan="2">相位流形具有单向时间结构，相邻周期在空间中相邻，避免匹配/生成到时间不一致的姿态</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2>5.4 运动匹配里的“未来帧”优势</h2>
+
+        <p>
+            论文在 Fig. 15 中做了两组检索实验，比较三种特征：相位流形（Phase Manifold）、降维姿态（Reduced Pose）和完整姿态（Full Pose）。
+        </p>
+
+        <ul>
+            <li><strong>下一帧查询（左图）：</strong>用当前帧特征去数据库里找下一帧，纵轴是 kNN 查询索引（越低说明越接近真正的下一帧）。相位流形在所有数据集上都保持很低的索引，而完整姿态特征的索引高得多。</li>
+            <li><strong>未来帧查询（右图）：</strong>直接检索未来第 1 到第 10 帧。相位流形可以利用当前频率外推相位状态，使查询索引随预测帧数缓慢上升；完整姿态/降维姿态的索引在很短的预测步数内就迅速变高。</li>
+        </ul>
+
+        <p>
+            这意味着相位特征不仅能“找到下一帧”，还能以较低误差估计未来若干帧的状态。论文指出，这种可外推性对规划类任务很有价值：
+            例如给角色规划未来动作、调整摄像机、在交互中提前做 IK 目标修正，都可以先用相位外推，再到数据库里找匹配帧。
+        </p>
+
+        <div class="callout callout-warning">
+            <p><strong>运动匹配仍然需要搜索和过滤。</strong> 相位特征让最近邻更准，但论文也说明：实际系统仍会用当前姿态、控制信号等做后续筛选，不能仅凭一个低维距离就决定最终帧。相位特征是“更好的距离函数”，不是完整的运动匹配系统。</p>
+        </div>
+
+        <h2>5.5 为什么不用相位直接控制一切</h2>
+
+        <p>
+            论文在讨论中明确说，相位流形虽然能聚类并转移动作，但它<strong>没有解决“接下来该生成哪一种动作”的歧义</strong>：
+            给定当前相位，数据库里可能有多段动作都匹配；控制器也仍然需要用户控制或概率采样来决定选哪个专家、走向哪条分支。
+            相位提供的是“时间对齐与动作协调”的表示，不是任务决策器。
+        </p>
+
+        <h2>本章小结</h2>
+        <ul>
+            <li>神经控制器把二维相位向量喂给 8 专家门控网络；门控与动作生成网络均为 2 层 MLP，宽度 128 / 512。</li>
+            <li>相位更新式 (9) 用预测频率旋转当前相位，再与预测相位做权重 0.5 的 slerp，并用预测振幅缩放；频率非负，保证相位单向推进。</li>
+            <li>运动匹配直接把相位向量作为距离特征，建 KD-tree 做最近邻；不需要改动原流程，特征维度低，检索更稳定。</li>
+            <li>相位可外推未来帧，适合规划、IK 修正和交互；但它不负责决定生成哪种动作，仍需用户控制或采样。</li>
+        </ul>
+
+        <div class="callout callout-tip">
+            <p><strong>下一章：</strong>看实验数字。五个数据集、Table 2 的关节旋转速度、Table 3 的脚滑比例，以及舞蹈、四足、足球运球的定性结果。</p>
+        </div>
+    </main>
+
+    <footer class="chapter-footer">
+        <nav class="chapter-nav bottom">
+            <a href="04-相位流形的性质-环-频率与对齐.html">← 上一章：相位流形的性质</a>
+            <a href="06-实验与评估-动作质量与检索.html">下一章：实验与评估 →</a>
+        </nav>
+    </footer>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+    <script src="assets/script.js"></script>
+</body>
+</html>

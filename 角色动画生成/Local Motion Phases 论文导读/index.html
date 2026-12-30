@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Local Motion Phases 论文导读 - SIGGRAPH 2020</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/theme-tech.css">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('tutorial-theme');
+                var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', theme);
+            } catch (e) {
+                document.documentElement.setAttribute('data-theme', 'light');
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div class="page-toolbar">
+        <a href="conclusion.html" style="margin-right: 0.85em;">课程总结</a>
+        <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false">深色</button>
+    </div>
+
+    <main>
+        <h1>Local Motion Phases 论文导读</h1>
+
+        <p class="intro">
+            精读 Sebastian Starke 等人发表于 SIGGRAPH 2020 的
+            <em>Local Motion Phases for Learning Multi-Contact Character Movements</em>。
+            这篇论文只做了一件事，但做得很关键：<strong>把传统全局相位拆成每只脚、每只手和球各自独立的局部相位</strong>，
+            再交给混合专家网络生成带球、对抗和交互动作。它解释了为什么篮球动作不能塞进一条统一步态周期，
+            也给出了从接触信号自动提取相位、从粗糙手柄信号生成多样控制的完整方案。
+        </p>
+
+        <div class="callout callout-info">
+            <p><strong>论文信息</strong></p>
+            <ul>
+                <li><strong>标题</strong>：Local Motion Phases for Learning Multi-Contact Character Movements</li>
+                <li><strong>作者</strong>：Sebastian Starke、Yiwei Zhao、Taku Komura、Kazi Zaman</li>
+                <li><strong>机构</strong>：University of Edinburgh、Electronic Arts</li>
+                <li><strong>出处</strong>：ACM Transactions on Graphics 39(4), Article 54, 2020（SIGGRAPH 2020）</li>
+                <li><strong>DOI</strong>：<code>10.1145/3386569.3392450</code></li>
+                <li><strong>代码与项目</strong>：<a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">sebastianstarke/AI4Animation</a></li>
+            </ul>
+        </div>
+
+        <div class="callout callout-tip">
+            <p><strong>先记住三句话</strong></p>
+            <ol>
+                <li><strong>问题</strong>：PFNN 一类的全局相位假定左右脚按同一周期交替，但篮球里的运球、跨步、转身、交接球是异步的，不同身体部位各有各的接触节拍。</li>
+                <li><strong>方法</strong>：对每只脚、每只手和球分别拟合正弦相位，得到 5 组二维局部相位向量；门控网络据此给专家分配权重，运动预测网络逐帧生成全身动作。</li>
+                <li><strong>结果</strong>：在 3 小时篮球动捕数据上实时生成 30fps 动作；消融显示关掉全部相位后身体运动幅度从 399°/帧跌到 21°/帧，动作明显僵硬、滑行。</li>
+            </ol>
+        </div>
+
+        <h2>这门课怎么读</h2>
+
+        <p>
+            七章正文按“问题 → 框架 → 两个核心模块 → 训练实现 → 实验 → 边界”的顺序展开。
+            如果只想快速抓住方法，读第 1、3、4 章；如果要复现或做项目，补第 2、5、6、7 章。
+            每章都尽量落到论文里的公式、图表或具体数字，不做泛泛的文献综述。
+        </p>
+
+        <div class="chapter-list">
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="01-论文定位与核心问题.html">01 · 论文定位与核心问题</a></h3>
+                <p>从 basketball 场景出发，解释全局相位的三个硬伤，以及这篇论文的四项贡献和阅读坐标。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge basic">基础</span>
+                <h3><a href="02-系统总览-输入输出与控制框架.html">02 · 系统总览：输入、输出与控制框架</a></h3>
+                <p>拆开 Fig. 2 的控制框架：五类输入、四类输出、局部相位更新与控制融合公式，以及门控网络如何调度专家。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="03-局部运动相位-从接触信号到二维相位.html">03 · 局部运动相位：从接触信号到二维相位</a></h3>
+                <p>逐式推导接触块函数、低通滤波、正弦拟合、全局搜索加 BFGS，以及二维相位向量为何能表达动作幅度。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="04-生成式控制-从粗信号到多样动作.html">04 · 生成式控制：从粗信号到多样动作</a></h3>
+                <p>解释对抗式自编码器为什么能把平滑的玩家输入变成 sharper 的控制轨迹，以及噪声尺度如何调节多样性。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge intermediate">进阶</span>
+                <h3><a href="05-训练数据与实时实现.html">05 · 训练数据与实时实现</a></h3>
+                <p>3 小时动捕数据如何切窗、增广、压缩到 8GB，网络超参数、teacher forcing 与 2–4ms/帧的运行时预算。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="06-实验与消融-收益在哪里.html">06 · 实验与消融：收益在哪里</a></h3>
+                <p>对照 PFNN、MANN、LSTM 看身体运动、脚滑、手球距离与响应时间；用 Table 2 逐项拆解每个相位的贡献。</p>
+            </div>
+
+            <div class="chapter-item">
+                <span class="chapter-badge advanced">高级</span>
+                <h3><a href="07-局限影响与复现路线.html">07 · 局限、影响与复现路线</a></h3>
+                <p>讨论控制分布外失效、接触依赖与重训成本，梳理它对后续 NSM、相位表示和生成控制的影响，并给出复现检查清单。</p>
+            </div>
+
+            <div class="chapter-item">
+                <h3><a href="conclusion.html">课程总结 — 快速复习</a></h3>
+                <p>知识地图、逐章要点、核心公式与概念速查表、全课程易错点，以及进一步阅读和动手路线。</p>
+            </div>
+        </div>
+
+        <h2>前置知识</h2>
+        <ul>
+            <li><strong>角色动画基础</strong>：骨骼表示、局部/全局旋转、动作捕捉数据的基本形式。</li>
+            <li><strong>PFNN 与 MANN</strong>：知道“相位函数网络”和“混合专家+门控”的大致结构即可；第 2 章会补齐需要的部分。</li>
+            <li><strong>深度学习基础</strong>：MLP、自编码器、对抗训练、AdamW、dropout 等常见概念。</li>
+            <li><strong>数学</strong>：正弦函数、均方根误差、二维旋转向量；不需要深入的泛函或优化理论。</li>
+        </ul>
+
+        <h2>配套阅读</h2>
+        <ul>
+            <li><a href="https://doi.org/10.1145/3386569.3392450" target="_blank" rel="noopener">论文原文（DOI）</a> — 本教程中“Fig.”“Table”均指原文编号。</li>
+            <li><a href="https://github.com/sebastianstarke/AI4Animation" target="_blank" rel="noopener">AI4Animation 代码仓库</a> — 含 Unity 工程与论文相关模块，可对照第 5、7 章阅读。</li>
+            <li>同系列后续工作 <em>DeepPhase: Periodic Autoencoders for Learning Motion Functional Bases</em>（SIGGRAPH 2022）——把局部相位的思想进一步做成可学习的周期自编码器。</li>
+        </ul>
+    </main>
+
+    <script src="assets/script.js"></script>
+</body>
+</html>

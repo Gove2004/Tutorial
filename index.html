@@ -29,32 +29,66 @@
             color: #94a3b8;
             font-size: 1.1rem;
         }
-        .courses {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
-            gap: 1.5rem;
+        .catalog {
+            display: flex;
+            flex-direction: column;
+            gap: 2.75rem;
             max-width: 960px;
             margin: 2rem auto;
             padding: 0 2rem 4rem;
+        }
+        .category-head {
+            display: flex;
+            align-items: baseline;
+            gap: 0.75rem;
+            margin-bottom: 1rem;
+            padding-bottom: 0.65rem;
+            border-bottom: 1px solid #334155;
+        }
+        .category-head h2 {
+            font-size: 1.25rem;
+            font-weight: 600;
+            color: #f1f5f9;
+            letter-spacing: 0.01em;
+        }
+        .category-head h2::before {
+            content: "";
+            display: inline-block;
+            width: 4px;
+            height: 1em;
+            margin-right: 0.55rem;
+            border-radius: 2px;
+            background: linear-gradient(180deg, #38bdf8, #818cf8);
+            vertical-align: -0.12em;
+        }
+        .category-count {
+            color: #64748b;
+            font-size: 0.85rem;
+        }
+        .courses {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+            gap: 1.25rem;
         }
         .card {
             background: #1e293b;
             border: 1px solid #334155;
             border-radius: 12px;
-            padding: 2rem;
+            padding: 1.6rem;
             transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
             text-decoration: none;
             color: inherit;
             display: flex;
             flex-direction: column;
             gap: 0.5rem;
+            min-height: 150px;
         }
         .card:hover {
             transform: translateY(-3px);
             border-color: #818cf8;
             box-shadow: 0 8px 24px rgba(129, 140, 248, 0.12);
         }
-        .card h2 { font-size: 1.35rem; font-weight: 600; }
+        .card h3 { font-size: 1.15rem; font-weight: 600; line-height: 1.45; }
         .card-meta {
             display: flex;
             gap: 0.75rem;
@@ -64,14 +98,6 @@
             border-top: 1px solid #334155;
             font-size: 0.85rem;
             color: #64748b;
-        }
-        .badge {
-            padding: 0.15em 0.6em;
-            border-radius: 999px;
-            font-size: 0.8rem;
-            font-weight: 500;
-            background: rgba(129, 140, 248, 0.15);
-            color: #818cf8;
         }
         .empty {
             text-align: center;
@@ -85,8 +111,11 @@
             font-size: 0.85rem;
         }
         @media (max-width: 480px) {
+            .hero { padding: 2.5rem 1.25rem 1.5rem; }
             .hero h1 { font-size: 1.8rem; }
-            .courses { grid-template-columns: 1fr; padding: 0 1rem 3rem; }
+            .catalog { padding: 0 1rem 3rem; gap: 2rem; }
+            .courses { grid-template-columns: 1fr; }
+            .card { padding: 1.25rem; }
         }
     </style>
 </head>
@@ -95,10 +124,16 @@
         <h1>Learning Hub</h1>
         <p>系统化教程合集，双击即学</p>
     </div>
-    <div class="courses" id="course-list"></div>
+    <div class="catalog" id="course-list"></div>
     <footer>Built with make-tutorial</footer>
 
     <script>
+    function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, ch => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[ch]);
+    }
+
     fetch('courses.json')
         .then(r => r.json())
         .then(courses => {
@@ -107,15 +142,46 @@
                 el.innerHTML = '<div class="empty">暂无教程</div>';
                 return;
             }
-            el.innerHTML = courses.map(c => `
-                <a class="card" href="${c.dir}/index.html">
-                    <h2>${c.title}</h2>
-                    <div class="card-meta">
-                        ${c.chapters ? `<span>${c.chapters} 章</span>` : ''}
-                        ${c.updated ? `<span>${c.updated}</span>` : ''}
-                    </div>
-                </a>
-            `).join('');
+
+            const groups = new Map();
+            courses.forEach(course => {
+                const parts = String(course.dir || '').split('/').filter(Boolean);
+                const category = parts.length > 1 ? parts[0] : '未分类';
+                if (!groups.has(category)) groups.set(category, []);
+                groups.get(category).push(course);
+            });
+
+            const preferred = ['角色动画生成', '游戏开发', '强化学习', '算法竞赛', '研究报告'];
+            const categories = Array.from(groups.keys()).sort((a, b) => {
+                const ia = preferred.indexOf(a);
+                const ib = preferred.indexOf(b);
+                if (ia !== -1 && ib !== -1) return ia - ib;
+                if (ia !== -1) return -1;
+                if (ib !== -1) return 1;
+                return a.localeCompare(b, 'zh-Hans-CN');
+            });
+
+            el.innerHTML = categories.map(category => {
+                const items = groups.get(category).map(c => `
+                    <a class="card" href="${encodeURI(c.dir)}/index.html">
+                        <h3>${escapeHtml(c.title)}</h3>
+                        <div class="card-meta">
+                            ${c.chapters ? `<span>${c.chapters} 章</span>` : ''}
+                            ${c.updated ? `<span>${c.updated}</span>` : ''}
+                        </div>
+                    </a>
+                `).join('');
+
+                return `
+                    <section class="category">
+                        <div class="category-head">
+                            <h2>${escapeHtml(category)}</h2>
+                            <span class="category-count">${groups.get(category).length} 门教程</span>
+                        </div>
+                        <div class="courses">${items}</div>
+                    </section>
+                `;
+            }).join('');
         })
         .catch(() => {
             document.getElementById('course-list').innerHTML = '<div class="empty">加载失败，请运行 update.bat 生成 courses.json</div>';
